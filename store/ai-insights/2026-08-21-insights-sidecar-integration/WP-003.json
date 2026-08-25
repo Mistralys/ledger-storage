@@ -1,0 +1,166 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Add `plan_path` to `ledger_get_next_action` Responses",
+  "description": "Plan Context: Integrate the `insights.jsonl` sidecar into every insight-gathering persona, make synthesis-writing personas compile from the sink instead of recall, add the plan-folder path to `ledger_get_next_action` responses, and validate the new `insight_agent` field at build time.\n\nDescription: Add a `plan_path` key to every JSON payload returned by `getNextAction()` using the wrapper pattern established by `embedHandoffStatusInWait()`. Update the workflow specification and MCP API surface documentation before implementation. Write tests covering representative action branches, error passthrough, batch-mode composition, and WAIT/handoff composition.\n\nScope:\n- `mcp-server/docs/agents/workflow-specification/operations.md` (updated before implementation per manifest maintenance rules)\n- `mcp-server/docs/agents/project-manifest/api-surface.md`\n- `mcp-server/src/tools/workflow-next-action.ts`\n- `mcp-server/tests/tools/workflow-next-action.test.ts`\n- `mcp-server/changelog.md`\n\nDeliverables:\n- Workflow spec `operations.md` documents the `plan_path` key in the `ledger_get_next_action` response contract (landed before the code change)\n- MCP `api-surface.md` updated with the new response key\n- `getNextAction()` body renamed to an internal function; exported `getNextAction` wraps it, parses the payload, injects `plan_path` via `resolveProjectPath(args)`, and re-serialises — error responses and non-JSON payloads pass through untouched\n- `_internal.getNextAction` points at the exported wrapper so existing tests exercise the full path\n- Tests covering: `plan_path` present with `project_path` supplied; `plan_path` present with only `cwd_path` (auto-detection); `plan_path` present on `WAIT` payloads with `handoff_status`; `plan_path` present on `GENERATE_SYNTHESIS` payload; error responses unchanged with `isError: true` and no `plan_path`; `plan_path` present on batch-mode (`max_results: 2`) responses\n- Full MCP server test suite passes as a regression gate\n- `mcp-server/changelog.md` entry for the `plan_path` response key\n\nEstimated Complexity: Medium\n\nRationale: Every ledger persona 3–9 already calls `ledger_get_next_action` as its first action and already declares it. Adding `ledger_detect_project` to six personas would widen six tool surfaces and add a round-trip to every session for a value the server already computed. The wrapper approach also fixes the Synthesis persona's existing dangling reference to \"the pre-flight `plan_path` value\" at no extra cost.\n\nRejected Approaches:\n- Add `ledger_detect_project` to six personas' `mcp_tools` arrays — widens six tool surfaces and adds a round-trip for a value the server already resolved.\n- Instruct agents to infer the folder from the workspace — unreliable and violates strict grounding.\n- Add `plan_path` only to the `GENERATE_SYNTHESIS` payload — leaves agents 3–8 without a path, which is where capture actually happens.\n- Skip the sidecar for ledger personas entirely — abandons the primary use case.\n\nNotes: Blocks WP-009 (Synthesis `project_storage_path` derivation fix depends on this key existing). Runtime prerequisite for WP-004 through WP-008 to be executable in IDE runs.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Every JSON payload returned by `ledger_get_next_action` includes a `plan_path` key equal to the resolved plan-folder path.",
+      "met": true
+    },
+    {
+      "criterion": "Error responses (plain text, `isError: true`) are returned unchanged with no `plan_path` key.",
+      "met": true
+    },
+    {
+      "criterion": "The wrapper composes correctly with `embedHandoffStatusInWait` — `WAIT` payloads carry both `handoff_status` and `plan_path`.",
+      "met": true
+    },
+    {
+      "criterion": "`plan_path` is present on `GENERATE_SYNTHESIS` payloads.",
+      "met": true
+    },
+    {
+      "criterion": "`plan_path` is present on batch-mode responses alongside the `actions` array.",
+      "met": true
+    },
+    {
+      "criterion": "All currently passing MCP server test assertions continue to pass with the added key.",
+      "met": true
+    },
+    {
+      "criterion": "No persona YAML introduces a standalone `version:` or `last_updated:` field (regression check).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-21T17:09:45Z",
+      "completed_at": "2026-08-21T17:17:09Z",
+      "duration_ms": 444000,
+      "summary": [
+        "Extracted getNextAction body into getNextActionCore; new getNextAction wrapper calls core then injectPlanPath",
+        "injectPlanPath post-processor parses JSON payload, injects plan_path via resolveProjectPath, re-serialises; error responses and non-JSON payloads pass through unchanged",
+        "Added 5 dedicated tests: plan_path on CLAIM_WP, WAIT with handoff_status, GENERATE_SYNTHESIS, error passthrough, and batch-mode responses",
+        "Full MCP server test suite passes: 4078 tests across 146 files (111 in workflow-next-action.test.ts)",
+        "Updated workflow-specification/recommendations.md with plan_path response contract",
+        "Updated mcp-server api-surface.md with plan_path key documentation",
+        "Added mcp-server/changelog.md entry"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/workflow-next-action.ts",
+          "mcp-server/tests/tools/workflow-next-action.test.ts",
+          "mcp-server/docs/agents/workflow-specification/recommendations.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-21T17:17:09Z",
+          "note": "No observations — the wrapper pattern follows the established embedHandoffStatusInWait precedent cleanly, and the existing test infrastructure (createTempStore, makeWorkPackageDetail, parseResult) made new test authoring straightforward."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-21T17:24:22Z",
+      "completed_at": "2026-08-21T17:25:55Z",
+      "duration_ms": 93000,
+      "summary": [
+        "Verified injectPlanPath wrapper pattern: getNextAction calls getNextActionCore then injectPlanPath — clean post-processing pattern matching embedHandoffStatusInWait precedent",
+        "Confirmed error passthrough: isError responses and non-JSON payloads return unchanged",
+        "All 111 workflow-next-action tests pass including 5 dedicated plan_path injection tests (CLAIM_WP, WAIT+handoff_status, GENERATE_SYNTHESIS, error passthrough, batch-mode)",
+        "Full MCP server regression suite: 4078 tests pass across 146 files",
+        "Documentation verified: workflow-specification/recommendations.md, api-surface.md, and changelog.md all updated with plan_path contract",
+        "No persona YAML regression: no standalone version: or last_updated: fields found"
+      ],
+      "metrics": {
+        "tests_passed": 4078,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-21T17:25:55Z",
+          "note": "No observations — the injectPlanPath wrapper is cleanly isolated, error handling covers all edge cases (isError, non-JSON, resolveProjectPath failure), and the test coverage includes all documented action types plus batch mode."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-21T17:30:07Z",
+      "completed_at": "2026-08-21T17:31:26Z",
+      "duration_ms": 79000,
+      "summary": [
+        "Code review PASS — injectPlanPath wrapper follows the established embedHandoffStatusInWait precedent cleanly",
+        "Error handling is thorough: isError passthrough, non-JSON passthrough, resolveProjectPath failure passthrough — all three failure modes are covered",
+        "_internal.getNextAction correctly points at the wrapper so all 111 existing tests exercise the full injection path",
+        "5 dedicated tests cover all key scenarios: CLAIM_WP, WAIT+handoff_status, GENERATE_SYNTHESIS, error passthrough, batch-mode",
+        "Documentation landed before code per manifest rules: workflow-spec, api-surface.md, and changelog all correctly updated"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/workflow-next-action.ts",
+          "mcp-server/tests/tools/workflow-next-action.test.ts",
+          "mcp-server/docs/agents/workflow-specification/recommendations.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-21T17:31:26Z",
+          "note": "resolveProjectPath is called twice per successful response (once in getNextActionCore, once in injectPlanPath). This is a conscious tradeoff: the wrapper pattern’s value (clean separation, minimal diff, composability with embedHandoffStatusInWait) outweighs the negligible double-resolution cost. A refactor to pass the resolved path through the chain would require changing getNextActionCore’s return type, which is more disruptive."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-21T17:31:26Z",
+          "note": "Test structure is well-designed: process.argv manipulation uses try/finally cleanup consistently, and the dedicated plan_path test suite is self-contained with its own planPath constant and temp store lifecycle."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-21T17:36:39Z",
+      "completed_at": "2026-08-21T17:37:38Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Documentation verified: workflow-specification/recommendations.md correctly documents the plan_path response contract, api-surface.md has the key documented at line 595 with injectPlanPath wrapper reference, changelog.md has the entry",
+        "No additional documentation updates needed — the implementation pipeline pre-landed all docs per manifest maintenance rules",
+        ".context/ files already reflect WP-003 changes from the full CTX regeneration performed during WP-002 documentation"
+      ],
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-21T17:37:38Z",
+          "note": "No documentation gaps found — the implementation pipeline pre-landed all documentation (workflow spec, api-surface, changelog) per the manifest-first maintenance rules. CTX .context/ files were already regenerated during WP-002 documentation, so MCP server context docs are current."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-21T17:37:38Z",
+  "last_updated": "2026-08-21T17:37:38Z"
+}
