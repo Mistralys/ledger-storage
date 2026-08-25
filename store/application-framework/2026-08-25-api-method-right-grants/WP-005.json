@@ -1,0 +1,214 @@
+{
+  "work_package_id": "WP-005",
+  "title": "APIKeyRights Authority Object",
+  "description": "Plan Context: Close the authorization gap where an API key's pseudo user can never satisfy a method's getRequiredRight() declaration, by introducing a new APIKeyRights object that answers method-scoped rights questions from the key's method grants with one-level grant expansion.\n\nDescription: Create APIKeyRights with its satisfies() method, expose it on APIKeyRecord via a lazy-init getRights() accessor, add grant-depth docblock notes to Right.php, add the pseudo-user invariant to constraints.md, and add comprehensive test coverage.\n\nScope:\n- src/classes/Application/API/Clients/Keys/APIKeyRights.php (new)\n- src/classes/Application/API/Clients/Keys/APIKeyRecord.php\n- src/classes/Application/User/Rights/Right.php\n- docs/agents/project-manifest/constraints.md\n- tests/AppFrameworkTests/API/Keys/KeyRightsTest.php (new)\n\nDeliverables:\n- APIKeyRights final class (namespaced Application\\API\\Clients\\Keys, declare(strict_types=1), implements Application_Interfaces_Loggable using Application_Traits_Loggable). Constructor takes APIKeyRecord. Public method satisfies(string $methodName, string $rightID) : bool implementing: (1) method not granted → false; (2) read declared right from index entry; (3) declared right null → false; (4) declared right === requested right → true; (5) one-level grant expansion via Right::hasGrant(). Unregistered declared right guarded with rightIDExists(): log a distinct message (key ID, method name, declared right, requested right) and return false; never let the registry exception escape.\n- APIKeyRecord::getRights() : APIKeyRights lazy-init accessor (private ?APIKeyRights property, isset() guard), mirroring the existing getMethods() pattern. getPseudoUser() docblock annotated as an identity accessor only — never a source of authorization.\n- Docblock notes on Right::getGrants() and Right::resolveGrants() recording that the authorization path (User::can() and APIKeyRights::satisfies()) uses the one-level getGrants() depth.\n- Two new invariants added to constraints.md: (a) rights questions for API keys go through APIKeyRights and are always method-scoped, never derived from a user object; (b) the API key pseudo user is identity-only and must never be granted rights.\n- composer dump-autoload run to register the new class.\n- New test file KeyRightsTest.php exercising every branch of satisfies() including the unresolvable-right denial via crafted index entry.\n\nRationale: The key, not the user, answers the rights question. The key knows its method grants; each method declares its right; therefore the key can answer directly without any rights-bearing user object existing. Per-method scoping prevents privilege bleed: a per-key union would let a Tier 2 check inside MethodA pass for a right owed entirely to unrelated MethodB. One-level grant expansion matches the human path exactly via User::can() → hasRightGrant() → Right::hasGrant().\n\nRejected Approaches:\n- Set rights on the pseudo user via setRights() — mutates a process-global memoized instance (Application::$knownUsers); can overwrite a live admin session and lets two keys clobber each other within one request.\n- Create a new createAuthorizedUser() returning a rights-bearing user — reintroduces the union because a user's rights array cannot be scoped to one method.\n- Per-key union materialised once — causes privilege bleed in Tier 2 checks where a method would pass a check for a right owed entirely to an unrelated method grant.\n- Fully recursive resolveGrants() — gives API keys broader effective authority than a human with identical rights.\n- Route through Application_User::can() — can() returns true unconditionally when authentication is disabled, silently disabling API authorization in those environments.\n\nNotes: Depends on WP-03 (typed index with getEntry() and clearIndexCache()). The unresolvable-right test case requires the crafted index entry technique: write a sentinel right ID (never passed to registerRightGroups()) to APIMethodIndex::getDataFile(), call clearIndexCache(), invoke satisfies(), then restore the original file and call clearIndexCache() again in tearDown(). The high complexity is justified by the five-step algorithm, the security-critical unregistered-right guard, and the test coverage spanning every branch including the crafted-entry technique.\n\nCode Observations: APIKeyRecord::getMethods() (line ~120) shows the lazy-init pattern: private ?APIKeyMethods $methods = null; + if(!isset($this->methods)) { $this->methods = new APIKeyMethods($this); }. getRights() follows the identical shape. The APIRightsTrait::registerAPIClientRights() method shows EditAPIClients granting ViewAPIClients — this is the framework's real one-level grant chain available for testing. Right::hasGrant() is the one-level check used by User::hasRightGrant().",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "satisfies() returns true when the declared right equals the requested right on a granted method.",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns false for a method not granted to the key.",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns false when the granted method's declared right is null.",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns true for a right reachable one level from the declared right via Right::hasGrant() (using both the EditAPIClients → ViewAPIClients chain and the test application chain from WP-02).",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns false for a right reachable only at depth >= 2, proving parity with User::can().",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns true under grant-all without pseudo-user rights being set.",
+      "met": true
+    },
+    {
+      "criterion": "satisfies() returns false and throws nothing when the declared right is unregistered (crafted index entry with clearIndexCache()), and a distinct log message is produced.",
+      "met": true
+    },
+    {
+      "criterion": "The pseudo user returned by getPseudoUser() holds no rights after a successful satisfies() call.",
+      "met": true
+    },
+    {
+      "criterion": "APIKeyRights exposes no public method by which a caller can obtain the union of rights across all methods granted to a key.",
+      "met": true
+    },
+    {
+      "criterion": "composer dump-autoload completes successfully with the new class registered.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-25T10:32:43Z",
+      "completed_at": "2026-08-25T10:40:41Z",
+      "duration_ms": 478000,
+      "summary": [
+        "Created APIKeyRights final class with satisfies() implementing the five-step algorithm: method-not-granted → false, null declared right → false, direct match → true, one-level grant expansion via Right::hasGrant(), unregistered-right guard with distinct log message and false return (never throws).",
+        "Added APIKeyRecord::getRights() lazy-init accessor mirroring the existing getMethods() pattern. Annotated getPseudoUser() docblock as identity-only.",
+        "Added docblock notes to Right::getGrants() and Right::resolveGrants() documenting that the authorization path uses the one-level depth.",
+        "Added two new invariants to constraints.md: (a) API key rights go through APIKeyRights and are always method-scoped; (b) the pseudo user is identity-only and must never be granted rights.",
+        "Created KeyRightsTest.php with 10 test cases (14 assertions) covering: direct right match, method not granted, null declared right, one-level grant expansion via framework chain (EditAPIClients→ViewAPIClients), depth-2 denial, grant-all without pseudo-user rights, unresolvable declared right (crafted entry), pseudo-user has no rights after satisfies(), and no-union-exposure API surface check.",
+        "All tests use the crafted-index-entry technique with clearIndexCache() for scenarios requiring non-standard declared rights, overriding existing method entries to avoid the APIKeyMethods static cache.",
+        "PHPStan clean on all source and test files. 40 related tests pass (84 assertions) with no regressions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Clients/Keys/APIKeyRights.php",
+          "src/classes/Application/API/Clients/Keys/APIKeyRecord.php",
+          "src/classes/Application/User/Rights/Right.php",
+          "docs/agents/project-manifest/constraints.md",
+          "tests/AppFrameworkTests/API/Keys/KeyRightsTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:40:41Z",
+          "note": "No observations — the touched files follow project conventions consistently. The APIKeyMethods static $availableMethods cache required using crafted-entry-override (overriding existing method entries rather than adding synthetic ones) in tests, but this is a reasonable trade-off for the existing caching design."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-25T10:51:32Z",
+      "completed_at": "2026-08-25T10:53:02Z",
+      "duration_ms": 90000,
+      "summary": [
+        "All 10 acceptance criteria verified. satisfies() implements the 5-step fail-closed algorithm correctly: method-not-granted → false, null declared right → false, direct match → true, one-level grant expansion → true/false, unregistered right → log + false.",
+        "KeyRightsTest: 10 tests, 14 assertions — all pass. Full regression with KeyAuthorization: 19 tests, 27 assertions — no regressions.",
+        "PHPStan clean on APIKeyRights.php and APIKeyRecord.php. Lazy-init getRights() follows the established getMethods() pattern. getPseudoUser() docblock annotated as identity-only."
+      ],
+      "metrics": {
+        "tests_passed": 19,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:53:02Z",
+          "note": "The satisfies() implementation is correctly fail-closed at every branch. Unregistered rights produce a log message with key ID, method name, declared right, and requested right — good observability. The pseudo user is never mutated, and no union-exposure surface exists."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:53:02Z",
+          "note": "Test crafted-index-entry technique (overriding existing entries via getDataFile().putData() + clearIndexCache()) is a pragmatic workaround for the static APIKeyMethods cache. Tests clean up after themselves."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-08-25T10:53:47Z",
+      "completed_at": "2026-08-25T10:55:08Z",
+      "duration_ms": 81000,
+      "summary": [
+        "Reviewed 5 files (APIKeyRights.php, APIKeyRecord.php, Right.php, constraints.md, KeyRightsTest.php). 0 Critical, 0 High, 0 Medium findings. The satisfies() method implements a correct fail-closed 5-step algorithm with no exploitable paths. The final class prevents subclass authorization bypass. Unresolvable rights are logged and denied without exception leakage. The pseudo user is correctly isolated as identity-only. Security sign-off: PASS."
+      ],
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:55:08Z",
+          "note": "No security findings — all OWASP Top 10 categories reviewed against the 5 modified/created files; no Critical or High issues identified. The authorization model is exemplary: fail-closed at every branch, final class prevents subclass bypass, pseudo user never receives rights, and unresolvable declared rights produce observability logs (key ID, method name, declared right, requested right) without exception leakage."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-25T10:55:44Z",
+      "completed_at": "2026-08-25T10:58:24Z",
+      "duration_ms": 160000,
+      "summary": [
+        "Reviewed all 5 files (APIKeyRights.php, APIKeyRecord.php, Right.php, constraints.md, KeyRightsTest.php). No blocking issues found.",
+        "APIKeyRights is a well-designed final class with a clear 5-step fail-closed algorithm. Every branch terminates in a deterministic true/false with no authorization leakage. The unregistered-right guard (rightIDExists + log + false return) prevents exception propagation into the authorization path.",
+        "getRights() on APIKeyRecord follows the established lazy-init pattern identically to getMethods() — consistent and readable. getPseudoUser() docblock clearly marks it as identity-only.",
+        "Right.php docblock cross-references on getGrants() and resolveGrants() accurately document the one-level authorization depth boundary, helping future developers understand why resolveGrants() is NOT used in the auth path.",
+        "KeyRightsTest covers all 5 algorithm branches plus grant-all, unresolvable right, pseudo-user invariant, and API surface reflection check. Crafted-entry tests rebuild the index at the top for isolation. 10 tests, 14 assertions.",
+        "constraints.md adds two well-phrased invariants under a clear 'API Key Authorization' subsection."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Clients/Keys/APIKeyRights.php",
+          "src/classes/Application/API/Clients/Keys/APIKeyRecord.php",
+          "src/classes/Application/User/Rights/Right.php",
+          "docs/agents/project-manifest/constraints.md",
+          "tests/AppFrameworkTests/API/Keys/KeyRightsTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:58:24Z",
+          "note": "No blocking or Fix-Forward findings. The implementation is clean, well-architected, and follows project conventions consistently. The fail-closed design at every branch of satisfies() is exemplary."
+        },
+        {
+          "type": "architecture",
+          "priority": "low",
+          "timestamp": "2026-08-25T10:58:24Z",
+          "note": "Minor robustness gap: satisfies() guards unregistered declared rights (step 5) but relies on getEntry() throwing APIException for methods absent from the index. This is defended by WP-004's build-time validation, making the throw path unlikely. A try/catch fallback would make the fail-closed chain fully self-contained, but the current design is acceptable."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-25T10:59:04Z",
+      "completed_at": "2026-08-25T11:04:37Z",
+      "duration_ms": 333000,
+      "summary": [
+        "All documentation is current for WP-005 (APIKeyRights Authority Object). Changelog has the APIKeyRights entry, constraints.md has both API Key Authorization invariants, Clients README references APIKeyRights::satisfies() in the Key Concepts section, Right.php docblocks cross-reference the one-level authorization depth, and API README reflects the current state (Tier 2 note update is scoped to the gate-swap WP, not this WP).",
+        "Delegated CTX regeneration to CTX Architect — APIKeyRights.php now appears in framework-file-structure.md, api/clients/file-structure.md, api/file-structure.md, and architecture-keys.md. A missing getNavigationTitle() method in APIKeyMethodsAction.php was fixed during the build."
+      ],
+      "artifacts": {
+        "files_modified": [
+          ".context/framework-file-structure.md",
+          ".context/modules/api/clients/file-structure.md",
+          ".context/modules/api/file-structure.md",
+          ".context/modules/api/clients/architecture-keys.md",
+          ".context/modules/api/clients/overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:04:37Z",
+          "note": "No documentation updates were required — all existing docs (changelog, constraints.md, Clients README, Right.php docblocks) already reflected the APIKeyRights implementation accurately. CTX regeneration was the only action needed to bring the file-structure listings up to date."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-25T11:04:37Z",
+  "last_updated": "2026-08-25T11:04:37Z"
+}
