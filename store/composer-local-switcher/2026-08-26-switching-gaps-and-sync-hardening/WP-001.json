@@ -1,0 +1,174 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Prune stale VCS repository entries during DEV switch",
+  "description": "Plan Context: Harden the `mistralys/composer-local-switcher` library (targeting v1.1.0) and its two consumer projects against configuration drift between `composer.json` and `composer-prod.json`.\n\nDescription: Extend the existing repository-matching loop in `switch_adjustConfigForDev()` to remove duplicate matching VCS entries for the same switched package, instead of stopping after the first match.\n\nScope:\n- `src/ConfigSwitcher.php` — modify `switch_adjustConfigForDev()` (repository matching loop, ~L484–L512)\n- `tests/TestSuites/TestSwitching.php` — add test methods\n\nDeliverables:\n- The `break` after the first repository match is removed; the loop replaces the first match in place and marks any further matches for removal.\n- After the per-package loop completes, marked entries are removed and the `repositories` array is re-indexed (e.g. `unset()` + `array_values()`).\n- Test `test_devSwitchPrunesStaleVCSRepository` verifying a single matching VCS entry is replaced by the path entry.\n- Test `test_devSwitchPrunesMultipleMatchingRepositories` verifying that when two repository entries match the same switched package, only one path entry remains and both originals are removed.\n\nEstimated Complexity: Low\n\nRationale: The existing loop already replaces the first match in place — extending it to prune further matches keeps VCS-pruning logic in exactly one place. A second post-loop pruning pass would duplicate the matching logic and need to stay in sync with it.\n\nRejected Approaches:\n- *Second post-loop pruning pass with its own matching logic* — duplicates the `stripos()`-based matching heuristic, creating a maintenance burden to keep both copies in sync when the heuristic changes.\n- *Leave VCS entries alone* — causes Composer to resolve against both the VCS source and the local path for the same package, producing confusing version conflict output.\n\nCode Observations: The repository-matching loop at `src/ConfigSwitcher.php` L484–L512 iterates `$config[self::KEY_REPOSITORIES]`, uses `stripos($repository['url'], $packageName)` for matching (substring, case-insensitive), replaces the first match at index `$i`, sets `$found = true`, then `break`s. The fix removes the `break`, continues iterating, and `unset()`s any further matches. After the inner loop, `array_values()` re-indexes the repositories array. The outer loop iterates `$devConfig[self::KEY_LOCAL_REPOSITORIES]`. The test fixture at `tests/assets/test-project/composer.json` already has two VCS repos (`application-framework`, `application-utils-core`) that match packages in `tests/assets/test-project/composer/dev-config.json`, so the single-match test can use the existing fixture directly. The multiple-match test needs to programmatically add a second VCS entry to the ephemeral copy.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "After a DEV switch, each switched package has exactly one `repositories` entry of type `path`; no duplicate VCS entries matching the same package remain.",
+      "met": true
+    },
+    {
+      "criterion": "When the PROD config contains two repository entries whose URLs match the same switched package name (via the existing `stripos()` heuristic), the DEV switch replaces the first and removes the second in a single loop pass — no second pruning pass exists.",
+      "met": true
+    },
+    {
+      "criterion": "Non-switched repository entries (those whose URLs do not match any switched package name) are not removed or modified.",
+      "met": true
+    },
+    {
+      "criterion": "Both tests pass via `composer test-file -- tests/TestSuites/TestSwitching.php`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-26T09:45:17Z",
+      "completed_at": "2026-08-26T09:48:03Z",
+      "duration_ms": 166000,
+      "summary": [
+        "Removed the `break` after the first repository match in `switch_adjustConfigForDev()` — the loop now replaces the first match in place and `unset()`s all subsequent matches for the same package.",
+        "Added `array_values()` re-indexing after the inner loop when matches were found, preventing sparse array keys.",
+        "Added console log line `PRUNE` for removed duplicate entries.",
+        "Added test `test_devSwitchPrunesStaleVCSRepository` verifying VCS entries for switched packages are replaced by path entries.",
+        "Added test `test_devSwitchPrunesMultipleMatchingRepositories` verifying that two VCS entries matching the same package result in exactly one path entry and zero VCS entries."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-08-26T09:48:03Z",
+          "note": "The composer.json script `test-file` uses `--no-progress` which is not supported by PHPUnit 9.6. Tests must be run via `php vendor/bin/phpunit` directly until the script is updated.",
+          "loc": "composer.json"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-08-26T09:48:03Z",
+          "note": "PHPStan reports two pre-existing errors in ConfigSwitcher.php (L327: negated boolean always true, L393: untyped parameter) — both outside the scope of this WP.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-26T09:56:22Z",
+      "completed_at": "2026-08-26T10:00:29Z",
+      "duration_ms": 247000,
+      "summary": [
+        "All 4 ACs verified: (1) DEV switch replaces VCS entries with path entries, no duplicates remain; (2) single loop pass with in-place replace + unset, no second pruning pass; (3) non-matching entries hit continue and are never modified (verified by code inspection); (4) all 14 tests pass (78 assertions).",
+        "PHPStan clean — only 2 pre-existing errors (L412, L478), no new issues.",
+        "Edge-case analysis: stripos() substring collision (application-utils vs application-utils-core) is pre-existing and does not cause functional bugs due to in-place repo replacement converting VCS URLs to local paths before shorter package names are processed."
+      ],
+      "metrics": {
+        "tests_passed": 14,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:00:29Z",
+          "note": "AC3 (non-switched repos preserved) lacks a dedicated test — the fixture only contains VCS entries for switched packages, so coverage is implicit. Consider adding a test that injects a non-matching VCS repo and asserts it survives the DEV switch.",
+          "loc": "tests/TestSuites/TestSwitching.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:00:29Z",
+          "note": "The stripos() heuristic has a pre-existing substring collision: `mistralys/application-utils` matches the VCS URL for `application-utils-core`. Not introduced by this WP and no functional bug (in-place replacement prevents cross-package contamination). PRUNE log lines could misleadingly fire for entries that belong to a different package if processing order changes. Future improvement: tighten match to require path-segment boundaries.",
+          "loc": "src/ConfigSwitcher.php:580-587"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:06:05Z",
+      "completed_at": "2026-08-26T10:07:08Z",
+      "duration_ms": 63000,
+      "summary": [
+        "Code review passed. The loop modification is clean: replaces first match in place, unsets subsequent matches, re-indexes with array_values(). Console output for PRUNE action is consistent with existing UPDATE/ADD pattern. Tests cover both single and multiple duplicate scenarios with proper assertions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:07:08Z",
+          "note": "No blocking or fix-forward findings. The code is well-structured and follows existing patterns. The pre-existing stripos() substring collision noted by QA is acknowledged but out of scope."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:11:55Z",
+      "completed_at": "2026-08-26T10:13:54Z",
+      "duration_ms": 119000,
+      "summary": [
+        "Updated data-flows.md: expanded switch_adjustConfigForDev() to document the three-outcome repository matching loop (UPDATE first match / PRUNE duplicates / ADD new) and array re-indexing.",
+        "Updated README.md: documented duplicate VCS entry pruning and require-dev placement preservation in the 'How it works' section.",
+        "No changes needed in api-surface.md (no new public methods), file-tree.md (no new files), or constraints.md (already documents require-dev placement)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/data-flows.md",
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:13:54Z",
+          "note": "README now documents both VCS pruning and require-dev placement preservation — two behaviors that were implemented but not user-facing documented.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-26T10:13:54Z",
+  "last_updated": "2026-08-26T10:13:54Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-08-26T09:48:03Z",
+      "notes": [
+        "Implementation is clean and minimal. The loop now handles both single and multiple VCS matches in one pass. PHPStan shows 2 pre-existing errors unrelated to this change. The `composer test-file` script has a `--no-progress` flag incompatible with PHPUnit 9.6 — tests were run via `php vendor/bin/phpunit` directly."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-26T10:00:29Z",
+      "notes": [
+        "WP-001 QA passed. Implementation is clean, all tests pass, no regressions. Two low-priority observations: (1) AC3 test coverage is implicit — no dedicated test for non-switched repos surviving DEV switch; (2) pre-existing stripos() substring collision between application-utils and application-utils-core is harmless but imprecise."
+      ]
+    }
+  ]
+}

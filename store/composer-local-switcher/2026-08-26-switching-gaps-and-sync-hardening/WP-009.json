@@ -1,0 +1,250 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Wire Mailforge to library entry points; remove wrapper boilerplate",
+  "description": "Plan Context: Harden the `mistralys/composer-local-switcher` library (targeting v1.1.0) and its two consumer projects against configuration drift between `composer.json` and `composer-prod.json`.\n\nDescription: Replace Mailforge's switcher-related Composer script entries to point directly at the library's static entry points, remove the now-unnecessary wrapper methods and `createSwitcher()` factory from `CacheControl`, and add `verify-config` and `install-hooks` as new scripts.\n\nScope:\n- `mailforge/mailings/assets/classes/CacheControl.php` — remove `createSwitcher()`, `switchDEV()`, `switchPROD()`, `switchUpdate()`, and the `$switcher` static property\n- `mailforge/composer.json` — update `switch-dev`, `switch-prod`, `switch-update` scripts; add `verify-config`, `install-hooks`\n- `mailforge/composer/composer-prod.json` — same script updates\n- `mailforge/AGENTS.md` — add `verify-config` and `install-hooks` to the commands table\n\nDeliverables:\n- `composer.json` and `composer-prod.json` script entries point to the library's static entry points for `switch-dev`, `switch-prod`, `switch-update`, `verify-config`, and `install-hooks`.\n- Wrapper methods `switchDEV()`, `switchPROD()`, `switchUpdate()`, and the `createSwitcher()` factory and `$switcher` static property are removed from `CacheControl.php`.\n- `AGENTS.md` updated with `composer verify-config` and `composer install-hooks` in the commands table.\n\nEstimated Complexity: Medium\n\nNotes: Depends on WP-6. Mailforge's `post-update-cmd` (currently `[\"@composer switch-update\"]`) should be updated to the more idiomatic `[\"@switch-update\"]` form to match the new pattern — or left as-is if the current form still works (both forms are valid Composer syntax). Verify that no other method in `CacheControl.php` depends on the removed `createSwitcher()` factory before deleting it.\n\nCode Observations: `CacheControl.php` L303–L318 defines `createSwitcher()` using `__DIR__ . '/../../../'`-relative paths to `composer.json`, `composer/composer-prod.json`, and `composer/local-repositories.json`. The `switchDEV()` (L276), `switchPROD()` (L281), and `switchUpdate()` (L286) methods are one-liners calling `self::createSwitcher()->switchToDevelopment()` etc. The `$switcher` property (L296) is a nullable static cache. All structurally identical to HCP Editor's equivalents. The `post-update-cmd` in Mailforge's `composer.json` uses `[\"@composer switch-update\"]` (shell invocation form) rather than HCP Editor's `[\"@switch-update\"]` (Composer script reference form).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "composer switch-dev, composer switch-prod, composer switch-update, composer verify-config, and composer install-hooks in Mailforge delegate to the library's static entry points — no PHP wrapper code exists in Mailforge for these operations.",
+      "met": true
+    },
+    {
+      "criterion": "CacheControl.php no longer contains createSwitcher(), switchDEV(), switchPROD(), switchUpdate(), or the $switcher property.",
+      "met": true
+    },
+    {
+      "criterion": "Both composer.json and composer-prod.json contain identical switcher script entries.",
+      "met": true
+    },
+    {
+      "criterion": "Running composer install-hooks in Mailforge installs the library's bundled pre-commit hook into .git/hooks/pre-commit.",
+      "met": true
+    },
+    {
+      "criterion": "AGENTS.md lists both new commands.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:37:02Z",
+      "completed_at": "2026-08-26T10:38:44Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Rewired composer.json and composer-prod.json scripts (switch-dev, switch-prod, switch-update) to library's ConfigSwitcher static entry points.",
+        "Added verify-config and install-hooks scripts to both composer.json and composer-prod.json.",
+        "Removed switchDEV(), switchPROD(), switchUpdate(), createSwitcher(), and $switcher property from CacheControl.php.",
+        "Removed unused ConfigSwitcher and ConfigFile imports from CacheControl.php.",
+        "Updated AGENTS.md Dev/Prod Composer Switching table with verify-config and install-hooks commands."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mailforge/mailings/assets/classes/CacheControl.php",
+          "mailforge/composer.json",
+          "mailforge/composer/composer-prod.json",
+          "mailforge/AGENTS.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:38:44Z",
+          "note": "No observations — the removed code was straightforward boilerplate identical in structure to HCP Editor's.",
+          "loc": "mailforge/mailings/assets/classes/CacheControl.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-08-26T10:42:14Z",
+      "completed_at": "2026-08-26T10:43:46Z",
+      "duration_ms": 92000,
+      "summary": [
+        "FAIL: CacheControl::build() calls self::switchPROD() at line 265 — method was removed, will cause fatal error at runtime.",
+        "Passing checks: composer.json and composer-prod.json have identical switcher script entries pointing to library. AGENTS.md updated with verify-config and install-hooks. Method definitions (switchDEV, switchPROD, switchUpdate, createSwitcher, $switcher) correctly removed.",
+        "The remaining call to self::switchPROD() in build() was missed during implementation. This is a call site, not a definition — it survived the method removal but will fail at runtime."
+      ],
+      "metrics": {
+        "tests_passed": 4,
+        "tests_failed": 1
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-08-26T10:43:46Z",
+          "note": "CacheControl::build() at line 265 calls self::switchPROD(), but switchPROD() was removed. This will cause 'Call to undefined method CacheControl::switchPROD()' when running `composer build` in Mailforge. Fix: replace with a call to the library's switchToProduction(), e.g. via ConfigSwitcher::fromProjectRoot(getcwd())->switchToProduction() or by calling the Composer script '@switch-prod' inline. The original switchPROD() was a one-liner: self::createSwitcher()->switchToProduction().",
+          "loc": "mailforge/mailings/assets/classes/CacheControl.php:265"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:43:46Z",
+          "note": "All other ACs verified and passing: script entries, method removal, JSON parity, AGENTS.md updates.",
+          "loc": "mailforge/composer.json"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:44:20Z",
+      "completed_at": "2026-08-26T10:45:09Z",
+      "duration_ms": 49000,
+      "summary": [
+        "Fixed QA bounce: replaced self::switchPROD() call in CacheControl::build() with ConfigSwitcher::composerSwitchProd().",
+        "Re-added ConfigSwitcher import that was needed by build()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mailforge/mailings/assets/classes/CacheControl.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "code-smell",
+          "priority": "medium",
+          "timestamp": "2026-08-26T10:45:09Z",
+          "note": "CacheControl::build() calls composerSwitchProd() directly rather than through the Composer script. This couples the build method to the switcher library at the PHP level rather than through Composer's script indirection. Works correctly, but a future refactor could invoke @switch-prod via Composer's API instead.",
+          "loc": "mailforge/mailings/assets/classes/CacheControl.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:45:54Z",
+      "completed_at": "2026-08-26T10:47:18Z",
+      "duration_ms": 84000,
+      "summary": [
+        "Rework verified: CacheControl::build() now calls ConfigSwitcher::composerSwitchProd() instead of removed self::switchPROD().",
+        "Previously-failed AC (no PHP wrapper code) now passes — the only ConfigSwitcher call in CacheControl is the build() delegation, which is intentional.",
+        "All 5 ACs confirmed: script entries point to library, wrapper methods removed, JSON parity, install-hooks present, AGENTS.md updated.",
+        "Library test suite: 15 tests, 81 assertions — all pass.",
+        "No other call sites to removed methods found in Mailforge codebase."
+      ],
+      "metrics": {
+        "tests_passed": 15,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:47:18Z",
+          "note": "Rework fix is clean and minimal — single line change plus re-added import. No unnecessary code added.",
+          "loc": "mailforge/mailings/assets/classes/CacheControl.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:49:47Z",
+      "completed_at": "2026-08-26T10:51:18Z",
+      "duration_ms": 91000,
+      "summary": [
+        "Reviewed all 4 modified files: CacheControl.php, composer.json, composer-prod.json, and AGENTS.md.",
+        "Both composer.json files are byte-identical in their switcher script entries. All 5 scripts (switch-dev, switch-prod, switch-update, verify-config, install-hooks) point to library entry points.",
+        "CacheControl.php is clean — no residual wrapper methods. The build() method correctly delegates to ConfigSwitcher::composerSwitchProd().",
+        "AGENTS.md commands table includes verify-config and install-hooks with accurate descriptions.",
+        "No blocking or Fix-Forward findings."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mailforge/mailings/assets/classes/CacheControl.php",
+          "mailforge/composer.json",
+          "mailforge/composer/composer-prod.json",
+          "mailforge/AGENTS.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:51:18Z",
+          "note": "No observations — clean boilerplate removal with proper rework fix for the missed switchPROD() call site in build(). All script entries, method removals, and documentation updates are consistent and complete."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:54:24Z",
+      "completed_at": "2026-08-26T10:55:25Z",
+      "duration_ms": 61000,
+      "summary": [
+        "No documentation changes needed — existing docs already reflect WP-009 changes.",
+        "Mail Forge AGENTS.md was updated by the developer: verify-config and install-hooks added to the Dev/Prod Composer Switching commands table with accurate descriptions.",
+        "Library docs (README.md, api-surface.md, constraints.md) were updated in prior WPs and already cover all behavior wired by WP-009.",
+        "No code-review documentation-forward items were present."
+      ],
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:55:25Z",
+          "note": "No documentation changes required — the developer included AGENTS.md updates as a deliverable, and library docs were updated in prior WPs. Documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-08-26T10:55:25Z",
+  "last_updated": "2026-08-26T10:55:25Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-08-26T10:38:44Z",
+      "notes": [
+        "Both composer.json and composer-prod.json have identical switcher script entries pointing to the library.",
+        "The post-update-cmd uses `@composer switch-update` (shell form) which still works since only the callable changed, not the script name.",
+        "CacheControl.php retains initComposer() which is used by other methods unrelated to switching."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-08-26T10:43:46Z",
+      "notes": [
+        "BOUNCE: CacheControl::build() at line 265 calls self::switchPROD() which was removed. Fatal error at runtime. Replace with library call (e.g. ConfigSwitcher::fromProjectRoot(getcwd())->switchToProduction()). All other ACs pass."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-08-26T10:45:09Z",
+      "notes": [
+        "Addressed QA bounce: CacheControl::build() had a lingering self::switchPROD() call that was replaced with ConfigSwitcher::composerSwitchProd().",
+        "The ConfigSwitcher import was re-added since it is still needed by the build() method."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-26T10:47:18Z",
+      "notes": [
+        "WP-009 rework verified and passing. All 5 ACs met. CacheControl::build() correctly delegates to ConfigSwitcher::composerSwitchProd(). No regressions detected."
+      ]
+    }
+  ]
+}

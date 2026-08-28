@@ -1,0 +1,162 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Add verify() method to ConfigSwitcher",
+  "description": "Plan Context: Harden the `mistralys/composer-local-switcher` library (targeting v1.1.0) and its two consumer projects against configuration drift between `composer.json` and `composer-prod.json`.\n\nDescription: Add a public `verify()` method that performs a read-only comparison of `composer.json` and `composer-prod.json`, reporting whether they are in sync and which top-level keys differ.\n\nScope:\n- `src/ConfigSwitcher.php` — add `verify()` method (and any private helpers for recursive `ksort()`)\n- `tests/TestSuites/TestSwitching.php` — add test methods\n- `docs/agents/project-manifest/api-surface.md` — add `verify()` method signature and return type\n- `docs/agents/project-manifest/data-flows.md` — add \"Verify Configuration\" flow\n\nDeliverables:\n- Public method `verify(): array` on `ConfigSwitcher` that reads both `mainFile` and `prodFile` via `getData()`, recursively `ksort()`s both arrays, diffs them key-by-key, and returns `array('inSync' => bool, 'differences' => string[])` where `inSync` is derived as `empty($differences)`.\n- DEV-mode early return: when `$this->statusFile->isDEV()` is true, the method returns early with a result indicating verification is only meaningful in PROD mode (not an exception — a structured return value).\n- Test `test_verifyReturnsInSyncWhenIdentical` — switch to PROD, call `verify()`, assert `inSync: true` and empty `differences`.\n- Test `test_verifyReturnsOutOfSyncWhenDifferent` — switch to PROD, manually modify `composer.json`, call `verify()`, assert `inSync: false` with correct differing key names.\n- Test `test_verifyWarnsInDevMode` — switch to DEV, call `verify()`, assert DEV-mode early-return result via `StatusFile::isDEV()`.\n- `api-surface.md` updated with `verify()` signature and return structure.\n- `data-flows.md` updated with \"Verify Configuration\" flow.\n\nEstimated Complexity: Medium\n\nRationale: A single normalization pass driving both `inSync` and `differences` is simplest and self-consistent by construction. Driving them from separate computations (e.g. a content hash for `inSync` plus a separate key-diff loop for `differences`) risks the two disagreeing if normalization rules drift apart.\n\nRejected Approaches:\n- *File mtime comparison* — unreliable; file touches and git operations change mtime without changing content.\n- *Content-hash + separate key-diff loop* — risks `inSync` and `differences` disagreeing if normalization rules are not kept perfectly in sync between the two code paths.\n- *Full JSON deep-diff library* — complex and produces noisy output for this use case; top-level key diffing is sufficient.\n\nNotes: The DEV-mode early return should use a distinct key in the return array (e.g. `'devMode' => true`) so the caller (the `composerVerifyConfig()` entry point in WP-6) can distinguish it from a normal in-sync result and print an appropriate message.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "verify() returns array('inSync' => true, 'differences' => array()) when composer.json and composer-prod.json have identical normalized content.",
+      "met": true
+    },
+    {
+      "criterion": "verify() returns array('inSync' => false, 'differences' => array('require', ...)) when they differ, listing the differing top-level keys.",
+      "met": true
+    },
+    {
+      "criterion": "inSync is derived as empty($differences) — both values come from the same normalized comparison, so they cannot disagree.",
+      "met": true
+    },
+    {
+      "criterion": "When StatusFile::isDEV() returns true, verify() returns early with a result indicating DEV mode, without performing the comparison.",
+      "met": true
+    },
+    {
+      "criterion": "verify() never modifies any files (read-only operation).",
+      "met": true
+    },
+    {
+      "criterion": "All three tests pass via composer test-file -- tests/TestSuites/TestSwitching.php.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-26T09:48:14Z",
+      "completed_at": "2026-08-26T09:49:50Z",
+      "duration_ms": 96000,
+      "summary": [
+        "Added public `verify(): array` method to ConfigSwitcher that performs a read-only normalized comparison of composer.json vs composer-prod.json.",
+        "Returns `array('inSync' => bool, 'differences' => string[])` with `inSync` derived from `empty($differences)`.",
+        "DEV-mode early return produces `array('inSync' => false, 'differences' => array(), 'devMode' => true)` so callers can distinguish it from a normal result.",
+        "Added private `recursiveKsort()` helper for key-order normalization.",
+        "Added 3 tests: identical (in-sync), modified (out-of-sync with differing keys), and DEV-mode warning.",
+        "Updated api-surface.md with `verify()` signature and data-flows.md with Verify Configuration flow."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T09:49:50Z",
+          "note": "No observations — code in the touched files is clean and consistent.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:00:41Z",
+      "completed_at": "2026-08-26T10:01:48Z",
+      "duration_ms": 67000,
+      "summary": [
+        "All 6 ACs verified: (1) in-sync returns true/empty; (2) out-of-sync returns false with differing keys; (3) inSync derived from empty($differences) — single computation; (4) DEV-mode early return with distinct devMode key; (5) pure read-only, no putData() calls; (6) all tests pass.",
+        "Code is clean and minimal. Edge case: calling verify() before any switch produces correct behavior (all keys differ since no prod file exists)."
+      ],
+      "metrics": {
+        "tests_passed": 14,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:01:48Z",
+          "note": "No test observations — verify() implementation and tests are clean, well-scoped, and cover the required scenarios.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:07:19Z",
+      "completed_at": "2026-08-26T10:07:59Z",
+      "duration_ms": 40000,
+      "summary": [
+        "Code review passed. verify() is clean, read-only, and well-structured. The recursiveKsort() helper is appropriately scoped as private. The DEV-mode structured return with optional 'devMode' key is a good design choice. Tests cover in-sync, out-of-sync, and DEV-mode scenarios."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:07:59Z",
+          "note": "No blocking or fix-forward findings. Implementation follows existing project patterns consistently."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-26T10:14:10Z",
+      "completed_at": "2026-08-26T10:15:22Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Verified developer's updates to api-surface.md (verify() signature) and data-flows.md (Verify Configuration flow) — both accurate and complete.",
+        "Added user-facing 'Verifying configuration sync' section to README.md with usage example and return value documentation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-26T10:15:22Z",
+          "note": "Developer had already updated api-surface.md and data-flows.md during implementation — both were accurate. Only the README needed a new section for user-facing documentation of verify().",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-26T10:15:22Z",
+  "last_updated": "2026-08-26T10:15:22Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-08-26T09:49:50Z",
+      "notes": [
+        "verify() is a pure read-only method with no side effects. The DEV-mode early return uses a distinct `devMode` key for downstream callers to distinguish from a normal in-sync result."
+      ]
+    }
+  ]
+}
