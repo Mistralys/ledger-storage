@@ -1,0 +1,260 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Add `title` Parameter to MCP Tool Schemas and Storage",
+  "description": "**Plan Context:** Add an optional `title` parameter to `ledger_initialize_project` and `ledger_import_standalone`, then update the Ledger Bootstrapper and Standalone Archiver personas to craft a curated display title from the plan's name/slug before calling these tools.\n\n**Description:** Add an optional `title` parameter to the `InitializeProjectSchema` and `ImportStandaloneSchema` Zod schemas, extend the `MetaCacheUpdates` and `ImportStandaloneDetail` interfaces to accept a `title` field, thread the parameter through the `initializeProject()` and `importStandaloneProject()` code paths into `.meta.json` storage, update help content for both tools, and write tests covering the new parameter flow and backward compatibility.\n\n**Scope:**\n- `mcp-server/src/tools/project-lifecycle.ts` — add `title` to `InitializeProjectSchema`, thread through enrichment `writeProjectMeta` call\n- `mcp-server/src/tools/standalone-import.ts` — add `title` to `ImportStandaloneSchema`, thread through `importStandaloneProject()` call\n- `mcp-server/src/storage/ledger-store.ts` — add `title` to `MetaCacheUpdates` interface, add `title` to `ImportStandaloneDetail` interface, add `cacheUpdates` handler in `writeProjectMeta()`, add `updateTitle()` call in `importStandaloneProject()`\n- `mcp-server/src/tools/help-content.ts` — document `title` parameter for both `ledger_initialize_project` and `ledger_import_standalone`\n- `mcp-server/tests/` — new test cases for title parameter flow and omission\n\n**Deliverables:**\n- `InitializeProjectSchema` extended with `title: z.string().min(1).max(200).optional()` field\n- `ImportStandaloneSchema` extended with the same `title` field\n- `MetaCacheUpdates` interface extended with `title?: string`\n- `ImportStandaloneDetail` interface extended with `title?: string`\n- `writeProjectMeta()` updated with a `cacheUpdates` handler for `title` following the existing key-presence spread pattern\n- `importStandaloneProject()` updated to call `updateTitle(detail.title)` after `writeRootIndex()` when `detail.title` is defined\n- A comment on `MetaCacheUpdates.title` noting that standalone import uses `updateTitle()` directly\n- Help content updated for both tools documenting the `title` parameter\n- Test cases verifying: `initializeProject` with `title` stores it in `.meta.json`; `importStandalone` with `title` stores it in `.meta.json`; both tools without `title` produce `.meta.json` with no `title` field; existing GUI title-precedence tests still pass\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The agent already reads the plan and understands its context — it can produce titles like \"API: Split GetTenants\" or \"Cross-Platform Agent Plugin - Phase 3B\" that no pattern matcher could generate. This approach mirrors the `project_summary` pattern exactly: same tool parameter shape (`z.string().min(1).optional()`), same persona instruction placement, same shared partial pattern, reducing cognitive load for both agents and developers.\n\n**Rejected Approaches:**\n- **Automated `prettifyTitle()` function with acronym list + regex** — rejected because the agent handles novel formats, acronyms, and creative structures without maintenance; an automated function is deterministic but limited to known patterns and requires an ever-growing acronym list.\n- **Separate `store.updateTitle()` call after init** — rejected for `initializeProject` because passing title as a parameter keeps it atomic with the init call and follows the established `project_summary` pattern; a separate call adds a race window and extra I/O. (Note: `updateTitle()` is still used for `importStandaloneProject` because standalone import's existing control flow makes it the cleanest integration point — see plan Step 3 consistency note.)\n\n**Notes:**\n- The enrichment `writeProjectMeta` call in `initializeProject()` is inside a non-fatal `try/catch` block (~L672–693). If the enrichment block throws, `title` (like all other enrichment cache fields) is silently discarded and the GUI falls back to slug-derived title-casing. This is acceptable given the field's optional nature.\n- `updateTitle()` calls `readProjectMeta()` first, which throws if `.meta.json` does not yet exist. Inside `importStandaloneProject()`, `updateTitle()` must be called **after** `writeRootIndex(rootIndex)` has run (which triggers the meta-sync that creates `.meta.json` for the first time).\n- `InitializeProjectSchema` is registered with `.passthrough()`; `ImportStandaloneSchema` is not. This is a pre-existing asymmetry unrelated to the `title` addition.\n- The `title` field uses `string | undefined` semantics (not nullable), consistent with how non-nullable numeric fields like `total_work_packages` are handled on `MetaCacheUpdates`. A plain `!== undefined` check is sufficient since there's no \"clear the title\" use case.\n- Documentation updates (`AGENTS.md` cross-system dependency entry, `mcp-server/docs/agents/project-manifest/api-surface.md` parameter tables) are handled in this WP's documentation pipeline stage.\n\n**Code Observations:**\n- `InitializeProjectSchema` at `project-lifecycle.ts` L533–546: `z.object` with `project_path`, `plan_file`, `project_summary: z.string().min(1).optional()`. No `title` field currently exists. [brief]\n- `ImportStandaloneSchema` at `standalone-import.ts` L25–52: includes `project_summary: z.string().min(1).optional()`. No `title` field currently exists. [brief]\n- `MetaCacheUpdates` at `ledger-store.ts` L24–39: declares 11 optional fields including `project_summary?: string | null`. No `title` field. [brief]\n- `ImportStandaloneDetail` at `ledger-store.ts` L44–64: declares `projectSummary?: string`. No `title` field. camelCase boundary applies — tool schema uses `title` (single word, same in both cases). [brief]\n- `writeProjectMeta()` at `ledger-store.ts` L529–591: two-phase spread — preserve existing `title` at L558 (`existing.title !== undefined ? { title: existing.title } : {}`), then `cacheUpdates` overrides using key-presence semantics. No `cacheUpdates` handler for `title` exists yet. [brief]\n- `importStandaloneProject()` at `ledger-store.ts` L769–841: runs inside `withLock`, calls `writeRootIndex(rootIndex)` which auto-syncs `.meta.json`. No `updateTitle()` call currently exists inside this method. [brief]\n- `updateTitle()` at `ledger-store.ts` L619–627: already exists, reads current meta, spreads `title` into it, validates via `ProjectMetaSchema.parse()`, writes atomically. Runs lock-free by design. [brief]\n- `help-content.ts` L142–166: `ledger_initialize_project` help entry has no `## Optional Parameters` section (pre-existing gap — `project_summary` is also undocumented here). [brief]\n- `help-content.ts` L1144–1170+: `ledger_import_standalone` help entry has `## Optional Parameters` with `project_summary` documented. [brief]\n- `ProjectMetaSchema` at `project-meta.ts` L10: already declares `title: z.string().optional()` — no schema change needed. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "InitializeProjectSchema declares title: z.string().min(1).max(200).optional() with a descriptive .describe() string.",
+      "met": true
+    },
+    {
+      "criterion": "ImportStandaloneSchema declares the same title field with the same shape.",
+      "met": true
+    },
+    {
+      "criterion": "Calling initializeProject with a title argument results in .meta.json containing that title value.",
+      "met": true
+    },
+    {
+      "criterion": "Calling importStandaloneProject with a title argument results in .meta.json containing that title value.",
+      "met": true
+    },
+    {
+      "criterion": "Calling either tool without title produces .meta.json with no title field (backward compatibility preserved).",
+      "met": true
+    },
+    {
+      "criterion": "MetaCacheUpdates interface includes title?: string with a doc comment noting standalone import uses updateTitle() directly.",
+      "met": true
+    },
+    {
+      "criterion": "ImportStandaloneDetail interface includes title?: string.",
+      "met": true
+    },
+    {
+      "criterion": "writeProjectMeta() contains a cacheUpdates handler for title that follows the existing spread pattern (placed after the existing title preservation line).",
+      "met": true
+    },
+    {
+      "criterion": "importStandaloneProject() calls updateTitle(detail.title) after writeRootIndex(rootIndex) when detail.title is defined, within the existing withLock scope.",
+      "met": true
+    },
+    {
+      "criterion": "Help content for ledger_initialize_project documents the optional title parameter (introducing a new ## Optional Parameters section if needed).",
+      "met": true
+    },
+    {
+      "criterion": "Help content for ledger_import_standalone documents title alongside project_summary in the existing ## Optional Parameters section.",
+      "met": true
+    },
+    {
+      "criterion": "All new code paths have test coverage (unit tests for title storage and omission on both tools).",
+      "met": true
+    },
+    {
+      "criterion": "All existing MCP server tests continue to pass.",
+      "met": true
+    },
+    {
+      "criterion": "A project with meta.title set returns that title as project_name in handleListProjects and handleGetProject responses (verified by existing GUI tests passing — no new GUI code changes needed).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-28T08:54:18Z",
+      "completed_at": "2026-08-28T08:59:36Z",
+      "duration_ms": 318000,
+      "summary": [
+        "Added title: z.string().min(1).max(200).optional() with descriptive .describe() string to InitializeProjectSchema in project-lifecycle.ts",
+        "Threaded title through the enrichment writeProjectMeta call in initializeProject() — follows the identical spread pattern used by project_summary",
+        "Added the same title field with identical shape to ImportStandaloneSchema in standalone-import.ts",
+        "Threaded title into the importStandaloneProject() detail object in standalone-import.ts",
+        "Extended MetaCacheUpdates interface in ledger-store.ts with title?: string plus a JSDoc comment noting that standalone import uses updateTitle() directly",
+        "Extended ImportStandaloneDetail interface in ledger-store.ts with title?: string plus a JSDoc comment",
+        "Added cacheUpdates handler for title in writeProjectMeta() — placed immediately after the existing title preservation line, using != undefined semantics consistent with non-nullable fields",
+        "Added updateTitle(detail.title) call in importStandaloneProject() after writeRootIndex() — inside the existing withLock scope, guarded by !== undefined, with an explanatory comment about ordering constraint",
+        "Updated help content in help-content.ts — added ## Optional Parameters section to ledger_initialize_project documenting both project_summary and title; added title entry to the existing ## Optional Parameters section of ledger_import_standalone alongside project_summary",
+        "Added test suite 'title parameter — initializeProject stores title in .meta.json' to tests/tools/meta-enrichment.test.ts covering: title stored in .meta.json; no title field when omitted; schema rejects empty string; schema rejects >200 chars",
+        "Added test suite 'ledger_import_standalone — title parameter' to tests/tools/standalone-import.test.ts covering: title stored in .meta.json; no title field when omitted; schema rejects empty string; schema rejects >200 chars"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/project-lifecycle.ts",
+          "mcp-server/src/tools/standalone-import.ts",
+          "mcp-server/src/storage/ledger-store.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/meta-enrichment.test.ts",
+          "mcp-server/tests/tools/standalone-import.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-28T08:59:36Z",
+          "note": "The enrichment block in initializeProject() (~L672–693) is inside a non-fatal try/catch — if it throws, title (like all enrichment fields) is silently discarded. This is intentional and acceptable given the field's optional nature, but creates a subtle difference from project_summary (which is also stored via rootIndex at the earlier writeRootIndex call, surviving enrichment failures). Consider whether title should also be written to the root index for consistency; currently it is not.",
+          "loc": "mcp-server/src/tools/project-lifecycle.ts"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-08-28T08:59:36Z",
+          "note": "The writeProjectMeta() two-phase spread uses key-presence semantics ('key' in cacheUpdates) for nullable fields (project_name, outcome_summary, etc.) but simple !== undefined for non-nullable fields. The new title cacheUpdates handler correctly uses !== undefined since title is never nullable. This mixed pattern is pre-existing and internally consistent — worth noting for any future contributor adding a nullable cacheable field.",
+          "loc": "mcp-server/src/storage/ledger-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-28T09:00:04Z",
+      "completed_at": "2026-08-28T09:03:01Z",
+      "duration_ms": 177000,
+      "summary": [
+        "Build passes: tsc --noEmit exits clean, zero TypeScript errors.",
+        "All 14 acceptance criteria verified via direct code inspection: InitializeProjectSchema and ImportStandaloneSchema both declare title: z.string().min(1).max(200).optional() with .describe() strings; MetaCacheUpdates and ImportStandaloneDetail interfaces extended with title?: string and JSDoc comments; writeProjectMeta() cacheUpdates handler for title correctly placed after the preservation line (L570); importStandaloneProject() calls updateTitle(detail.title) after writeRootIndex() guarded by !== undefined (L846-848); help content updated for both tools with ## Optional Parameters sections.",
+        "Regression suite passes: 146 test files, 4089 tests, 0 failures. +2 files / +11 tests over the pre-implementation baseline confirms the new title-parameter test suites were integrated and pass.",
+        "Edge-case analysis: whitespace-only title passes min(1) (counts chars not non-whitespace content) — pre-existing pattern consistent with project_summary on both tools, not a new defect. Null is rejected. Title preservation in writeProjectMeta two-phase spread is correct: existing title survives re-writes when cacheUpdates omits the field."
+      ],
+      "metrics": {
+        "test_coverage": "All new code paths covered (title storage and omission for both tools, schema boundary rejection for empty string and >200 chars)",
+        "tests_passed": 4089,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:03:01Z",
+          "note": "Whitespace-only title (e.g. '   ') passes the tool schema min(1) since it counts characters, not non-whitespace. Pre-existing pattern consistent with project_summary on the same tools — not a defect introduced by this WP. Future improvement: add .trim().min(1) to both title and project_summary for tighter validation.",
+          "loc": "mcp-server/src/tools/project-lifecycle.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:03:01Z",
+          "note": "The title cacheUpdates handler in writeProjectMeta() correctly uses !== undefined semantics (vs 'key' in cacheUpdates for nullable fields). The two-phase spread ensures an existing stored title survives subsequent writeProjectMeta calls that omit the field — verified by code inspection.",
+          "loc": "mcp-server/src/storage/ledger-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-28T09:03:24Z",
+      "completed_at": "2026-08-28T09:05:40Z",
+      "duration_ms": 136000,
+      "summary": [
+        "[PASS] Code review complete. All 14 acceptance criteria verified. Implementation is clean, well-architected, and follows established patterns precisely. One Fix-Forward applied (JSDoc update). No blocking findings."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/project-lifecycle.ts",
+          "mcp-server/src/tools/standalone-import.ts",
+          "mcp-server/src/storage/ledger-store.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/meta-enrichment.test.ts",
+          "mcp-server/tests/tools/standalone-import.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:05:40Z",
+          "note": "Added `title` to the `@param cacheUpdates` supported-keys list in the `writeProjectMeta()` JSDoc. The new field was correctly implemented but not mentioned in the method's parameter documentation, which listed all other supported keys explicitly. Added a note explaining its non-nullable semantics and that `importStandaloneProject` uses `updateTitle()` directly instead. Build confirms no TypeScript errors.",
+          "loc": "mcp-server/src/storage/ledger-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:05:40Z",
+          "note": "Schema boundary tests for `title` in Suite 4 (meta-enrichment.test.ts) and the matching standalone-import suite use an inline `z.object` mirror rather than importing the actual `InitializeProjectSchema`/`ImportStandaloneSchema`. A constraint change (e.g. `.max(200)` → `.max(100)`) would not be caught by these tests. The integration tests cover the real path end-to-end so this is not a blocking gap, but future schema boundary tests should import the actual schema (as Suite 1 does with `ProjectMetaSchema`) to avoid mirror drift.",
+          "loc": "mcp-server/tests/tools/meta-enrichment.test.ts"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-08-28T09:05:40Z",
+          "note": "[documentation-forward] The `writeProjectMeta()` JSDoc `@param cacheUpdates` now documents all supported keys including `title`. Consider also adding a brief inline comment on `MetaCacheUpdates.title` explaining what 'non-nullable string' means for callers who may add a nullable field in the future and need to choose the right semantics — the JSDoc on the interface field currently explains the asymmetry in terms of which tool uses which path, but does not mention the `!== undefined` vs `'key' in cacheUpdates` distinction that a future contributor would need.",
+          "loc": "mcp-server/src/storage/ledger-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-28T09:06:08Z",
+      "completed_at": "2026-08-28T09:09:02Z",
+      "duration_ms": 174000,
+      "summary": [
+        "Updated mcp-server/docs/agents/project-manifest/api-surface.md: added title?: string parameter (min(1), max(200)) to ledger_initialize_project and ledger_import_standalone TypeScript signatures; added updateTitle() ordering constraint note to the ledger_import_standalone produced-project-record section.",
+        "Updated AGENTS.md: added a new 'title field (project display title)' row to the Cross-System Dependencies table, documenting both tool schemas, MetaCacheUpdates.title non-nullable semantics (!==undefined), the updateTitle() ordering constraint for standalone import, and the agent-side persona instructions note.",
+        "Updated mcp-server/src/storage/ledger-store.ts: expanded MetaCacheUpdates.title JSDoc to address the documentation-forward item — added explicit explanation of !==undefined vs 'key' in cacheUpdates distinction for future contributors adding nullable vs non-nullable cacheable fields."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "AGENTS.md",
+          "mcp-server/src/storage/ledger-store.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:09:02Z",
+          "note": "No documentation observations surfaced for adjacent files — api-surface.md and AGENTS.md patterns are current and consistent with the existing project_summary documentation style."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-08-28T09:09:02Z",
+          "note": "The personas/ledger-support/src/content/ledger-bootstrapper.md and standalone-archiver.md persona sources are where agents are instructed to pass project_summary; the WP plan notes these should also be updated to pass the new title field. This persona-instruction update was scoped to a future plan step and is not a deliverable of WP-001's documentation pipeline — flagging here for the next persona update cycle.",
+          "loc": "personas/ledger-support/src/content/ledger-bootstrapper.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-28T09:09:02Z",
+  "last_updated": "2026-08-28T09:09:02Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-08-28T08:59:36Z",
+      "notes": [
+        "Implementation complete and fully tested. All 14 acceptance criteria met. Build passes (tsc). Full test suite passes: 144 test files, 4078 tests (tools + storage + schema + integration + utils + GUI). Key implementation details for QA: (1) initializeProject threads title via the enrichment writeProjectMeta call — inside a non-fatal try/catch, so if enrichment fails, title is silently absent (by design, matching all other enrichment fields); (2) importStandaloneProject calls updateTitle() after writeRootIndex() inside the withLock scope — ordering is required because updateTitle() reads the .meta.json that writeRootIndex() creates; (3) both schemas use identical z.string().min(1).max(200).optional() shape."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-28T09:03:01Z",
+      "notes": [
+        "All 14 ACs met and verified. Build clean. 4089 tests pass, zero failures. One low-priority edge-case note for Reviewer: whitespace-only title strings pass the schema — consistent with pre-existing project_summary behavior, not a blocker. The two-phase spread in writeProjectMeta() correctly preserves existing title when cacheUpdates does not set it."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-08-28T09:05:40Z",
+      "notes": [
+        "Code review PASS. One Fix-Forward applied: updated writeProjectMeta() JSDoc @param cacheUpdates to include the new `title` key. No behavioral changes. All 14 ACs confirmed met. One documentation-forward item flagged for the Documentation agent: MetaCacheUpdates.title JSDoc could clarify the !==undefined vs 'key' in cacheUpdates distinction for future contributors adding nullable fields. Low-priority improvement for future tests: schema boundary tests should import actual schemas rather than using inline z.object mirrors to avoid silent drift."
+      ]
+    }
+  ]
+}

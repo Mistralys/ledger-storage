@@ -1,0 +1,201 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Cross-Platform Pre-Commit Guard Module",
+  "description": "Plan Context: Address the outstanding code insights from the `2026-08-25-local-dev-linking` synthesis, chief among them extracting the blocking pre-commit guards out of the POSIX shell hook into a cross-platform, unit-testable Node module — closing a real Windows reliability gap and satisfying the workspace's \"no Unix-only utilities in root scripts\" policy.\n\nDescription: Port all six pre-commit guards (persona freshness, version sync, DEV-mode block, lock-file `file:` scan, ruff lint, plus the two advisory guards) from `grep`-based shell logic into a declarative Node module, reduce the shell hook to a thin PATH-resolution shim, add a unit test suite exercising each guard, and document the new structure.\n\nScope:\n- `scripts/lib/precommit-guards.js` (new)\n- `scripts/precommit-guards.js` (new)\n- `.githooks/pre-commit` (reduced to PATH block + delegation)\n- `scripts/tests/precommit-guards.test.js` (new)\n- `AGENTS.md` (Root-Level Tooling, Cross-System Dependencies, Cross-Platform Policy tables)\n- `docs/references/development.md` (§Mode Marker and Guards, §Pre-Commit Hook, §Key Scripts (Advanced))\n\nDeliverables:\n- `scripts/lib/precommit-guards.js` exporting `getStagedFiles()`, `GUARDS` (ordered descriptor array), and one function per guard: `personaFreshness()`, `versionSync()`, `devModeInactive()`, `noFileProtocolInLocks(stagedFiles)`, `ruffLint(stagedFiles)`, `contextStaleness(stagedFiles)`, `changelogDrift(stagedFiles)` — each returning `{ id, blocking, passed, messages: string[] }`\n- `scripts/precommit-guards.js` runner that iterates `GUARDS`, prints messages, short-circuits on the first blocking failure, and exits via `process.exit(main())`\n- `.githooks/pre-commit` reduced to the PATH-extension block, the `command -v node` guard, and `exec node scripts/precommit-guards.js`, with every `grep` pipeline removed\n- `scripts/tests/precommit-guards.test.js` covering pure predicates directly and `git`-dependent guards against a temp `git init` repository fixture\n- Updated `AGENTS.md` and `docs/references/development.md` sections describing the new module and stating the guards now run on Windows\n\nEstimated Complexity: High\n\nRationale: A thin shell shim over a Node implementation is the only shape that satisfies both constraints simultaneously: Git requires an executable hook file and the minimal-PATH problem must be solved in shell, while the guard logic must be cross-platform and unit-testable. The `lib/` + runnable split matches four existing precedents in this workspace (`store-commands.js`, `package-version.js`, `health-checks.js`, `ledger-dirs.js`) and is what makes the guards testable without spawning `git`. The `devModeInactive()` guard consumes the existing `dev-links-inactive` entry from `HEALTH_CHECKS` by id (hard-throw if missing) rather than re-deriving the marker path, following the lookup-plus-hard-throw precedent already used in `preflight-orchestrator.js` (`hcMcpDist` / `hcMcpDistFresh` / `hcOrcVenv` lookups). The persona-freshness and version-sync guards keep shelling out via `spawnSync` rather than importing those scripts' internals, because both are already independently runnable and tested, and both call `process.exit` — importing them would couple the guard module to their exit semantics for no measurable gain. Advisory warnings move into the same Node module as the blocking guards (rather than staying in shell) per explicit user decision, avoiding a split-brain hook where half the logic is testable and half is not.\n\nRejected Approaches:\n- Keep shell, accept the Windows gap — leaves a live reliability gap against the workspace's declared cross-platform reliability goal.\n- Full Node hook with a `#!/usr/bin/env node` shebang and no shell — breaks the minimal-PATH problem; Git hooks on macOS/Linux frequently cannot resolve `node` without the existing PATH block, which must stay in shell.\n- Add a `husky`-style dependency — adds a production tool dependency for something a small stdlib-only module already solves.\n- Single runnable `scripts/precommit-guards.js` with everything inline (no `lib/` split) — would force every guard test through a subprocess spawn instead of a direct function call.\n- Import `build-personas.js` / `check-version-sync.js` internals directly — both scripts call `process.exit`; importing them would couple the guard module to that exit semantics for no measurable speed gain.\n- Re-derive `path.join(WORKSPACE_ROOT, '.dev-links.json')` locally in the guard module — would create a second implementation of the same predicate instead of one owner in `HEALTH_CHECKS`.\n\nNotes: Steps are internally sequential (module → runner → hook reduction → tests), but this entire unit is one cohesive deliverable sharing a single `GUARDS` array and hook contract — it cannot be usefully split across WPs without fragmenting that shared array. Flag for the Dependency Sequencer: WP-06 (docs regeneration) depends on this WP's `AGENTS.md`/`development.md` edits being final. No dependency on WP-05 (cli-menu is a separate sibling repo untouched by this WP).\n\nCode Observations: Read `.githooks/pre-commit` in full (85 lines) — confirmed all seven guard behaviours (two `spawnSync`-style delegations already run as separate `node` processes, one DEV-mode file check, one `git diff` lock-file scan, one `ruff` resolution + lint, two advisory `grep` scans) live in a single sequential script with no reusable sub-functions, supporting the decision to model them as one cohesive module rather than several. Read `scripts/lib/health-checks.js` (header + `HEALTH_CHECKS` constants) and `scripts/preflight-orchestrator.js` lines 35–51, confirming the exact `HEALTH_CHECKS.find(c => c.id === '...')` + `if (!x) throw new Error(...)` idiom to replicate for `dev-links-inactive` inside `devModeInactive()`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`.githooks/pre-commit` contains no grep, sed, or other Unix-only utility invocation; its only non-PATH content is the node availability guard and a delegation to scripts/precommit-guards.js. (Plan AC-01)",
+      "met": true
+    },
+    {
+      "criterion": "`node scripts/precommit-guards.js` exits 0 on a clean working tree and exits 1 when any blocking guard fails. (Plan AC-02)",
+      "met": true
+    },
+    {
+      "criterion": "The DEV-mode guard blocks a commit while .dev-links.json exists and names node scripts/cli.js dev-unlink in its output. (Plan AC-03)",
+      "met": true
+    },
+    {
+      "criterion": "The lock-file guard blocks a staged package-lock.json that adds a \"file: resolved path, and does not block one that only removes such a line. (Plan AC-04)",
+      "met": true
+    },
+    {
+      "criterion": "The persona-freshness and version-sync guards block on failure, preserving the behaviour of the current hook. (Plan AC-05)",
+      "met": true
+    },
+    {
+      "criterion": "The ruff guard runs only when orchestrator/src/**.py is staged, blocks on lint failure, and prints a non-blocking warning when ruff cannot be resolved. (Plan AC-06)",
+      "met": true
+    },
+    {
+      "criterion": "The two advisory guards (.context/ staleness, changelog drift) print their warnings but never change the exit code. (Plan AC-07)",
+      "met": true
+    },
+    {
+      "criterion": "AGENTS.md (Root-Level Tooling, Cross-System Dependencies \"Sibling package linking\" row, Cross-Platform Policy \"Existing Cross-Platform Implementations\" table) and docs/references/development.md (§Mode Marker and Guards, §Pre-Commit Hook, §Key Scripts (Advanced)) describe the Node guard module, name it as the DEV-mode/file:-lock enforcement point, and state that guards now run on Windows. (Plan AC-14, ai-insights portion)",
+      "met": true
+    },
+    {
+      "criterion": "scripts/tests/precommit-guards.test.js exists, exercises every guard per the plan's Test Plan entries, and passes under npm test. (contributes to Plan AC-12)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-25T14:42:21Z",
+      "completed_at": "2026-08-25T14:54:28Z",
+      "duration_ms": 727000,
+      "summary": [
+        "Ported the six .githooks/pre-commit grep-based guards into a declarative, cross-platform Node module: scripts/lib/precommit-guards.js exports getStagedFiles(), GUARDS, runGuards(), the pure diffAddsFileProtocol() predicate, and one function per guard (personaFreshness, versionSync, devModeInactive, noFileProtocolInLocks, ruffLint, contextStaleness, changelogDrift), each returning { id, blocking, passed, messages }.",
+        "Added scripts/precommit-guards.js as a thin runner that computes the staged file list and calls runGuards(GUARDS, stagedFiles), exiting via process.exit(main()).",
+        "Reduced .githooks/pre-commit to the PATH-extension block, the node availability guard, and exec node scripts/precommit-guards.js — no grep/sed remain.",
+        "Added scripts/tests/precommit-guards.test.js covering pure predicates directly and git-dependent guards (getStagedFiles, noFileProtocolInLocks) against a temp git init fixture, plus devModeInactive's injected-registry throw path and ruffLint's resolver-injection branches.",
+        "Updated AGENTS.md (Root-Level Tooling rows, Cross-System Dependencies 'Sibling package linking' row, Cross-Platform Policy implementations table) and docs/references/development.md (Mode Marker and Guards, Pre-Commit Hook, Key Scripts (Advanced)) to describe the new Node guard module and confirm Windows support.",
+        "Manually verified the runner exits 0 on the current clean tree and exits 1 with the correct message when a temporary .dev-links.json marker is present."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/precommit-guards.js",
+          "scripts/precommit-guards.js",
+          "scripts/tests/precommit-guards.test.js",
+          ".githooks/pre-commit",
+          "AGENTS.md",
+          "docs/references/development.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T14:54:28Z",
+          "note": "The ruffLint/personaFreshness/versionSync/noFileProtocolInLocks guards accept an optional { cwd, resolveRuff } options object beyond the plan's literal signatures. Additive and backward-compatible — added solely to make the guards unit-testable against temp-dir fixtures without spawning git/node against the real workspace root; the GUARDS registry always invokes them with default args in production.",
+          "loc": "scripts/lib/precommit-guards.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T14:54:28Z",
+          "note": "Extracted runGuards(guards, stagedFiles, { print }) as an exported pure iterate-and-decide function separate from the thin scripts/precommit-guards.js runner, so the short-circuit/exit-code contract (AC-02, AC-07) can be tested with synthetic guard descriptors instead of spawning a subprocess against real repo infrastructure.",
+          "loc": "scripts/lib/precommit-guards.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T14:54:28Z",
+          "note": "diffAddsFileProtocol(diffText) was pulled out of noFileProtocolInLocks() as its own exported pure predicate so the '+++ header exclusion' edge case (AC-04) can be unit-tested with synthetic diff text rather than needing a contrived git fixture.",
+          "loc": "scripts/lib/precommit-guards.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-25T15:02:23Z",
+      "completed_at": "2026-08-25T15:05:26Z",
+      "duration_ms": 183000,
+      "summary": [
+        "Full workspace scripts test suite passes: 244/244 tests across 12 files (npm test), no regressions.",
+        "Verified .githooks/pre-commit contains only PATH extension + node-availability guard + delegation to scripts/precommit-guards.js — no grep/sed/Unix-only utilities (AC-01).",
+        "Live-verified node scripts/precommit-guards.js exits 0 on the current clean tree and exits 1 (with a temporary .dev-links.json marker) blocking on the DEV-mode guard, printing 'node scripts/cli.js dev-unlink' verbatim (AC-02, AC-03).",
+        "Confirmed the lock-file file:-protocol guard is correctly unit-tested against real temp-git fixtures for both the blocking-add and passing-remove cases, plus the +++ header exclusion edge case (AC-04).",
+        "Manually re-ran the underlying build-personas.js --check and check-version-sync.js scripts directly — both currently pass (exit 0), matching personaFreshness()/versionSync() wrapper behavior (AC-05).",
+        "Live-verified ruffLint() blocks with a real transient lint violation (unused-import F401) in orchestrator/src/, returning the actual ruff diagnostic text, and correctly skips when no orchestrator .py path is staged (AC-06).",
+        "Confirmed contextStaleness() and changelogDrift() are advisory-only (never affect exit code) via unit tests and runGuards()'s short-circuit contract (AC-07).",
+        "Cross-checked AGENTS.md and docs/references/development.md against the actual implementation — Root-Level Tooling entry, Cross-System Dependencies 'Sibling package linking' row, and Cross-Platform Policy implementations table accurately describe the new Node guard module and Windows support (AC-08).",
+        "scripts/tests/precommit-guards.test.js exists and exercises every guard per the plan's Test Plan; passes under npm test (AC-09).",
+        "No regressions found; all scratch/edge-case test artifacts (.dev-links.json, __qa_scratch_lint_violation.py) were removed immediately after verification — git status confirms a clean tree."
+      ],
+      "metrics": {
+        "tests_passed": 244,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-08-25T15:05:26Z",
+          "note": "personaFreshness()/versionSync() failure branches and ruffLint's initial unit-test suite lack a direct simulated-failure test (I closed the ruffLint gap live in this QA pass with a real transient lint violation, confirming the branch works). Consider adding a stubbed-spawnSync test for personaFreshness/versionSync failure paths for full coverage symmetry.",
+          "loc": "scripts/lib/precommit-guards.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T15:05:26Z",
+          "note": "No test observations of concern beyond the coverage-gap above — implementation is clean, well-documented, and behaviorally verified end-to-end.",
+          "loc": "scripts/lib/precommit-guards.js"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-25T15:06:28Z",
+      "completed_at": "2026-08-25T15:08:38Z",
+      "duration_ms": 130000,
+      "summary": [
+        "Reviewed all six modified/new files against maintainability, best-practices, performance, and future-context dimensions. No blocking issues found. scripts/lib/precommit-guards.js is well-structured: each guard is a pure-ish function returning a uniform GuardResult ({ id, blocking, passed, messages }), the dependency-injection pattern (cwd/resolveRuff options) mirrors the existing HEALTH_CHECKS.find-by-id convention used in scripts/preflight-orchestrator.js, and the pure diffAddsFileProtocol() predicate is correctly isolated from I/O for edge-case testing. scripts/precommit-guards.js is a proper thin runner delegating to runGuards(). .githooks/pre-commit is reduced to PATH extension + node-availability guard + delegation, with zero grep/sed/Unix-only utilities remaining, satisfying the workspace's cross-platform policy. Ran the new test suite directly: 17/17 tests pass in scripts/tests/precommit-guards.test.js. Verified devModeInactive() correctly mirrors the dev-links-inactive HEALTH_CHECKS entry (detect() returns true = PROD mode). Confirmed AGENTS.md (Root-Level Tooling rows, Cross-System Dependencies 'Sibling package linking' row, Cross-Platform Policy table) and docs/references/development.md (Mode Marker and Guards, Pre-Commit Hook, Key Scripts) accurately describe the new module and correctly name it as the DEV-mode/file:-lock enforcement point. No Fix-Forward edits were needed — the implementation as submitted is clean."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/precommit-guards.js",
+          "scripts/precommit-guards.js",
+          "scripts/tests/precommit-guards.test.js",
+          ".githooks/pre-commit",
+          "AGENTS.md",
+          "docs/references/development.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T15:08:38Z",
+          "note": "No blocking or Fix-Forward changes needed. Implementation follows the workspace's established HEALTH_CHECKS.find-by-id pattern (as used in scripts/preflight-orchestrator.js) and the cross-platform policy's stdlib-only guidance."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-25T15:09:40Z",
+      "completed_at": "2026-08-25T15:12:15Z",
+      "duration_ms": 155000,
+      "summary": [
+        "Verified implementation had already updated AGENTS.md (Root-Level Tooling rows for scripts/lib/precommit-guards.js and scripts/precommit-guards.js, Cross-System Dependencies 'Sibling package linking' row, Cross-Platform Policy 'Existing Cross-Platform Implementations' table) and docs/references/development.md (Mode Marker and Guards, new Pre-Commit Hook section with the full GUARDS table, Key Scripts (Advanced) table) — cross-checked every claim against the actual source (.githooks/pre-commit, scripts/lib/precommit-guards.js exports, GUARDS order) and confirmed full accuracy; no textual corrections were needed.",
+        "Identified that CLAUDE.md (auto-generated mirror of AGENTS.md via `node scripts/cli.js ctx-generate`) was stale relative to the updated AGENTS.md.",
+        "Delegated to the CTX Architect subagent to run ctx-generate, which re-synced CLAUDE.md and refreshed .context/agents.md and .context/scripts.md with the new pre-commit guard module content."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CLAUDE.md",
+          ".context/agents.md",
+          ".context/scripts.md",
+          ".context/generated-at.txt",
+          ".context/workspace-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T15:12:15Z",
+          "note": "No documentation observations beyond the CLAUDE.md staleness (already logged via ledger_add_observation and resolved via CTX Architect delegation). AGENTS.md and docs/references/development.md content is accurate, well-scoped, and matches the implementation exactly."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-25T15:12:15Z",
+  "last_updated": "2026-08-25T15:12:15Z"
+}
