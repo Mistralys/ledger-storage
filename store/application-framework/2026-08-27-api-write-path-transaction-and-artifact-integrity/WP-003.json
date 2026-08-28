@@ -1,0 +1,197 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Surface Non-JSON API Responses in MCP Client",
+  "description": "Plan Context: Fix a production-blocking transaction defect in the API write path, add a JSON error boundary to the API dispatcher, repair the HCP Editor API method export generator, and add content-level validation to the nexus-plugins build pipeline to prevent silent artefact degradation.\n\nDescription: Add a dedicated `ApiTransportError` class to the MCP API client and change `callApi()` to read the response as text first, then `JSON.parse`, throwing `ApiTransportError` on parse failure with the HTTP status, content type, and a length-bounded, tag-stripped body excerpt. This distinguishes \"server returned a non-API response\" from a genuine network failure.\n\nScope:\n- `src/server/api-client.ts` (nexus-plugins) — add `ApiTransportError` class alongside `ApiError`; change `callApi()` response handling from `response.json()` to text-first parsing; update `@throws` documentation\n- `tests/api-client-qa.test.ts` (nexus-plugins) — extend the `non-JSON HTTP response handling` block with: 200-status HTML body test, tag-stripping assertion, truncation budget assertion\n\nDeliverables:\n- `ApiTransportError` class with `httpStatus`, `contentType`, and `bodyExcerpt` fields; constructor builds a message stating the server returned a non-API response with status and content type; excerpt strips `<script>`/`<style>` blocks and all HTML tags, collapses whitespace, truncates to ~600 characters\n- `callApi()` reads response via `response.text()` first, then `JSON.parse`; on parse failure throws `ApiTransportError` instead of the current bare `Error`\n- `@throws` documentation corrected — a non-JSON body is no longer classified as a retryable network failure\n- Test cases: 200-status HTML body produces `ApiTransportError` (the exact observed case); excerpt contains body text and excludes HTML tags; excerpt is truncated at budget\n\nEstimated Complexity: Medium\n\nRationale: A typed error with a truncated, tag-stripped excerpt gives the model an actionable message at bounded cost. The current bare `Error` leaves callers unable to distinguish a misconfigured server from a transient network fault, which caused the observed retry loop.\n\nRejected Approaches:\n- Keep the bare `Error`, add the body to its message: Leaves callers unable to distinguish server misconfiguration from transient network failure.\n- Return the raw body unbounded: Floods the model context and leaks server internals — the observed page exposed the DB name, absolute paths, and the full app log.\n\nCode Observations: `api-client.ts` L186-191 has `envelope = (await response.json()) as HcpEnvelope` in a try block, with the catch throwing `new Error(...)` containing only status and statusText. The `ApiError` class at L38-84 is the sibling pattern for the new `ApiTransportError`. The existing test block for non-JSON responses at L466-479 only exercises a 503 status; the 200-status HTML case (the exact observed failure) is untested.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "A non-JSON API response (including HTTP 200 with HTML body) throws ApiTransportError carrying the HTTP status, content type, and a tag-stripped body excerpt truncated to the documented budget.",
+      "met": true
+    },
+    {
+      "criterion": "The error message never reports a success HTTP status (e.g. 200 OK) as the sole failure description — it always includes the content type and excerpt context.",
+      "met": true
+    },
+    {
+      "criterion": "The existing success, error-envelope, and 401/403 handling paths are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "All new and existing api-client-qa.test.ts tests pass.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:40:36Z",
+      "completed_at": "2026-08-27T15:45:25Z",
+      "duration_ms": 289000,
+      "summary": [
+        "Added ApiTransportError class with httpStatus, contentType, and sanitized bodyExcerpt (strips script/style blocks, HTML tags, collapses whitespace, truncates to 600 chars)",
+        "Changed callApi() from response.json() to text-first parsing via response.text() + JSON.parse; non-JSON bodies now throw ApiTransportError instead of bare Error",
+        "Updated @throws documentation to distinguish ApiTransportError (non-retryable server misconfiguration) from network errors (retryable)",
+        "Extended makeTextResponse() helper with optional body and contentType parameters",
+        "Added 3 new test cases: HTTP 200 HTML body, tag stripping, truncation budget; updated existing 503 test to verify ApiTransportError type",
+        "All 922 tests pass across both test suites (889 + 33)"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/api-client.ts",
+          "tests/api-client-qa.test.ts",
+          "tests/_helpers.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:45:25Z",
+          "note": "No observations — the api-client.ts code is well-structured with clear separation between error types.",
+          "loc": "src/server/api-client.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:57:24Z",
+      "completed_at": "2026-08-27T15:58:53Z",
+      "duration_ms": 89000,
+      "summary": [
+        "All 4 acceptance criteria verified through test execution and code review.",
+        "api-client-qa tests: 37 pass, 0 fail — covers non-JSON 503, HTTP 200 HTML body, tag stripping, truncation budget.",
+        "Full nexus-plugins suite: 35 tests pass, 0 failures. Build compiles cleanly.",
+        "Edge-case: ApiTransportError.sanitizeExcerpt correctly strips script/style blocks before removing other tags, preventing JS/CSS leaking into excerpts."
+      ],
+      "metrics": {
+        "tests_passed": 37,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:58:53Z",
+          "note": "No test observations — coverage is comprehensive across all transport error paths including the 200 HTML case.",
+          "loc": "tests/api-client-qa.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:35:18Z",
+      "completed_at": "2026-08-27T16:36:48Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Reviewed 3 files (api-client.ts, api-client-qa.test.ts, _helpers.ts). All OWASP Top 10 categories evaluated.",
+        "0 Critical, 0 High, 0 Medium findings. The changes are a net security improvement: typed error classification, bounded/sanitized body excerpts, path traversal prevention on method names.",
+        "sanitizeExcerpt() regex patterns verified: correct strip order (script/style before tags), non-greedy quantifiers (no ReDoS), 600-char budget (no context flooding)."
+      ],
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:36:48Z",
+          "note": "No security findings — all OWASP Top 10 categories reviewed; no Critical or High issues identified. The ApiTransportError class with sanitized excerpts, the method name validation against path traversal, and the text-first parsing approach are all well-implemented defensive measures.",
+          "loc": "src/server/api-client.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:41:20Z",
+      "completed_at": "2026-08-27T16:42:28Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Reviewed all 3 files: api-client.ts (modified), api-client-qa.test.ts (modified), _helpers.ts (modified).",
+        "Architecture: Three-tier error classification (Error → ApiTransportError → ApiError) is a clean design that gives MCP tool handlers precise instanceof discrimination. Each error type carries exactly the fields needed for its failure mode.",
+        "Maintainability: sanitizeExcerpt() strips script/style blocks before general tags (correct order to prevent JS/CSS leaking), uses non-greedy regex quantifiers (no ReDoS risk), and truncates to a bounded budget. The pattern is reusable.",
+        "Best Practices: text-first response parsing with JSON.parse catch is the correct approach for preserving diagnostic context on non-JSON responses. makeTextResponse() helper was extended backward-compatibly.",
+        "No blocking findings. Code follows project conventions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/api-client.ts",
+          "tests/api-client-qa.test.ts",
+          "tests/_helpers.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 37,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:42:28Z",
+          "note": "No blocking or non-blocking findings. Code is clean, well-documented, and follows established patterns. The @throws documentation on callApi() is comprehensive and accurately describes all three error paths."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:49:07Z",
+      "completed_at": "2026-08-27T16:51:12Z",
+      "duration_ms": 125000,
+      "summary": [
+        "Updated MCP server README (src/server/README.md) Envelope Unwrapping concept to document the three-tier error classification: Error (env vars, network), ApiTransportError (non-JSON response with sanitized excerpt), ApiError (parsed error envelope with validation errors).",
+        "Ran npm run generate-docs to regenerate CTX documentation — .context/modules/mcp-server/overview.md and architecture-core.md now reflect the updated error model including ApiTransportError."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/README.md",
+          ".context/modules/mcp-server/overview.md",
+          ".context/modules/mcp-server/architecture-core.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:51:12Z",
+          "note": "No documentation-forward items from code review. The @throws JSDoc on callApi() is comprehensive and accurately documents all three error paths. No additional prose documentation needed beyond the README key concept update.",
+          "loc": "src/server/api-client.ts"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-27T16:51:12Z",
+  "last_updated": "2026-08-27T16:51:12Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-27T16:36:48Z",
+      "notes": [
+        "Security audit PASS — no findings of any severity. The changes are purely defensive improvements with correct sanitization patterns and bounded output."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-08-27T16:42:28Z",
+      "notes": [
+        "Code review PASS — no findings. Three-tier error classification is well-designed. @throws documentation on callApi() is comprehensive and accurately maps all error paths."
+      ]
+    }
+  ]
+}

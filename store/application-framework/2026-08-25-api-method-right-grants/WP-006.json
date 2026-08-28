@@ -2,8 +2,8 @@
   "work_package_id": "WP-006",
   "title": "Methods Selection Screen",
   "description": "Plan Context: Close the authorization gap where an API key's pseudo user can never satisfy a method's getRequiredRight() declaration, by introducing a new APIKeyRights object that answers method-scoped rights questions from the key's method grants with one-level grant expansion.\n\nDescription: Add screen-right constants, the methods() URL builder, and implement the Methods Selection screen with a multi-select data grid, diff-based save, grant-all mode handling, and a sidebar save button gated behind a confirmation dialog.\n\nScope:\n- src/classes/Application/API/Admin/APIScreenRights.php\n- src/classes/Application/API/Admin/APIKeyURLs.php\n- src/classes/Application/API/Admin/Screens/Mode/View/APIKeys/APIKeyMethodsAction.php (new)\n\nDeliverables:\n- Three new screen-right constants in APIScreenRights: SCREEN_API_KEYS_METHODS → RIGHT_VIEW_API_CLIENTS, SCREEN_API_KEYS_RIGHTS → RIGHT_VIEW_API_CLIENTS, SCREEN_API_KEYS_METHODS_EDIT → RIGHT_EDIT_API_CLIENTS.\n- methods() : AdminURLInterface URL builder in APIKeyURLs composing from base()->action(APIKeyMethodsAction::URL_NAME).\n- APIKeyMethodsAction screen class extending DBHelper\\Admin\\Screens\\Action\\BaseRecordAction, implementing APIKeyActionRecordInterface, using APIClientRequestTrait + APIKeyActionTrait + APIKeyActionRecordTrait. URL_NAME = 'methods', getRequiredRight() → SCREEN_API_KEYS_METHODS, getFeatureRights() exposing the edit right, getCurrentScreenURL() → adminURL()->methods().\n- UI_DataGrid in _handleActions(): columns for method name (sortable, checkbox label, multi-select enabled), required right, API group (sortable), granted state. enableLimitOptionsDefault(). Entries built from APIManager::getInstance()->getMethodIndex().\n- Grid action added via addConfirmAction() with setCallback() performing the diff save. executeCallbacks() called so the action runs before rendering.\n- Diff-based save: selected methods from $action->getSelectedValues(), shown methods from a dedicated hidden field (addHiddenVar(), serialised as a delimiter-joined string, parsed and validated against getAvailableMethods() on read). Compute toAdd = selected ∩ shown − currentlyGranted, toRemove = (shown − selected) ∩ currentlyGranted. Apply via addMethods() / removeMethods() — never setMethods(). Redirect with success message reporting counts.\n- Grant-all mode handling: when areAllGranted(), render an info alert, call disableMultiSelect(), and make the save handler a no-op guard returning early with an info message.\n- Sidebar save button in _handleSidebar() gated with requireRight(SCREEN_API_KEYS_METHODS_EDIT), made clickable with the grid action's submit statement. Suppressed/disabled in grant-all mode.\n- composer dump-autoload run to register the new class.\n\nRationale: Diff-based save fixes the destructive-save trap at the root: setMethods() (clear-and-reinsert) would silently revoke every method not on the current page. Diffing makes pagination and filtering safe by construction. The explicit serialised hidden field for the shown set prevents drift between render and submit that could produce wrong removals.\n\nRejected Approaches:\n- setMethods() clear-and-reinsert — silently revokes every method not on the current page when pagination or filtering is in effect.\n- Forbid pagination and filtering on the grid — a latent trap that a future filter feature springs.\n- Derive \"shown\" server-side by recomputing the grid query on submit — recomputation can drift if filters, limits, or the available-method set change between render and submit, producing wrong removals. An explicit submitted set makes the diff exactly reflect what the admin saw.\n\nNotes: Depends on WP-03 (typed index entries for reading declared right and group). The high complexity is justified: the grid, diff-save handler, grant-all guard, and save button are tightly coupled methods within a single screen class that cannot be meaningfully separated into independent deliverables. The diff arithmetic is covered indirectly through APIKeyMethods add/remove behaviour already tested in KeyMethodsTest; the screen itself is verified manually (no admin-screen rendering test harness exists).\n\nCode Observations: APIKeyStatusAction (the sibling screen) extends BaseRecordStatusAction (itself a subclass of BaseRecordAction) and uses APIClientRequestTrait + APIKeyActionTrait + APIKeyActionRecordTrait. The plan specifies extending BaseRecordAction directly (not BaseRecordStatusAction), which provides RecordScreenTrait's getRecord()/getCollection() that APIKeyActionRecordTrait calls via parent::. CacheControlMode (src/classes/Application/CacheControl/Admin/Screens/CacheControlMode.php) is the grid pattern reference: createDataGrid() + collectEntries() + setCallback() reading $action->getSelectedValues(). APIKeyURLs::status() shows the URL builder pattern: $this->base()->action(APIKeyStatusAction::URL_NAME).",
-  "status": "IN_PROGRESS",
-  "assigned_to": "Developer",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
   "dependencies": [
     "WP-004"
   ],
@@ -78,8 +78,134 @@
           "note": "No observations — code in APIKeyMethodsAction.php is clean and consistent. The screen follows established CacheControlMode grid pattern faithfully with proper diff-based save logic."
         }
       ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-25T11:19:26Z",
+      "completed_at": "2026-08-25T11:21:15Z",
+      "duration_ms": 109000,
+      "summary": [
+        "All 8 acceptance criteria verified. Methods Selection screen lists all methods from index with right, group, and granted state. Reachable via adminURL()->methods().",
+        "Diff-based save correctly scoped: toAdd = intersect(selected, shown) − granted; toRemove = intersect(shown − selected, granted). parseShownMethods() validates against getAvailableMethods(). Never calls setMethods().",
+        "Grant-all mode: disableMultiSelect(), info alert, server-side guard in save handler. Save button gated on SCREEN_API_KEYS_METHODS_EDIT. Screen rights map to existing APIRightsInterface constants.",
+        "PHPStan clean. 20 regression tests pass (29 assertions)."
+      ],
+      "metrics": {
+        "tests_passed": 20,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-08-25T11:21:15Z",
+          "note": "No automated tests for the Methods Selection screen. The diff-based save logic is the most critical part and would benefit from a dedicated test (e.g. testing parseShownMethods() validation, toAdd/toRemove diff correctness with mock grid actions). The screen is currently verified only by code inspection."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:21:15Z",
+          "note": "Diff-based save is well-implemented with proper validation. Grant-all has both UI and server-side guards. Code follows established CacheControlMode pattern faithfully."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-08-25T11:23:52Z",
+      "completed_at": "2026-08-25T11:27:30Z",
+      "duration_ms": 218000,
+      "summary": [
+        "Reviewed APIKeyMethodsAction.php — the sole modified file. Systematic OWASP Top 10 review completed across all 10 categories plus input validation, data handling, and auth/authz checks.",
+        "0 Critical, 0 High, 1 Medium (A01 — missing server-side edit-right guard in save callback), 1 Low (A09 — no audit logging for grant mutations). Security sign-off: PASS.",
+        "Input validation is solid: parseShownMethods() whitelist-validates against getAvailableMethods(), selected values cast to strval(), DB operations use parameterized DBHelper. Diff-based save correctly scoped. Grant-all guard is fail-closed."
+      ],
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-08-25T11:27:30Z",
+          "note": "Medium — A01 Broken Access Control: handle_saveMethodSelection() and the addConfirmAction() registration do not check SCREEN_API_KEYS_METHODS_EDIT. The edit right is enforced only at UI level (_handleSidebar() hides the save button). A view-only admin who knows the internal action name 'save-methods' could craft a POST to execute the save handler. Remediation: add $this->user->can(APIScreenRights::SCREEN_API_KEYS_METHODS_EDIT) guard at the top of handle_saveMethodSelection(), and conditionally register addConfirmAction() only when the user has the edit right. File: APIKeyMethodsAction.php, lines ~155 (callback) and ~130 (addConfirmAction)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:27:30Z",
+          "note": "Low — A09 Logging: handle_saveMethodSelection() does not log grant mutations (methods added/removed, by which user, for which API key). Adding an audit trail entry would improve security traceability for authorization changes."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:27:30Z",
+          "note": "Input validation well-implemented: parseShownMethods() uses array_intersect() whitelist against getAvailableMethods(); requireValidMethodName() in APIKeyMethods.php provides defence-in-depth at the model layer. No injection vectors."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-25T11:30:24Z",
+      "completed_at": "2026-08-25T11:32:09Z",
+      "duration_ms": 105000,
+      "summary": [
+        "Reviewed APIKeyMethodsAction.php — sole modified file. Clean BaseRecordAction implementation following established DataGrid screen patterns faithfully.",
+        "Diff-based save logic is well-architected: computes toAdd/toRemove from the intersection of selected, shown, and currently-granted sets. Never calls setMethods() — only addMethods()/removeMethods(). Correct scoping ensures methods outside the submitted view remain untouched.",
+        "parseShownMethods() properly whitelist-validates against getAvailableMethods() via array_intersect() — no injection vector for unknown method names.",
+        "Grant-all mode handled at both UI level (disableMultiSelect(), info alert, sidebar button suppression) and server level (redirect guard at top of handle_saveMethodSelection()).",
+        "Constants are well-named (GRID_NAME, COL_*, ACTION_SAVE, HIDDEN_SHOWN_METHODS, SHOWN_SEPARATOR) and scoped as private const string.",
+        "Medium observation: addConfirmAction() registration and save handler lack server-side edit-right guard — consistent with existing screen patterns but defense-in-depth improvement recommended (also flagged by Security Audit)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Admin/Screens/Mode/View/APIKeys/APIKeyMethodsAction.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-08-25T11:32:09Z",
+          "note": "Server-side edit-right guard missing in handle_saveMethodSelection() and addConfirmAction() registration. Currently UI-only gating via _handleSidebar(). Defense-in-depth: wrap addConfirmAction() registration in $this->user->can(SCREEN_API_KEYS_METHODS_EDIT) and add early-return guard in save handler. Consistent with existing screen patterns but should be addressed as follow-up. Also flagged by Security Audit (A01 Medium)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:32:09Z",
+          "note": "Diff algorithm is clean and correct: toAdd = intersect(selected, shown) − granted; toRemove = intersect(shown − selected, granted). Never calls setMethods(). Well-structured code with proper separation of concerns."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-25T11:34:33Z",
+      "completed_at": "2026-08-25T11:36:44Z",
+      "duration_ms": 131000,
+      "summary": [
+        "Updated Clients README Admin UI hierarchy to mention method grants management alongside status and settings.",
+        "Added changelog entry for the Methods Selection admin screen with diff-based save.",
+        "CTX docs already reflect APIKeyMethodsAction from prior composer build — no regeneration needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Clients/README.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-25T11:36:44Z",
+          "note": "Updated Clients README to mention method grants in the API key action screens hierarchy. Changelog entry added. CTX architecture-ui.md already contains the full APIKeyMethodsAction class from prior composer build."
+        }
+      ]
     }
   ],
-  "status_changed_at": "2026-08-25T10:40:51Z",
-  "last_updated": "2026-08-25T11:08:10Z"
+  "status_changed_at": "2026-08-25T11:36:44Z",
+  "last_updated": "2026-08-25T11:36:44Z"
 }

@@ -1,0 +1,239 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Add JSON Error Boundary to the API Dispatcher",
+  "description": "Plan Context: Fix a production-blocking transaction defect in the API write path, add a JSON error boundary to the API dispatcher, repair the HCP Editor API method export generator, and add content-level validation to the nexus-plugins build pipeline to prevent silent artefact degradation.\n\nDescription: Add a static `buildErrorEnvelope()` method to `JSONResponseTrait` that can construct a JSON error envelope with or without a live `APIMethodInterface` instance, reroute `_sendErrorResponse()` through it (leaving `_sendSuccessResponse()` and `_sendJSONData()` untouched), and wrap `$api->process()` in `APIBootstrap::_boot()` with a try/catch that emits a JSON error envelope via this builder on any uncaught throwable.\n\nScope:\n- `src/classes/Application/API/Traits/JSONResponseTrait.php` (application-framework) — add `use APIMethodInterface` import, add static `buildErrorEnvelope()`, rework `_sendErrorResponse()` to call it\n- `src/classes/Application/Bootstrap/Screen/APIBootstrap.php` (application-framework) — wrap `$api->process()` in try/catch, emit JSON error envelope with HTTP 500, roll back any open transaction\n- `tests/AppFrameworkTests/API/Traits/JSONResponseTraitTest.php` (new) — test `buildErrorEnvelope()` with and without a method instance, verify `_sendSuccessResponse()` output shape is unchanged\n- `tests/AppFrameworkTests/API/APIBootstrapErrorBoundaryTest.php` (new) — test that uncaught throwables produce `state: error` JSON with HTTP 500 and `api: null`, including the no-method-specified case\n\nDeliverables:\n- `JSONResponseTrait::buildErrorEnvelope(?APIMethodInterface $method, int $code, string $message, array $data = array()) : array` producing the canonical error envelope with `api: null` when no instance exists\n- `_sendErrorResponse()` reworked to build its envelope via `self::buildErrorEnvelope($this, ...)` and emit directly, bypassing `_sendJSONData()` — output shape unchanged\n- `_sendSuccessResponse()` and `_sendJSONData()` completely untouched\n- `APIBootstrap::_boot()` catch block emitting a JSON error envelope with HTTP 500, rolling back any open transaction, and exiting cleanly\n- Two new test files covering the builder degradation and the dispatcher boundary behaviour\n\nEstimated Complexity: High\n\nRationale: The dispatcher's error envelope is built via a new static `buildErrorEnvelope()` rather than reused from `ErrorResponse` directly, because `ErrorResponse` and its `api` key both require a live `APIMethodInterface` instance that does not exist on every throw path `APIManager::process()` can take. A static builder shared by `_sendErrorResponse()` and `APIBootstrap`'s catch block keeps the envelope shape defined in exactly one place, applying the same anti-duplication principle used for the generator fix.\n\nRejected Approaches:\n- Reuse `ErrorResponse`'s envelope shape verbatim: Cannot run in the no-instance case — `ErrorResponse`'s constructor and the `JSONInfoSerializer::toArray()` call both require a live `APIMethodInterface`, and the \"no method specified\" path throws before one exists.\n- Hand-roll a second `json_encode()` envelope inside `APIBootstrap`'s catch: Creates a second, uncoordinated definition of the same envelope shape that can drift from `JSONResponseInterface`'s constants — the exact duplicated-format-knowledge failure mode the plan warns against.\n- Reroute the shared `_sendJSONData()` through `buildErrorEnvelope()`: `_sendJSONData()` has no valid `$code`/`$message` on the success call path and `buildErrorEnvelope()` hardcodes `state: error`, so rerouting it would mark every successful response as an error.\n\nNotes: This WP is the largest in the framework phase. It is not split further because the trait change and the bootstrap change are tightly coupled — the bootstrap catch block calls `buildErrorEnvelope()`, and the `_sendErrorResponse()` rework shares the same builder to keep the envelope shape defined in one place. Splitting would require either duplicating the builder or introducing a cross-WP API contract for a method that does not yet exist.\n\nCode Observations: `JSONResponseTrait.php` currently imports `JSONMethodExample`, `ErrorResponse`, `ParamValidationResults`, `ArrayDataCollection`, and `JSONConverter` — but not `APIMethodInterface`, which needs to be added. `_sendErrorResponse()` (L47-54) calls `_sendJSONData()` with the error state and fields inline. `_sendJSONData()` (L72+) adds the `api` key via `$this->getInfo()->toArray()` and the `state` key. `APIBootstrap::_boot()` (L31-38) is minimal — `enableScriptMode()`, `disableAuthentication()`, `createEnvironment()`, then `$api->process()` with no try/catch. The sibling `AjaxMethod::formatJSONError()` (L244-274) is the precedent for a static, instance-independent JSON error builder.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "buildErrorEnvelope(null, ...) returns an array with state: error, api: null, and the supplied code, message, and data fields.",
+      "met": true
+    },
+    {
+      "criterion": "buildErrorEnvelope($method, ...) returns an array with the same shape as the pre-change _sendErrorResponse() output, including api populated from $method->getInfo()->toArray().",
+      "met": true
+    },
+    {
+      "criterion": "_sendSuccessResponse() produces output with state: success — confirming the success path never routes through buildErrorEnvelope().",
+      "met": true
+    },
+    {
+      "criterion": "An uncaught throwable during API processing produces a JSON response with state: error, HTTP 500, and api: null, not an HTML error page.",
+      "met": true
+    },
+    {
+      "criterion": "The no-method-specified case (where no APIMethodInterface instance exists) produces a JSON error envelope, not an HTML page.",
+      "met": true
+    },
+    {
+      "criterion": "No transaction is left open after the dispatcher's catch block runs.",
+      "met": true
+    },
+    {
+      "criterion": "All new test files pass via composer test-file.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:27:03Z",
+      "completed_at": "2026-08-27T15:40:23Z",
+      "duration_ms": 800000,
+      "summary": [
+        "Created ErrorEnvelopeBuilder utility class with build() static method — shared by both the trait and the bootstrap catch block, keeping the envelope shape defined in one place",
+        "Reworked JSONResponseTrait::_sendErrorResponse() to use ErrorEnvelopeBuilder::build($this, ...) and emit directly, bypassing _sendJSONData(); success path untouched",
+        "Added try/catch in APIBootstrap::_boot() that rolls back any open transaction and emits a JSON error envelope with HTTP 500 via ErrorEnvelopeBuilder::build(null, ...)",
+        "Created JSONResponseTraitTest (4 tests): null method envelope, method instance envelope, key ordering, success response shape unchanged",
+        "Created APIBootstrapErrorBoundaryTest (3 tests): null method envelope shape, api: null assertion, transaction rollback",
+        "PHPStan clean (0 errors), all 515 API tests pass"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Traits/JSONResponseTrait.php",
+          "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php",
+          "src/classes/Application/Bootstrap/Screen/APIBootstrap.php",
+          "tests/AppFrameworkTests/API/Traits/JSONResponseTraitTest.php",
+          "tests/AppFrameworkTests/API/APIBootstrapErrorBoundaryTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:40:23Z",
+          "note": "The plan specified buildErrorEnvelope() as a static method on JSONResponseTrait, but using the trait on APIBootstrap caused PHPStan errors (trait's instance methods like _sendJSONData() reference $this->getInfo() which APIBootstrap doesn't implement). Extracted the builder into a standalone ErrorEnvelopeBuilder class instead, which both the trait and the bootstrap call. Same single-definition-of-shape guarantee, no PHPStan issues.",
+          "loc": "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:55:53Z",
+      "completed_at": "2026-08-27T15:57:04Z",
+      "duration_ms": 71000,
+      "summary": [
+        "All 7 acceptance criteria verified through test execution and code review.",
+        "JSONResponseTraitTest: 4 tests, 18 assertions — null method envelope, method instance envelope, key ordering, success response shape.",
+        "APIBootstrapErrorBoundaryTest: 3 tests, 9 assertions — null method envelope shape, api:null assertion, transaction rollback.",
+        "API regression suite: 515 tests, 1199 assertions, 0 failures.",
+        "Edge-case verification: ErrorEnvelopeBuilder correctly handles null method (api:null), bootstrap catch properly calls rollbackConditional() before emitting envelope, _sendErrorResponse() now bypasses _sendJSONData() to emit directly via ErrorEnvelopeBuilder."
+      ],
+      "metrics": {
+        "tests_passed": 515,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:57:04Z",
+          "note": "No test observations — coverage is comprehensive across all envelope paths and the bootstrap error boundary.",
+          "loc": "tests/AppFrameworkTests/API/"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:32:14Z",
+      "completed_at": "2026-08-27T16:34:53Z",
+      "duration_ms": 159000,
+      "summary": [
+        "Reviewed 5 files (1 new utility class, 1 modified trait, 1 modified bootstrap, 2 new test files). All OWASP Top 10 categories evaluated.",
+        "0 Critical, 0 High findings. 2 Medium observations recorded (exception message exposure A05, missing server-side logging A09) — both are defence-in-depth improvements that do not block approval.",
+        "The error boundary is a net security improvement: replaces uncontrolled PHP error output with structured JSON, rolls back open transactions before responding, and degrades the api key to null when no method instance exists."
+      ],
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-08-27T16:34:53Z",
+          "note": "A05 — Information Disclosure: APIBootstrap::_boot() catch block passes $e->getMessage() to the JSON envelope. In production, uncaught database/filesystem/type exceptions may leak internal details (table names, file paths, class names). Recommend: log full Throwable server-side, return generic message to client. File: src/classes/Application/Bootstrap/Screen/APIBootstrap.php:53.",
+          "loc": "src/classes/Application/Bootstrap/Screen/APIBootstrap.php"
+        },
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-08-27T16:34:53Z",
+          "note": "A09 — Logging Gap: The catch-all boundary emits the error to the client but does not log the caught Throwable server-side. Stack traces from production uncaught exceptions will be lost, creating a monitoring blind spot. Recommend: add server-side logging before the JSON response. File: src/classes/Application/Bootstrap/Screen/APIBootstrap.php:46-56.",
+          "loc": "src/classes/Application/Bootstrap/Screen/APIBootstrap.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:34:53Z",
+          "note": "ErrorEnvelopeBuilder correctly handles the null-method degradation path (api: null). JSONConverter::var2json() properly encodes all output. Transaction rollback is correctly ordered before response emission. Strict types declared in all new files. No injection, access control, or cryptographic concerns.",
+          "loc": "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:38:53Z",
+      "completed_at": "2026-08-27T16:41:12Z",
+      "duration_ms": 139000,
+      "summary": [
+        "Reviewed all 5 files: ErrorEnvelopeBuilder (new), JSONResponseTrait (modified), APIBootstrap (modified), JSONResponseTraitTest (new), APIBootstrapErrorBoundaryTest (new).",
+        "Architecture: ErrorEnvelopeBuilder extraction from the trait is a sound design decision — avoids coupling APIBootstrap to the trait's host interface while preserving single-definition-of-shape. Gold nugget recorded.",
+        "Maintainability: KEY_WEIGHTS and sorting logic duplicated between ErrorEnvelopeBuilder::sortKeys() and JSONResponseTrait::_sendJSONData() — documented with 'Must mirror' comment but not enforced. Non-blocking; recorded as medium-priority observation.",
+        "Tests: 7 new tests with comprehensive coverage of null-method, method-instance, key-ordering, success-path regression, and transaction rollback paths. Test overlap between the two test classes is acceptable given their different focus (trait behavior vs. bootstrap boundary).",
+        "No blocking findings. Code follows project conventions (array() syntax, strict_types, constants from interface)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php",
+          "src/classes/Application/API/Traits/JSONResponseTrait.php",
+          "src/classes/Application/Bootstrap/Screen/APIBootstrap.php",
+          "tests/AppFrameworkTests/API/Traits/JSONResponseTraitTest.php",
+          "tests/AppFrameworkTests/API/APIBootstrapErrorBoundaryTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 515,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-08-27T16:41:12Z",
+          "note": "KEY_WEIGHTS and sortKeys() logic are duplicated between ErrorEnvelopeBuilder and JSONResponseTrait::_sendJSONData(). If the envelope key set grows, consider extracting a shared ResponseKeySorter utility. The 'Must mirror' comment in the builder documents the dependency but doesn't enforce it.",
+          "loc": "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:41:12Z",
+          "note": "APIBootstrapErrorBoundaryTest tests 1 and 2 (test_buildErrorEnvelopeWithNullMethodHasCorrectShape, test_noMethodSpecifiedProducesEnvelopeWithNullApi) have significant assertion overlap — both test the null-method path with similar assertions. Could be consolidated into a single test with more assertions. Non-blocking; test redundancy is preferable to gaps.",
+          "loc": "tests/AppFrameworkTests/API/APIBootstrapErrorBoundaryTest.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:44:47Z",
+      "completed_at": "2026-08-27T16:48:53Z",
+      "duration_ms": 246000,
+      "summary": [
+        "Updated API module README (src/classes/Application/API/README.md) with two new Key Concepts: ErrorEnvelopeBuilder (shared JSON error envelope construction with null-method degradation) and Dispatcher Error Boundary (APIBootstrap try/catch with transaction rollback and HTTP 500 JSON response). Updated Response/ folder description to include ErrorEnvelopeBuilder.",
+        "Ran composer build-docs to regenerate CTX documentation — .context/modules/api/file-structure.md now includes ErrorEnvelopeBuilder.php, and overview.md reflects the new Key Concepts from the README source."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/README.md",
+          ".context/modules/api/overview.md",
+          ".context/modules/api/file-structure.md",
+          ".context/framework-file-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:48:53Z",
+          "note": "No documentation-forward items from code review. The ErrorEnvelopeBuilder class has comprehensive docblocks covering the null-method degradation path and the 'Must mirror KEY_WEIGHTS' constraint. No additional inline documentation needed.",
+          "loc": "src/classes/Application/API/Response/ErrorEnvelopeBuilder.php"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-27T16:48:53Z",
+  "last_updated": "2026-08-27T16:48:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-27T16:34:53Z",
+      "notes": [
+        "Security audit PASS — no Critical or High findings. Two Medium observations recorded as pipeline comments: (1) raw exception message exposure in the catch-all boundary, (2) missing server-side exception logging. Both are defence-in-depth improvements for a future hardening pass and do not affect the current change's correctness.",
+        "The error boundary is a net security improvement over the previous uncontrolled PHP error output."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-08-27T16:41:12Z",
+      "notes": [
+        "Code review PASS. ErrorEnvelopeBuilder is a well-motivated architectural extraction. One medium-priority observation recorded: KEY_WEIGHTS and sorting logic duplication between the builder and the trait's _sendJSONData() — documented but not enforced. No documentation-forward items; the builder class has comprehensive docblocks.",
+        "Security audit noted two medium concerns (exception message exposure, missing server-side logging) — both are defence-in-depth improvements for a future pass."
+      ]
+    }
+  ]
+}

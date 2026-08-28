@@ -1,0 +1,203 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Fix and Isolate Usage-Tracking Transaction in `BaseAPIMethod`",
+  "description": "Plan Context: Fix a production-blocking transaction defect in the API write path, add a JSON error boundary to the API dispatcher, repair the HCP Editor API method export generator, and add content-level validation to the nexus-plugins build pipeline to prevent silent artefact degradation.\n\nDescription: Wrap the `updateLastUsed()` call in `BaseAPIMethod::_process()` with `DBHelper::runInTransaction()` so the bookkeeping write executes inside a scoped transaction that is committed immediately, and isolate any failure so usage-tracking cannot abort an otherwise valid request. Add regression tests that exercise the exact production condition (no ambient transaction) that the existing test suite masked.\n\nScope:\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` (application-framework) — wrap + isolate the `updateLastUsed()` call (~L217)\n- `tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php` (application-framework) — add three new test methods\n\nDeliverables:\n- The `updateLastUsed()` call in `_process()` is wrapped in `DBHelper::runInTransaction()` and surrounded by a `catch(Throwable)` that logs via `$this->log()` and continues\n- `test_updateLastUsedWithoutAmbientTransaction()` — commits the ambient transaction, asserts `isTransactionStarted() === false`, invokes `processReturn()`, asserts success and usage-count increment of 1, cleans up committed fixture\n- `test_transactionClosedAfterUsageTracking()` — asserts `isTransactionStarted()` is false after the usage-tracking block runs\n- `test_usageTrackingFailureDoesNotAbortRequest()` — forces a bookkeeping failure and asserts a successful response is still returned\n- Class-level docblock note explaining the deliberate ambient-transaction escape\n\nEstimated Complexity: Medium\n\nRationale: The transaction defect is fixed at the `updateLastUsed()` call site rather than in the dispatcher because the dry-run contract forbids an ambient transaction spanning `collectResponseData()`. Wrapping the full request would convert every dry-run into a live write across 22 HCP Editor methods — a far worse, silent defect. Making bookkeeping non-fatal is defence in depth: even if the transaction helper regresses, a bookkeeping fault degrades to a log entry instead of a total outage.\n\nRejected Approaches:\n- `DBHelper::startTransaction()` + commit wrapping `$api->process()` in `APIBootstrap`: Breaks the dry-run contract in all 22 HCP Editor write methods by leaving a transaction open across `collectResponseData()` — verified against `UpdateComtypeAPI` L246–L263.\n- Let the usage-tracking failure propagate (current behaviour): Usage tracking is authorization bookkeeping, not part of the caller's contract. Propagating turns a metrics write failure into a total write-API outage.\n\nNotes: Depends on WP-001 (`runInTransaction()` must exist). The test that deliberately escapes the ambient transaction must clean up its committed fixtures explicitly since the `tearDown()` rollback will no longer cover them.\n\nCode Observations: `BaseAPIMethod::_process()` at L210-213 runs `$this->authorize()`, then L217 has the bare `$this->manageParamAPIKey()->getKey()?->updateLastUsed()` call. The class uses `Application_Traits_Loggable` (L37), so `$this->log()` is available for the failure-logging path. The `?->` null-safety on `getKey()` must be preserved inside the `runInTransaction()` callable.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An API-key-authenticated write method invoked with no ambient transaction completes successfully and increments the key's usage count by exactly 1.",
+      "met": true
+    },
+    {
+      "criterion": "After updateLastUsed() runs, DBHelper::isTransactionStarted() is false, preserving the dry-run contract.",
+      "met": true
+    },
+    {
+      "criterion": "A failure inside the usage-tracking block is logged and does not abort an otherwise valid authorized request.",
+      "met": true
+    },
+    {
+      "criterion": "The new test_updateLastUsedWithoutAmbientTransaction test fails when the runInTransaction() wrapper is removed (confirming it is not a vacuous test).",
+      "met": true
+    },
+    {
+      "criterion": "All new and existing KeyAuthorizationTest tests pass via composer test-file.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:14:30Z",
+      "completed_at": "2026-08-27T16:27:26Z",
+      "duration_ms": 776000,
+      "summary": [
+        "Wrapped updateLastUsed() in BaseAPIMethod::_process() with DBHelper::runInTransaction() and a catch(Throwable) guard that logs and continues, isolating usage-tracking failures from the request path.",
+        "Added test_updateLastUsedWithoutAmbientTransaction — escapes ambient transaction, verifies usage count increment via scoped transaction (fails when wrapper removed, confirming non-vacuous).",
+        "Added test_transactionClosedAfterUsageTracking — verifies no transaction remains after the usage-tracking block, preserving the dry-run contract.",
+        "Added test_usageTrackingFailureDoesNotAbortRequest — injects a PHPUnit stub key that throws from updateLastUsed(), verifies successful response is still returned.",
+        "Added deleteCommittedAPIKey() helper for cleanup of fixtures committed outside the ambient test transaction.",
+        "PHPStan clean (0 errors), all 13 KeyAuthorizationTest tests pass, 493 API suite tests pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:27:26Z",
+          "note": "The Throwable import at the top of BaseAPIMethod.php already exists (used by collectRequestData/collectResponseData catch blocks), so the new catch(Throwable) in the usage-tracking block requires no additional import.",
+          "loc": "src/classes/Application/API/BaseMethods/BaseAPIMethod.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:27:26Z",
+          "note": "DBHelper_BaseRecord::getID() returns int, not string. PHPUnit stubs enforce return type compatibility — willReturn() must match the method's declared return type.",
+          "loc": "tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:28:20Z",
+      "completed_at": "2026-08-27T16:31:39Z",
+      "duration_ms": 199000,
+      "summary": [
+        "PHPStan clean (0 errors). All 13 KeyAuthorizationTest tests pass (23 assertions). 493 API suite tests pass (1137 assertions) — no regressions. 16 DBHelper tests pass (45 assertions) — WP-001 dependency stable.",
+        "AC1 verified: test_updateLastUsedWithoutAmbientTransaction commits ambient txn, confirms no active txn, invokes processReturn(), asserts usage count +1.",
+        "AC2 verified: test_transactionClosedAfterUsageTracking asserts isTransactionStarted() false after usage-tracking block.",
+        "AC3 verified: test_usageTrackingFailureDoesNotAbortRequest injects throwing stub, asserts successful response returned.",
+        "AC4 verified: temporarily removed runInTransaction() wrapper — test_updateLastUsedWithoutAmbientTransaction correctly failed with DBHelper_Exception: A transaction is required. Restored wrapper, all tests pass again.",
+        "AC5 verified: all 13 KeyAuthorizationTest tests pass via composer test-file.",
+        "Edge-case analysis: null key path (?-> operator preserved in closure, no-op commit), DB-level failure (runInTransaction rolls back then re-throws, outer catch logs and continues) — both handled correctly."
+      ],
+      "metrics": {
+        "tests_passed": 522,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:31:39Z",
+          "note": "No test observations — test infrastructure and coverage are adequate for the verified scope. The three new tests are well-structured: they exercise the exact production condition (no ambient transaction), verify the dry-run contract is preserved, and confirm failure isolation. The deleteCommittedAPIKey() cleanup helper correctly handles fixtures committed outside the test harness's ambient transaction.",
+          "loc": "tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:36:58Z",
+      "completed_at": "2026-08-27T16:38:07Z",
+      "duration_ms": 69000,
+      "summary": [
+        "Reviewed 2 files (BaseAPIMethod.php, KeyAuthorizationTest.php). All OWASP Top 10 categories evaluated.",
+        "0 Critical, 0 High, 0 Medium findings. The transaction isolation and failure catch are net security improvements — they prevent bookkeeping failures from becoming a DoS vector and ensure no ambient transaction leaks.",
+        "Exception message goes to server-side log via $this->log(), not to client. Authorization gate runs before usage tracking. Scoped transaction commits immediately and is cleaned up."
+      ],
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:38:07Z",
+          "note": "No security findings — all OWASP Top 10 categories reviewed; no Critical or High issues identified. The runInTransaction() + catch(Throwable) pattern correctly isolates bookkeeping from the request path and prevents a potential DoS vector where DB-level failures in usage tracking could abort valid API requests.",
+          "loc": "src/classes/Application/API/BaseMethods/BaseAPIMethod.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:42:38Z",
+      "completed_at": "2026-08-27T16:43:50Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Reviewed 2 files: BaseAPIMethod.php (modified), KeyAuthorizationTest.php (modified with 3 new tests + helper).",
+        "Architecture: Scoped runInTransaction() + catch(Throwable) is the correct fix. Addresses root cause (no ambient transaction in production) rather than papering over it. Placement after authorize() but before collectResponseData() respects the dry-run contract.",
+        "Tests: Three new tests exercise the exact production condition (no ambient transaction), verify dry-run contract preservation, and confirm failure isolation. Non-vacuous regression guard — test fails when the wrapper is removed. deleteCommittedAPIKey() helper correctly cleans up fixtures committed outside the test harness.",
+        "No blocking findings. Consistent use of WP-001's runInTransaction() pattern across the API layer."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 522,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:43:50Z",
+          "note": "No blocking or non-blocking findings. The ambient-transaction escape pattern in the tests (rollback → scoped create → finally cleanup) is well-structured. If more tests across the codebase need this pattern, consider extracting to a reusable trait on the base test case. For 2 tests in this class, the inline approach is appropriate.",
+          "loc": "tests/AppFrameworkTests/API/Keys/KeyAuthorizationTest.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:51:21Z",
+      "completed_at": "2026-08-27T16:52:24Z",
+      "duration_ms": 63000,
+      "summary": [
+        "No documentation changes needed. WP-007 applies the runInTransaction() pattern (documented in constraints.md via WP-001) to the updateLastUsed() call site in BaseAPIMethod::_process(). No public API surface changed, no new classes added. The change is an internal implementation detail with its own class-level docblock."
+      ],
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:52:24Z",
+          "note": "No documentation-forward items from code review. The source code's docblock adequately documents the scoped transaction + catch pattern. Constraints.md already provides the runInTransaction() guidance agents need when implementing similar patterns.",
+          "loc": "src/classes/Application/API/BaseMethods/BaseAPIMethod.php"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-27T16:52:24Z",
+  "last_updated": "2026-08-27T16:52:24Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-08-27T16:38:07Z",
+      "notes": [
+        "Security audit PASS — no findings. The transaction isolation pattern is a security improvement with correct failure handling."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-08-27T16:43:50Z",
+      "notes": [
+        "Code review PASS — no findings. The scoped transaction + catch pattern is the correct production fix. Tests are well-designed with proper ambient-transaction escape and cleanup. Gold nugget: the non-vacuous regression test pattern is reusable."
+      ]
+    }
+  ]
+}

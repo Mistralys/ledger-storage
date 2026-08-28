@@ -1,0 +1,146 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Add `DBHelper::runInTransaction()` Scope Helper",
+  "description": "Plan Context: Fix a production-blocking transaction defect in the API write path, add a JSON error boundary to the API dispatcher, repair the HCP Editor API method export generator, and add content-level validation to the nexus-plugins build pipeline to prevent silent artefact degradation.\n\nDescription: Introduce a static `runInTransaction(callable, string)` method on `DBHelper` that provides ownership-tracking transaction scoping — starts only when none is active, commits only what it started, rolls back only its own transaction on failure, and re-throws. This is the foundational primitive required by the usage-tracking fix.\n\nScope:\n- `src/classes/DBHelper/DBHelper.php` (application-framework) — add `runInTransaction()` near the existing transaction methods (after `commitConditional()`, ~L856)\n- `tests/AppFrameworkTests/DBHelper/TransactionScopeTest.php` (new) — unit tests for the helper's ownership semantics\n\nDeliverables:\n- `DBHelper::runInTransaction(callable $operation, string $operationLabel) : mixed` method added, with docblock documenting the ownership contract and how it differs from `startConditional()`/`commitConditional()`\n- Unit test file covering: starts a transaction when none is active and commits it; does not commit or roll back a pre-existing caller-owned transaction; rolls back its own transaction and re-throws on callable failure; returns the callable's return value\n\nEstimated Complexity: Medium\n\nRationale: The scoped helper is introduced rather than reusing `startConditional()`/`commitConditional()` because those commit whatever transaction is active, including one owned by an outer caller. Ownership tracking is the core contract — the inline conditional pattern is already hand-copied at 25+ sites across the HCP Editor and framework, each a chance to omit the rollback. One tested helper with a named consumer is safer than a 23rd copy and gives the duplicated sites a migration target.\n\nRejected Approaches:\n- Inline `isTransactionStarted()` / `startTransaction()` / commit block at the call site: The inline block is the pattern already hand-copied at 22+ HCP Editor sites and 3 framework sites, each a chance to omit the rollback. A tested helper eliminates that risk.\n- `startConditional()`/`commitConditional()` around the call: Commits a transaction the caller may own, breaking test isolation — the precise hazard that masked the original defect.\n- Drop `requireTransaction()` from `BaseRecord::save()`: Removes a safety invariant relied on framework-wide.\n\nCode Observations: `DBHelper.php` has `startConditional()` at ~L842 and `commitConditional()` at ~L849, with `isTransactionStarted()` at ~L861. The new method should be placed after these. The comparable conditional-ownership pattern exists in `Document.php` L223 and `BaseRevisionable.php` L963 (hand-rolled, not using a helper).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "runInTransaction() starts a transaction only when isTransactionStarted() is false, and commits that transaction after the callable completes successfully.",
+      "met": true
+    },
+    {
+      "criterion": "When a transaction is already active, runInTransaction() invokes the callable without starting or committing any transaction.",
+      "met": true
+    },
+    {
+      "criterion": "On callable failure, runInTransaction() rolls back only a transaction it started, leaves a pre-existing transaction untouched, and re-throws the original Throwable.",
+      "met": true
+    },
+    {
+      "criterion": "runInTransaction() returns the callable's return value.",
+      "met": true
+    },
+    {
+      "criterion": "All four TransactionScopeTest tests pass via composer test-file.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:23:54Z",
+      "completed_at": "2026-08-27T15:26:50Z",
+      "duration_ms": 176000,
+      "summary": [
+        "Added DBHelper::runInTransaction(callable, string): mixed — ownership-tracking transaction scope helper placed after rollbackConditional()",
+        "Created TransactionScopeTest with 4 tests covering: start+commit when no transaction active, passthrough with pre-existing transaction, rollback own transaction on failure, leave pre-existing transaction on failure",
+        "All 83 DBHelper tests pass (2 pre-existing incomplete)"
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/DBHelper/DBHelper.php",
+          "tests/AppFrameworkTests/DBHelper/TransactionScopeTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:26:50Z",
+          "note": "No observations — the transaction methods in DBHelper.php are clean and well-structured. The new method follows the established static-method pattern consistently.",
+          "loc": "src/classes/DBHelper/DBHelper.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-08-27T15:54:29Z",
+      "completed_at": "2026-08-27T15:55:42Z",
+      "duration_ms": 73000,
+      "summary": [
+        "All 5 acceptance criteria verified through test execution and code review.",
+        "TransactionScopeTest: 4 tests, 16 assertions — all pass.",
+        "DBHelper regression suite: 83 tests, 250 assertions, 2 pre-existing incomplete — no regressions.",
+        "Edge-case analysis: nested calls, startTransaction() failure, and commitTransaction() failure scenarios all handled correctly by the ownership-tracking design."
+      ],
+      "metrics": {
+        "tests_passed": 83,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T15:55:42Z",
+          "note": "No test observations — test infrastructure and coverage are adequate for the verified scope. The 4 tests cover all ownership semantics (start/commit, passthrough, rollback own, leave pre-existing).",
+          "loc": "tests/AppFrameworkTests/DBHelper/TransactionScopeTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:02:45Z",
+      "completed_at": "2026-08-27T16:03:22Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Reviewed DBHelper::runInTransaction() implementation and TransactionScopeTest.",
+        "Ownership-tracking pattern is correct: starts only when none active, commits only what it started, rolls back only its own on failure, re-throws cleanly.",
+        "PHPDoc @template annotation accurately describes the callable return type contract.",
+        "Test suite covers all four ownership semantics with proper try/finally assertions for exception scenarios.",
+        "No blocking findings, no fix-forward items."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/DBHelper/DBHelper.php",
+          "tests/AppFrameworkTests/DBHelper/TransactionScopeTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-08-27T16:03:22Z",
+          "note": "No observations — code is clean and consistent. The runInTransaction() method follows the established static-method pattern in DBHelper and uses proper ownership tracking rather than the error-prone startConditional/commitConditional pair."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-08-27T16:07:15Z",
+      "completed_at": "2026-08-27T16:11:13Z",
+      "duration_ms": 238000,
+      "summary": [
+        "Added 'Transaction Scope Helpers' section to constraints.md documenting DBHelper::runInTransaction() — preferred usage, ownership-tracking semantics, comparison with startConditional()/commitConditional()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-08-27T16:11:13Z",
+          "note": "DBHelper in-source docs (src/classes/DBHelper/Docs/dbhelper-database-abstraction.md) contain no transaction method reference. A dedicated section covering all transaction helpers would benefit future agents.",
+          "loc": "src/classes/DBHelper/Docs/dbhelper-database-abstraction.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-08-27T16:11:13Z",
+  "last_updated": "2026-08-27T16:11:13Z"
+}
