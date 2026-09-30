@@ -1,0 +1,302 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Strategic Vision Renderer & Sync Choke-Point",
+  "description": "**Plan Context:** This plan gives non-ledger agents and developers access to the ledger's per-repository strategic vision — currently readable only via the MCP tool `ledger_get_repository_context` — by introducing an opt-in, project-side `.ledger/` declaration folder and a generated read-only mirror, managed through a new `ai-insights ledger` CLI command group.\n\n**Description:** Build the deterministic Markdown renderer for the strategic-vision mirror and the single function that owns every write into a consumer project — the allowlist, the idempotence comparison, marker-guarded removal, and check mode.\n\n**Scope:**\n- `mcp-server/src/outputs/strategic-vision.ts` (new)\n- `mcp-server/src/outputs/sync.ts` (new)\n\n**Deliverables:**\n- `visionHash(vision)` — SHA-256 over a canonical serialisation of the three horizon strings only, with an explicit sentinel for `null`.\n- `renderStrategicVision(entry)` — deterministic output: LF endings, no trailing whitespace, UTF-8, `null` horizons rendered as an explicit \"not yet authored\" line.\n- `MARKER` and `parseGeneratedHeader(text)` implementing the header contract: line 1 the exact removal marker `<!-- generated-by: ai-insights ledger sync -->`, then `repository-id`, `vision-hash: sha256:<hex>`, `generated-at`, and a DO-NOT-EDIT line naming `ai-insights ledger sync` and the dashboard Strategy page — `source-last-modified` deliberately excluded.\n- `syncProjectOutputs({ projectRoot, settings, entry, mode })` — for every known output id: resolves the path, asserts it is inside the allowlist (`.ledger/**` plus declared output paths), renders when enabled, compares the existing file's parsed hash and body before writing, removes marker-carrying files when disabled, refuses to touch unmarked files, writes nothing in `check` mode and reports staleness, returns one structured record per output (`written` / `unchanged` / `removed` / `skipped` / `blocked`), and performs every write through `atomicWriteText`.\n\n**Estimated Complexity:** High — justified because `syncProjectOutputs()` is explicitly the plan's single security-relevant enforcement point for the D1 consent invariant (AC-13 tests the write set directly, per the Risks & Mitigations table), and it must correctly combine five behaviors (write / unchanged / removed / skipped / blocked) with the idempotence, marker, and check-mode rules in one pass; splitting the renderer from the choke-point would separate the hash contract from the equality check that depends on it.\n\n**Rationale:** Per the plan's Rationale section: \"Why one sync choke-point\" — a single function that computes the allowlist and performs every write makes the D1 consent rule a testable invariant instead of a convention each new output must remember, following the shared-contract pattern insight `d8e7dbeb`. \"Why a content hash rather than `last_modified`\" — `RepositoryEntry.last_modified` changes on an unrelated label/`folder_names` edit, which would rewrite a committed file and fail `--check` in CI for a change that never touched the vision; hashing only the three horizon strings makes staleness mean exactly what the file claims to mirror. \"Why pull, not push\" — nothing in the ledger can locate a working tree, so generation is a CLI pull rather than a write triggered from a read tool.\n\n**Rejected Approaches:**\n- Generation trigger: an implicit write inside `ledger_get_repository_context` was rejected because a read tool that mutates a working tree is a surprising contract; a GUI Strategy-page button and a file watcher were both rejected because neither the server nor the GUI can locate a checkout (the registry stores names, not paths).\n- Staleness key: `RepositoryEntry.last_modified`, a whole-entry hash, and mtime comparison were all rejected because each churns a committed file on a non-vision field change, defeating the no-diff-noise requirement.\n- Disabled-output cleanup: removing whatever is at the configured path was rejected because it can delete a hand-authored file the user pointed the config at; never removing was rejected because it leaves a stale mirror claiming to be maintained. Marker-guarded removal is the chosen middle ground.\n\n**Notes:** Depends on WP-001 (schema) and WP-004 (`resolveOutputPath`, `atomicWriteText`), per the plan's own Dependencies section — flagged for the Sequencer. The header contract (line 1 exact marker text) is load-bearing for both the removal logic here and the `mirror` field's staleness check in WP-006/AC-20 — any future change to the marker string must update both.\n\n**Code Observations:**\n- `mcp-server/src/schema/repository-registry.ts` (L12–L17): `StrategicVisionSchema` is the entire vision payload — three nullable strings, no vision document anywhere else in the ledger — confirming the renderer's only data source. [brief]\n- `.githooks/pre-commit` and root `AGENTS.md` § Cross-System Dependencies: generated artefacts (e.g. `personas/name-mapping.json`) are committed with staleness visible in diffs — the precedent this output follows. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "visionHash() depends only on the three horizon strings and is unaffected by changes to label, folder_names, or last_modified; a null horizon renders as an explicit \"not yet authored\" line, and an all-null entry still renders a complete file. (Plan AC-07, AC-09)",
+      "met": true
+    },
+    {
+      "criterion": "syncProjectOutputs() writes an enabled output at its resolved default path with the exact header contract; a second run with no vision change reports unchanged and leaves the file byte-identical, including generated-at. (Plan AC-05, AC-06)",
+      "met": true
+    },
+    {
+      "criterion": "Editing a non-vision registry field (label or folder_names) and syncing writes nothing and reports unchanged; changing a horizon rewrites the file with a new vision-hash. (Plan AC-07, AC-08)",
+      "met": true
+    },
+    {
+      "criterion": "With path overridden, sync writes only at the overridden path; with the output disabled, a marker-carrying file at the configured path is removed while an unmarked file is left untouched, reported blocked, and exits the caller non-zero. (Plan AC-10, AC-11)",
+      "met": true
+    },
+    {
+      "criterion": "check mode writes nothing and correctly reports staleness for a stale, a missing, and a current file. (Plan AC-12)",
+      "met": true
+    },
+    {
+      "criterion": "Every path in the write set syncProjectOutputs() produces is within .ledger/ or a declared output path, asserted directly against the function's returned write set — including a case where a declared path sits outside .ledger/. (Plan AC-13)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:04:44Z",
+      "completed_at": "2026-09-16T18:11:31Z",
+      "duration_ms": 407000,
+      "summary": [
+        "Implemented the deterministic strategic-vision Markdown renderer (visionHash, renderStrategicVision, renderStrategicVisionBody, MARKER, parseGeneratedHeader) in src/outputs/strategic-vision.ts.",
+        "Implemented syncProjectOutputs() in src/outputs/sync.ts as the single sync choke-point handling the allowlist assertion, idempotence comparison, marker-guarded removal, check mode, and structured per-output records (written/unchanged/removed/skipped/blocked), writing exclusively through atomicWriteText."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/outputs/strategic-vision.ts",
+          "mcp-server/src/outputs/sync.ts",
+          "mcp-server/tests/outputs/strategic-vision.test.ts",
+          "mcp-server/tests/outputs/sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4192,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:11:31Z",
+          "note": "### Implementation Summary\nBuilt the deterministic strategic-vision renderer (src/outputs/strategic-vision.ts: visionHash, renderStrategicVision, renderStrategicVisionBody, MARKER, parseGeneratedHeader) and the single sync choke-point (src/outputs/sync.ts: syncProjectOutputs), following the plain-function-module pattern of repository-registry.ts / project-declaration.ts. visionHash() is a SHA-256 over the three horizon strings joined with a NUL-byte sentinel for null, deliberately excluding label/folder_names/last_modified. syncProjectOutputs() iterates OUTPUT_IDS, resolves each output's path via resolveOutputPath(), asserts it against the allowlist with a defense-in-depth check, and classifies each output as written/unchanged/removed/skipped/blocked based on the existing file's parsed header (marker presence, vision-hash, body) versus a fresh render — in check mode the same classification is computed but no I/O occurs, with a separate `stale` boolean carrying the reconciliation signal.\n\n### Verification Summary\n- Tests run: mcp-server/tests/outputs/strategic-vision.test.ts, mcp-server/tests/outputs/sync.test.ts, and the full mcp-server vitest suite for regressions\n- Static analysis run: tsc --noEmit (project has no separate lint script; tsc is the gate)\n- Result: PASS — all new and existing tests pass, no type errors\n\n### Code Insights\n\n#### Implementation Decisions\n- [medium] mcp-server/src/outputs/strategic-vision.ts: parseGeneratedHeader() returns header fields and the parsed body together (via a GeneratedHeader.body field) rather than exposing a separate splitHeaderAndBody() helper, since both depend on the same fixed HEADER_LINE_COUNT contract.\n- [medium] mcp-server/src/outputs/sync.ts: in check mode, `kind` still describes the write-mode classification that would apply, while `stale` is the authoritative signal callers should branch on for reconciliation — avoids introducing a parallel check-only taxonomy beyond the five-value vocabulary the WP specified.\n- [low] mcp-server/src/outputs/sync.ts: assertAllowlisted() re-derives the expected path from settings/DEFAULT_OUTPUT_PATHS and throws on divergence from resolveOutputPath()'s result — redundant today but stands as an explicit, testable AC-13 invariant guarding against a future refactor computing paths a different way.\n\n#### Follow-Up Items\n- [low] mcp-server/src/outputs/sync.ts renderOutput(): a switch over OutputId with one case today, matching OUTPUT_IDS' single current member; a second output id will need a matching case here (the `never` exhaustiveness branch fails the build as a built-in reminder, so no separate tracked action is needed)."
+        },
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-16T18:18:31Z",
+          "note": "Fixed QA-reported symlink-escape (HIGH) by adding assertRealPathWithinRoot() in sync.ts: walks up from the resolved target path to the deepest existing ancestor via fs.realpath(), following any symlink at that ancestor, and rejects (blocked) if the real path escapes the real path of projectRoot. Runs before any read/write/unlink, closing the gap left by resolveOutputPath()/assertAllowlisted()'s lexical-only validation. Chose a walk-up-to-existing-ancestor strategy (rather than requiring the target to already exist) because the common case is \"about to write a file that doesn't exist yet\".",
+          "loc": "mcp-server/src/outputs/sync.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:18:33Z",
+          "note": "Fixed QA-reported EISDIR crash (MEDIUM) by adding directoryBlockReason() in sync.ts: an up-front fs.stat() check that classifies a directory-shaped resolved path (e.g. declared path '.') as 'blocked' before readFileIfExists/atomicWriteText/unlink are ever reached, rather than catching EISDIR piecemeal at each of those three call sites.",
+          "loc": "mcp-server/src/outputs/sync.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-09-16T18:12:48Z",
+      "completed_at": "2026-09-16T18:16:00Z",
+      "duration_ms": 192000,
+      "summary": [
+        "Build check clean (tsc -p . in mcp-server/ produces no errors) and the full mcp-server regression suite passes (4192/4192 tests, 153 files) including the new tests/outputs/strategic-vision.test.ts and tests/outputs/sync.test.ts. All six work-package acceptance criteria are individually satisfied by the developer's unit tests. However, BOUNCING WP-009 for a confirmed, reproduced security defect in the sync choke-point that this WP explicitly exists to own: syncProjectOutputs() can write outside the declared project root when an allowlisted output path traverses a symlink (e.g. `.ledger/escape -> /somewhere/outside`), because resolveOutputPath()/assertAllowlisted() validate paths lexically only (path.resolve/path.relative) with no fs.realpath-based re-validation. This is precisely the gap the task instructions asked me to verify was hardened in WP-009 as 'the first real write-path caller' — it was not. Also confirmed the second carried-forward hardening note: a directory-shaped declared output path (e.g. '.') is accepted by resolveOutputPath() and crashes syncProjectOutputs() with an unhandled EISDIR instead of a graceful 'blocked' classification, on both the read-existing-file and unlink() code paths."
+      ],
+      "metrics": {
+        "tests_passed": 4192,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-16T18:16:00Z",
+          "note": "SECURITY (BLOCKING): syncProjectOutputs() writes outside projectRoot via a symlink planted under an allowlisted output path — reproduced by symlinking `.ledger/escape` to an external directory and declaring output path `.ledger/escape/pwned.md`; the write landed outside projectRoot entirely and was still reported as kind:'written'. Root cause: resolveOutputPath() and assertAllowlisted() validate lexically (path.resolve/path.relative) with no fs.realpath re-validation before atomicWriteText()/unlink(). This directly violates the plan's D1 consent invariant that AC-13 exists to protect, even though AC-13's literal string-based test still passes (the returned path string is lexically inside .ledger/; the filesystem write is not). Fix required before this WP can pass QA: realpath-validate the resolved target (or its parent) against projectRoot inside syncOneOutput()/resolveOutputPath() and reject/block before any read, write, or unlink.",
+          "loc": "mcp-server/src/storage/project-declaration.ts, mcp-server/src/outputs/sync.ts"
+        },
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:16:00Z",
+          "note": "Directory-shaped declared output path (e.g. '.') is accepted by resolveOutputPath() and crashes syncProjectOutputs() with an unhandled EISDIR (reading a directory as text) instead of a graceful 'blocked' record — confirmed via reproduction. Same class of failure applies to unlink() on the disabled-output removal path. Please either reject directory-shaped paths in resolveOutputPath() or catch EISDIR at each I/O call site in sync.ts and classify as 'blocked'.",
+          "loc": "mcp-server/src/outputs/sync.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:16:00Z",
+          "note": "No symlink-escape or directory-shaped-path regression tests exist in tests/outputs/sync.test.ts or tests/storage/project-declaration.test.ts. Add both once the fixes above land.",
+          "loc": "mcp-server/tests/outputs/sync.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:18:38Z",
+      "completed_at": "2026-09-16T18:20:15Z",
+      "duration_ms": 97000,
+      "summary": [
+        "REWORK: fixed both QA-blocking defects in the sync choke-point (mcp-server/src/outputs/sync.ts). (1) HIGH/security - added assertRealPathWithinRoot(), which walks up from the resolved target path to the deepest existing ancestor via fs.realpath(), following any symlink at that ancestor, and blocks the output when the real path escapes the real (symlink-resolved) path of projectRoot; runs before any read/write/unlink, closing the lexical-only gap in resolveOutputPath()/assertAllowlisted(). (2) MEDIUM - added directoryBlockReason(), an up-front fs.stat() check that classifies a directory-shaped resolved path (e.g. declared path '.') as 'blocked' before readFileIfExists/atomicWriteText/unlink are reached, covering both the write and disabled-output removal paths.",
+        "Added regression tests reproducing QA's exact repro steps: a symlinked .ledger/escape directory pointing outside projectRoot with a declared output path reaching through it (now blocked, no file written outside root), and a directory-shaped declared path '.' for both the enabled (write) and disabled (removal) cases (now blocked instead of throwing EISDIR)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/outputs/sync.ts",
+          "mcp-server/tests/outputs/sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4195,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-16T18:20:14Z",
+          "note": "### Implementation Summary\nRework dispatch addressing two QA-bounced defects in the WP-009 sync choke-point (src/outputs/sync.ts). Added two guard functions invoked in syncOneOutput() immediately after assertAllowlisted() and before any read/write/unlink: assertRealPathWithinRoot() (fs.realpath-based re-validation walking up to the deepest existing ancestor of the resolved path, following symlinks, and blocking on escape from the real project root) and directoryBlockReason() (fs.stat-based up-front rejection of a directory-shaped resolved path). Both fixes reuse the existing 'blocked' SyncOutcomeKind and reason field rather than introducing new taxonomy.\n\n### Verification Summary\n- Tests run: mcp-server/tests/outputs/sync.test.ts, mcp-server/tests/outputs/strategic-vision.test.ts, and the full mcp-server vitest suite for regressions\n- Static analysis run: tsc -p . --noEmit\n- Result: PASS — 4195/4195 tests pass (4192 pre-existing + 3 new regression tests), no type errors\n\n### Code Insights\nIncremental observations recorded via ledger_add_observation during this rework session are summarised below; no new code smells or debt were introduced by these fixes.\n\n#### Implementation Decisions\n- [high] mcp-server/src/outputs/sync.ts: assertRealPathWithinRoot() walks up to the deepest *existing* ancestor of the resolved target (rather than requiring the target to already exist) because the common case being validated is \"about to write a file that doesn't exist yet\" — an ENOENT at the target itself is not a rejection signal, only a cue to check the next ancestor up.\n- [medium] mcp-server/src/outputs/sync.ts: directoryBlockReason() is a single up-front fs.stat() check placed before the enabled/disabled branch, rather than catching EISDIR separately at each of the three call sites (read, write, unlink) — one check point covers all three.\n\n#### Follow-Up Items\n- [low] mcp-server/src/outputs/sync.ts: both new guard functions add one or two extra fs calls (realpath walk, stat) per output per syncProjectOutputs() invocation; negligible for the current single-output-id case, worth remembering if OUTPUT_IDS grows substantially and sync is called in a hot loop."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:21:01Z",
+      "completed_at": "2026-09-16T18:22:42Z",
+      "duration_ms": 101000,
+      "summary": [
+        "Rework verification PASS. Both previously-failed QA defects are confirmed fixed: (1) HIGH/security symlink-escape — assertRealPathWithinRoot() in sync.ts now walks up to the deepest existing ancestor via fs.realpath() and blocks any output whose real filesystem location escapes the real project root; re-ran the exact prior repro (.ledger/escape symlink to an external dir) and it is now correctly blocked with no file written outside projectRoot. Also manually verified a variant not in the developer's tests — a symlink at the leaf output file itself — which is also correctly blocked, confirming the guard generalizes. (2) MEDIUM EISDIR crash — directoryBlockReason() now classifies a directory-shaped resolved path (e.g. declared path '.') as 'blocked' before any read/write/unlink, for both the enabled (write) and disabled (removal) code paths; re-ran the exact prior repro and confirmed no crash. Build (tsc -p . --noEmit) is clean. Full mcp-server regression suite: 4195/4195 tests pass across 153 files, including the developer's 3 new regression tests targeting these exact defects. All 6 work-package acceptance criteria remain met."
+      ],
+      "metrics": {
+        "tests_passed": 4195,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:22:42Z",
+          "note": "Rework verification: confirmed the HIGH-severity symlink-escape fix (assertRealPathWithinRoot) and MEDIUM-severity EISDIR crash fix (directoryBlockReason) both resolve the previously reported defects. Also manually verified a leaf-symlink variant not covered by the developer's tests, confirming the fix generalizes.",
+          "loc": "mcp-server/src/outputs/sync.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:22:42Z",
+          "note": "Consider adding a permanent regression test for a symlink at the leaf output file itself (not just an intermediate directory) pointing to an existing external file — verified manually to be blocked correctly but not covered by an automated test.",
+          "loc": "mcp-server/tests/outputs/sync.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:23:21Z",
+      "completed_at": "2026-09-16T18:25:37Z",
+      "duration_ms": 136000,
+      "summary": [
+        "Audited mcp-server/src/outputs/sync.ts and mcp-server/src/outputs/strategic-vision.ts (plus their direct collaborators, resolveOutputPath() and atomicWriteText()) across all 14 audit areas. This is the plan's designated D1-consent enforcement point, and the two QA-bounced defects from the prior cycle (HIGH symlink-escape via lexical-only path validation; MEDIUM EISDIR crash on a directory-shaped output path) were independently re-verified by reading the remediation code directly: assertRealPathWithinRoot() correctly walks up to the deepest existing ancestor via fs.realpath(), follows any symlink encountered, and rejects any real-path escape from the real (symlink-resolved) project root before any read/write/unlink; directoryBlockReason() correctly gates a directory-shaped resolved path to 'blocked' via an up-front fs.stat() before any I/O. Both guards run unconditionally ahead of every filesystem operation in syncOneOutput(). No Critical, High, or Medium severity findings identified in this audit. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/outputs/sync.ts",
+          "mcp-server/src/outputs/strategic-vision.ts",
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/src/storage/atomic-writer.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:25:37Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The two defects QA previously bounced (HIGH symlink-escape, MEDIUM EISDIR crash) were confirmed fixed by direct code inspection of assertRealPathWithinRoot() and directoryBlockReason() in sync.ts. Four Low/Info hardening observations were recorded via ledger_add_observation covering: a residual TOCTOU race between the realpath check and the I/O call, the pre-existing predictable temp-filename pattern in atomicWriteText() (unmodified by this WP), unescaped Markdown interpolation of vision content (only a risk if a future consumer renders it as HTML), and a documentation suggestion to warn against declaring output paths at security-sensitive locations like .git/hooks."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:26:22Z",
+      "completed_at": "2026-09-16T18:27:16Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Reviewed 2 files (strategic-vision.ts, sync.ts) plus their test suites. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Code is well-architected: strategic-vision.ts is a pure renderer with a tightly-specified header contract; sync.ts is a single choke-point that correctly composes the allowlist (assertAllowlisted), a real-path symlink-escape guard (assertRealPathWithinRoot), a directory-shape guard (directoryBlockReason), and the marker/idempotence logic ahead of any I/O. Both QA-bounced defects (symlink escape, EISDIR crash) are fixed with targeted regression tests that reproduce the exact prior exploits. Test suite (tests/outputs/sync.test.ts, tests/outputs/strategic-vision.test.ts) maps directly to each AC and covers edge cases (unmarked file protection, path override, check mode, non-vision field churn). No maintainability, SOLID, or performance concerns beyond the already-acknowledged low-priority TOCTOU note from the security audit (accepted risk, out of scope for this WP)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/outputs/strategic-vision.ts",
+          "mcp-server/src/outputs/sync.ts",
+          "mcp-server/tests/outputs/strategic-vision.test.ts",
+          "mcp-server/tests/outputs/sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:27:16Z",
+          "note": "No blocking or fix-forward findings — code follows established plain-function-module conventions, is well-documented with rationale comments tying decisions back to the plan, and the defense-in-depth security posture (lexical + real-path + directory-shape checks) is exemplary for a designated D1 consent enforcement point."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:27:56Z",
+      "completed_at": "2026-09-16T18:29:54Z",
+      "duration_ms": 118000,
+      "summary": [
+        "Updated mcp-server/docs/agents/project-manifest/file-tree.md and api-surface.md to document the two new modules this WP introduced: src/outputs/strategic-vision.ts (MARKER, visionHash, renderStrategicVision, renderStrategicVisionBody, parseGeneratedHeader) and src/outputs/sync.ts (syncProjectOutputs, SyncMode/SyncOutcomeKind/SyncOutputRecord, and the syncOneOutput() guard chain including the two rework-added hardening guards assertRealPathWithinRoot and directoryBlockReason). Also refreshed the now-stale 'flagged for WP-009 to harden' / 'deferred to WP-009' notes on storage/project-declaration.ts's resolveOutputPath() entry in file-tree.md to reflect where the hardening actually landed. No code-review documentation-forward items were raised for this WP (0 Documentation-Forward per the code-review pipeline). No README or workflow-specification changes were needed — this is an internal storage/security module with no user-facing CLI surface yet (the CLI command group is a later WP in this plan)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:29:54Z",
+          "note": "No further documentation observations surfaced beyond the two doc-gap items already recorded (file-tree.md and api-surface.md missing outputs/ module entries) — both were fixed in this pass. Adjacent documentation (constraints-storage.md, workflow-specification) did not need changes for this WP's scope."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-09-16T18:29:54Z",
+  "last_updated": "2026-09-16T18:29:54Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-09-16T18:16:00Z",
+      "notes": [
+        "Developer: two confirmed defects to fix before resubmitting to QA. (1) HIGH/security: syncProjectOutputs() must realpath-validate the resolved output path (or reject if any ancestor path component is a symlink) before touching the filesystem — a symlink under .ledger/ currently lets a write escape projectRoot entirely, breaking the D1 consent invariant. (2) MEDIUM: a directory-shaped declared path (e.g. '.') currently throws an unhandled EISDIR instead of returning a 'blocked' record; either reject such paths in resolveOutputPath() or catch EISDIR at the read/write/unlink call sites in sync.ts. Add regression tests for both scenarios. On resubmission, QA will run REWORK_QA scoped to these two fixes plus a targeted regression pass, not the full stack."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-16T18:22:42Z",
+      "notes": [
+        "Rework verified and passed. Both QA-blocking defects (symlink-escape via assertRealPathWithinRoot, EISDIR crash via directoryBlockReason) are fixed and regression-tested. WP-009 is clear to proceed to security-audit."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-16T18:25:37Z",
+      "notes": [
+        "Security audit PASS. syncProjectOutputs() correctly enforces the D1 consent invariant with defense-in-depth: lexical allowlist check (assertAllowlisted), real-path symlink-escape guard (assertRealPathWithinRoot), and directory-shape guard (directoryBlockReason), all ahead of any read/write/unlink. No blocking findings. Four Low/Info hardening observations recorded for awareness, none require action before proceeding to code-review."
+      ]
+    }
+  ]
+}

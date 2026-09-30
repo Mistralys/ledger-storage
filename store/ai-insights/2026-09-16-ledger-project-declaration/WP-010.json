@@ -1,0 +1,223 @@
+{
+  "work_package_id": "WP-010",
+  "title": "Identity Resolution, Derived-Name Helper & Mirror Field",
+  "description": "**Plan Context:** This plan gives non-ledger agents and developers access to the ledger's per-repository strategic vision — currently readable only via the MCP tool `ledger_get_repository_context` — by introducing an opt-in, project-side `.ledger/` declaration folder and a generated read-only mirror, managed through a new `ai-insights ledger` CLI command group.\n\n**Description:** Give `ledger_get_repository_context` a three-tier identity resolver (explicit → declared → derived) that replaces the inline synthetic-plan-path workaround, and surface the mirror's status in the tool response.\n\n**Scope:**\n- `mcp-server/src/utils/ledger-root.ts` (modified — adds `deriveRepoNameFromCwd()`)\n- `mcp-server/src/utils/repository-identity.ts` (new — `resolveRepositoryIdentity()`)\n- `mcp-server/src/tools/repository-context.ts` (modified — wires the resolver in, extends the response with `mirror`)\n\n**Deliverables:**\n- `deriveRepoNameFromCwd(cwdPath)` on `ledger-root.ts`, adjacent to `deriveRepoName()`: appends the conventional `docs/agents/plans/synthetic-slug` anchor and delegates to `deriveRepoName()`, behaviour-identical to the inline expression it replaces for every input shape.\n- `resolveRepositoryIdentity(cwdPath, explicitName?)` returning `{ repositoryName, source: 'explicit' | 'declared' | 'derived', declaration }`, resolving in that precedence order; when `source === 'declared'`, looks the entry up by id through `repository-lookup.ts` (WP-002) and, on no match, returns an error naming the id and every store searched, with no fallback to derivation.\n- `ledger_get_repository_context` rewired to call `resolveRepositoryIdentity()`, replacing the inline synthetic-plan-path expression with `deriveRepoNameFromCwd()`.\n- `RepositoryContextResponse` extended with an optional `mirror` field — `{ path, generated_at, vision_hash, stale }` — populated only when `cwd_path` resolves to a declared project with the output enabled; omitted otherwise.\n\n**Estimated Complexity:** High — justified because this WP is the integration point for three prior layers (declaration storage, repository lookup, vision output) into a single tool-facing contract with a strict backward-compatibility requirement (AC-01/AC-18b: the derived tier must be observably identical for every existing caller); the risk of a subtle regression against 195 existing repository-context callers outweighs the benefit of further splitting.\n\n**Rationale:** The Considered Alternatives table records the derivation-helper decision directly: it exists because the synthetic-path construction \"is load-bearing, not removable — it is what makes name derivation work for a bare workspace root\" (Structural Improvements table, `repository-context.ts` L88–L96 entry), so the plan moves it into a named, documented, tested function rather than deleting it.\n\n**Rejected Approaches:**\n- Declared-id miss: falling through to folder-name derivation was rejected because a silent fallback \"can bind a project to a *different* repository's vision\"; auto-registering the entry was rejected because it \"would let a project write into a store from the outside, breaking D4\" (the consent model).\n- Derived-tier name derivation: calling `inferProjectRootFromPlanPath(cwd_path)` directly was rejected because it returns `null` for a bare workspace root, silently narrowing a tier that works today — a regression against AC-01; keeping the synthetic string inline in the tool handler was rejected in favor of a documented, tested, named helper on the module that owns the `docs/agents` convention; dropping the derived tier entirely was rejected outright.\n\n**Notes:** Depends on WP-002 (`repository-lookup.ts` for the declared-tier by-id lookup), WP-004 (`findProjectRoot`, `loadProjectDeclaration`), and WP-005 (the mirror's hash/header data for the `mirror` field's `stale` computation) — flagged for the Sequencer, not resolved here. `inferProjectRootFromPlanPath()` itself is explicitly out of scope for modification (kept pure); only `deriveRepoNameFromCwd()` and `resolveRepositoryIdentity()` are new.\n\n**Code Observations:**\n- `mcp-server/src/tools/repository-context.ts` (L84–L100): the synthetic plan path `` `${cwd}/docs/agents/plans/synthetic-slug` `` is built inline solely to reuse `deriveRepoName()` — the exact construction `deriveRepoNameFromCwd()` formalises. [brief]\n- `mcp-server/src/tools/repository-context.ts` (L108–L120): registry lookup today is by `folder_names` only — `getMergedRegistry().find(e => e.folder_names.includes(name))` in multi-store, `findByFolderName()` otherwise — confirming there is no existing by-id path to build on. [brief]\n- `mcp-server/src/tools/repository-context.ts` (L63–L73): the current `RepositoryContextResponse` shape (`repository_name`, `repository_id`, `repository_label`, `total_projects`, `strategic_vision`, `projects[]`, `relevant_insights[]`) — the `mirror` field is additive to this. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-006",
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "deriveRepoNameFromCwd() returns the same repository name as the current synthetic-plan-path expression for every input shape — a bare workspace root, a workspace root whose own path contains docs/agents, and a plan-folder path. (Plan AC-18b)",
+      "met": true
+    },
+    {
+      "criterion": "resolveRepositoryIdentity() resolves in precedence order explicit → declared → derived and reports which tier applied; an undeclared project resolves through the derived tier to the identical repository name as before the refactor, for a bare cwd_path workspace root. (Plan AC-01, AC-18b)",
+      "met": true
+    },
+    {
+      "criterion": "A declared repository_id resolves the entry even when the directory basename matches no folder_names entry; a declared id matching no entry in any store yields an error naming the id and the stores searched, with no folder-name fallback. (Plan AC-14, AC-15)",
+      "met": true
+    },
+    {
+      "criterion": "ledger_get_repository_context returns the mirror field only for a declared project with the output enabled, and omits it for an undeclared project and for a disabled output; existing response consumers and tests are unaffected. (Plan AC-20)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:30:16Z",
+      "completed_at": "2026-09-16T18:38:54Z",
+      "duration_ms": 518000,
+      "summary": [
+        "Added deriveRepoNameFromCwd() to ledger-root.ts, formalising the inline synthetic-plan-path expression the tool handler previously built to derive a repo name from a bare workspace root.",
+        "Added a new module src/utils/repository-identity.ts with resolveRepositoryIdentity(cwdPath, explicitName?), resolving in explicit -> declared -> derived precedence: explicit uses the caller-supplied name as-is; declared walks findProjectRoot()/loadProjectDeclaration() and resolves the declared repository_id via findEntryInStores() across every configured store, erroring (naming the id and stores searched) on no match or an invalid declaration with no fallback; derived calls deriveRepoNameFromCwd(), unchanged in behaviour from before the refactor.",
+        "Rewired ledger_get_repository_context (src/tools/repository-context.ts) to call resolveRepositoryIdentity() instead of the inline expression, reusing the declared tier's already-resolved registry entry directly rather than re-deriving it by folder name.",
+        "Extended RepositoryContextResponse with an optional mirror field ({ path, generated_at, vision_hash, stale }), populated via a new buildMirrorField() helper only for a declared project whose strategic-vision output is enabled; read-only, reusing resolveOutputPath()/parseGeneratedHeader()/visionHash() from the storage and outputs layers built in prior WPs."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/ledger-root.ts",
+          "mcp-server/src/utils/repository-identity.ts",
+          "mcp-server/src/tools/repository-context.ts",
+          "mcp-server/tests/utils/derive-repo-name.test.ts",
+          "mcp-server/tests/utils/repository-identity.test.ts",
+          "mcp-server/tests/tools/repository-context-identity.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4217,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:38:54Z",
+          "note": "deriveRepoNameFromCwd() placed adjacent to deriveRepoName() in ledger-root.ts. One-line delegation to deriveRepoName() with the synthetic anchor rationale documented in its own doc comment.",
+          "loc": "mcp-server/src/utils/ledger-root.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:38:54Z",
+          "note": "For the declared tier, repositoryName is set to the matched RepositoryEntry.id rather than a folder_names entry — id is guaranteed SLUG_REGEX-safe (used as the knowledge-store scope key downstream), whereas folder_names are arbitrary strings with no such guarantee. The declared tier already carries the full matched entry (declaration.entry.folder_names) for folder-scan purposes, so repository_name no longer needs to double as a folder-name lookup key for this tier.",
+          "loc": "mcp-server/src/utils/repository-identity.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:38:54Z",
+          "note": "Treated a loadProjectDeclaration() 'invalid' result (malformed .ledger/settings.json) as a hard resolveRepositoryIdentity error rather than falling back to the derived tier. The WP text only specifies this for the declared-id-not-found case, but loadProjectDeclaration()'s own doc comment states a malformed hand-authored declaration must always surface to the caller rather than being silently swallowed — the same reasoning that forbids a silent id-miss fallback.",
+          "loc": "mcp-server/src/utils/repository-identity.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:38:54Z",
+          "note": "deriveRepoNameFromCwd() tests added to tests/utils/derive-repo-name.test.ts (co-located with deriveRepoName's own tests) rather than tests/utils/ledger-root.test.ts as the plan doc's file listing suggested — that file only covers resolveLedgerRoot(); derive-repo-name.test.ts is the established home for deriveRepoName-family coverage. Followed the WP guidance to trust the code's current organization over plan-doc prose.",
+          "loc": "mcp-server/tests/utils/derive-repo-name.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:38:54Z",
+          "note": "No further observations beyond the decisions above — the touched files (ledger-root.ts, repository-context.ts, the new repository-identity.ts) are clean and consistent with the project's existing discriminated-union and doc-comment conventions established by project-declaration.ts and repository-lookup.ts in prior WPs.",
+          "loc": "mcp-server/src/tools/repository-context.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:39:42Z",
+      "completed_at": "2026-09-16T18:41:22Z",
+      "duration_ms": 100000,
+      "summary": [
+        "Verified WP-010's three-tier identity resolver and mirror field. Build (tsc --noEmit) is clean; all 4 acceptance criteria confirmed against the implementation and dedicated test suites (derive-repo-name.test.ts, repository-identity.test.ts, repository-context-identity.test.ts). Declared-tier by-id resolution (basename mismatch), no-fallback-on-miss/invalid-declaration error path, and mirror field presence/omission/staleness logic all behave per spec. Full regression suite (155 files / 4217 tests) passes with zero failures — no regressions introduced."
+      ],
+      "metrics": {
+        "tests_passed": 4217,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:41:22Z",
+          "note": "Build check passed: tsc --noEmit reported zero errors.",
+          "loc": "mcp-server/src/utils/repository-identity.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:41:22Z",
+          "note": "Full regression suite: 155 test files / 4217 tests, all passing.",
+          "loc": "mcp-server/tests"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:41:22Z",
+          "note": "resolveRepositoryIdentity() uses a truthy check on explicitName, so an empty-string repository_name silently falls through to declared/derived tiers rather than being rejected/used as-is. Matches existing codebase pattern, not a regression, not blocking.",
+          "loc": "mcp-server/src/utils/repository-identity.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:41:57Z",
+      "completed_at": "2026-09-16T18:43:01Z",
+      "duration_ms": 64000,
+      "summary": [
+        "Audited 3 changed files (ledger-root.ts, repository-identity.ts, repository-context.ts) across all 14 audit areas. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/ledger-root.ts",
+          "mcp-server/src/utils/repository-identity.ts",
+          "mcp-server/src/tools/repository-context.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:43:01Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Path-traversal (A01) and injection (A03) concerns around the new declared-tier identity resolution and mirror-file read were specifically checked and closed: resolveOutputPath() rejects absolute paths, '..' traversal outside projectRoot, and the 3 reserved .ledger/ filenames; repository_id/entry.id are SLUG_REGEX-constrained at the schema layer before reaching the knowledge-store scope key; findProjectRoot()'s ancestor walk is depth-bounded."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:43:37Z",
+      "completed_at": "2026-09-16T18:44:31Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Reviewed 3 files (ledger-root.ts, repository-identity.ts, repository-context.ts) plus their test suites. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The three-tier identity resolver (explicit → declared → derived) is a clean, well-documented discriminated-union design consistent with the project's established patterns from project-declaration.ts and repository-lookup.ts. deriveRepoNameFromCwd() faithfully formalizes the prior inline workaround with no behavioral drift. The mirror field is additive, read-only, and correctly reuses prior WPs' storage/output primitives rather than duplicating hash/staleness logic. Test coverage for both the resolver (precedence, declared-by-id, no-fallback-on-miss/invalid, derived-tier equivalence) and the tool's mirror field (undeclared/disabled/stale/not-stale) is thorough. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/ledger-root.ts",
+          "mcp-server/src/utils/repository-identity.ts",
+          "mcp-server/src/tools/repository-context.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:44:31Z",
+          "note": "No blocking findings. Prior QA-flagged edge case (empty-string explicitName falling through to declared/derived tiers via a truthy check) matches pre-existing codebase pattern and is not a regression — left as-is per QA's own assessment."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:44:56Z",
+      "completed_at": "2026-09-16T18:46:31Z",
+      "duration_ms": 95000,
+      "summary": [
+        "Updated mcp-server/docs/agents/project-manifest/file-tree.md and api-surface.md for the three-tier identity resolver and mirror field. file-tree.md: added deriveRepoName() (a pre-existing gap) and the new deriveRepoNameFromCwd() to the ledger-root.ts entry; added a new repository-identity.ts entry describing resolveRepositoryIdentity()'s explicit/declared/derived precedence and no-fallback error contract; updated the repository-context.ts entry to describe the resolver rewiring and the new mirror field. api-surface.md: rewrote the ledger_get_repository_context identity-resolution paragraph (replacing the stale \"repository_name takes precedence over cwd_path\" description with the full three-tier contract), added the MirrorStatus interface and mirror field to the documented Response shape, added an explanatory \"mirror field (WP-010)\" paragraph, and updated the Implementation line to reference the new repository-identity.ts module. No code-review documentation-forward items were raised for this WP (0 Documentation-Forward). No README or workflow-specification changes were needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T18:46:31Z",
+          "note": "No further documentation observations surfaced beyond the two doc-gap items already recorded and fixed (file-tree.md and api-surface.md were both stale on the identity-resolution and mirror-field contracts). Adjacent documentation did not need further changes for this WP's scope."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-16T18:46:31Z",
+  "last_updated": "2026-09-16T18:46:31Z"
+}

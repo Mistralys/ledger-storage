@@ -1,0 +1,175 @@
+{
+  "work_package_id": "WP-013",
+  "title": "Ledger Sync CLI",
+  "description": "**Plan Context:** This plan gives non-ledger agents and developers access to the ledger's per-repository strategic vision — currently readable only via the MCP tool `ledger_get_repository_context` — by introducing an opt-in, project-side `.ledger/` declaration folder and a generated read-only mirror, managed through a new `ai-insights ledger` CLI command group.\n\n**Description:** Implement the `ledger sync` verb — the always-non-interactive regeneration command invoked from the CLI, the pre-commit hook, and potentially CI.\n\n**Scope:**\n- `scripts/ledger-project.js` (modified — adds the `sync` verb alongside `init`/`edit`)\n\n**Deliverables:**\n- `sync`: resolves the project root from `getOriginalCwd()` through `findProjectRoot()`'s `.ledger/`-only contract; loads the declaration, erroring on `not_declared` or `invalid` with a message naming the directory walked and pointing at `ledger init`; resolves the entry by `repository_id` only; calls `syncProjectOutputs()`; prints one status line per output; exits non-zero when any output reports `blocked`.\n- `sync --check`: runs in check mode, writes nothing, exits 1 when any enabled output is stale or missing, exits 0 when current.\n- Non-interactive guarantee: `sync` never prompts in any mode, so the wizard's \"run sync now?\" offer (WP-008) is a plain call into this same code path.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Per the plan's Rationale section, \"Why pull, not push\": nothing in the ledger can locate a working tree, and the CLI already runs from anywhere via `npm link`, with `getOriginalCwd()` already carrying the invocation directory — the pull direction is what the tooling supports today. `sync`'s hard non-interactivity requirement follows directly from its invocation surface: \"it is invoked from the pre-commit hook and potentially from CI, where a prompt would hang.\"\n\n**Notes:** Depends on WP-002, WP-003, WP-004, WP-005 (same set as WP-007/WP-008 per the plan's Dependencies section) — flagged for the Sequencer. Although `sync` lives in the same file as `init`/`edit` (`scripts/ledger-project.js`), it is scoped as its own WP because its behavior contract (zero prompting, ever) and its consumers (WP-015's pre-commit hook) are materially different from the wizard-driven verbs in WP-008 — bundling all three verbs into one implementation session would exceed a single-session scope for the largest of the three shells (`init`).\n\n**Code Observations:**\n- `.githooks/pre-commit`: existing blocking checks (`build-personas.js --check`, `check-version-sync.js`) and advisory warning blocks are the pattern this command's pre-commit invocation (added in WP-015) follows. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003",
+    "WP-006",
+    "WP-009",
+    "WP-012"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "sync writes the enabled output(s) via syncProjectOutputs(), reports unchanged on a re-run with no vision change, and exits non-zero when any output reports blocked. (Plan AC-05, AC-06, AC-11)",
+      "met": true
+    },
+    {
+      "criterion": "sync --check exits 1 when an enabled output is stale or missing, exits 0 when current, and writes nothing in either case. (Plan AC-12)",
+      "met": true
+    },
+    {
+      "criterion": "sync errors on not_declared or invalid with a message naming the directory walked and pointing at ledger init, and resolves the entry root from the invoking directory rather than the workspace root. (Plan AC-19)",
+      "met": true
+    },
+    {
+      "criterion": "sync and sync --check are non-interactive in every mode and read no key or prompt under any circumstance, including when a required input would otherwise be missing. (Plan AC-28)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-17T06:33:48Z",
+      "completed_at": "2026-09-17T06:36:22Z",
+      "duration_ms": 154000,
+      "summary": [
+        "Implemented the `ledger sync` verb in scripts/ledger-project.js, sharing runInit/runEdit's project-root resolution (findProjectRoot ancestor walk from cwd) and error messaging (not_declared/invalid pointing at `ledger init`), and reusing the existing performSync() write-mode helper.",
+        "Added a `--check` mode (parseSyncArgs, performSyncCheck, formatCheckRecord) that runs syncProjectOutputs() in 'check' mode (no I/O) and exits 1 when any record's `stale` flag is set, 0 otherwise.",
+        "runSync() has no readAnswer/TTY branch at all — it is unconditionally non-interactive in both write and --check modes, satisfying the hard non-prompting contract needed for the pre-commit hook (WP-015) and the wizard's existing 'run sync now?' offer.",
+        "Wired 'sync' into main()'s verb dispatch and updated the usage string and module doc comment.",
+        "Added 10 new tests to scripts/tests/ledger-project.test.js covering AC-05/06/11 (write, unchanged re-run, non-zero on blocked), AC-12 (--check stale/current/no-writes), AC-19 (not_declared/invalid error naming the walked cwd and pointing at ledger init; resolves relative to supplied cwd), AC-28 (never prompts), and an unknown-flag rejection."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/ledger-project.js",
+          "scripts/tests/ledger-project.test.js"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 311,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-17T06:36:22Z",
+          "note": "No observations beyond scope — sync reuses the existing performSync() write helper and the project-declaration/lookup helpers runEdit() already established; no new architectural surface was introduced."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-17T06:37:15Z",
+      "completed_at": "2026-09-17T06:38:16Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Static verification of the `ledger sync` verb (scripts/ledger-project.js) and its supporting mcp-server modules (outputs/sync.ts, storage/project-declaration.ts, storage/repository-lookup.ts). No Bash/shell tool was available in this session, so I could not independently execute `npm test`/`tsc`; verification relied on line-by-line code reading plus the Developer's own implementation-pipeline test run (311 passed, 0 failed) and cross-checking the 10 new sync-specific tests in scripts/tests/ledger-project.test.js against each AC."
+      ],
+      "metrics": {
+        "tests_passed": 311,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-17T06:38:16Z",
+          "note": "performSync()/performSyncCheck() correctly loop over all SyncOutputRecord entries and set hadBlocked/anyStale on any match, so multi-output scenarios (not yet possible since OUTPUT_IDS has one member today) will already report correctly once a second output id is added."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-17T06:38:16Z",
+          "note": "Verified the stale-flag asymmetry in mcp-server/src/outputs/sync.ts is intentional and AC-12-correct: an enabled output blocked by an unmarked hand-authored file sets stale:true (caught by --check), while a disabled output blocked by the same condition sets stale:false (AC-12 only scopes 'enabled' outputs to the stale/missing check)."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-09-17T06:38:16Z",
+          "note": "No shell/Bash tool was available in this QA session to independently run `npm test` or `tsc --noEmit` for mcp-server/scripts. Verification was done via static code review only, cross-referenced against the Developer's own passing test run (311/0). Recommend a follow-up agent with shell access spot-check `npm test` in scripts/ and mcp-server/ before this WP reaches release-engineering."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-17T07:21:10Z",
+      "completed_at": "2026-09-17T07:22:42Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Reviewed scripts/ledger-project.js's new `sync` verb (and its 10 new tests in scripts/tests/ledger-project.test.js) plus the supporting mcp-server modules it calls (outputs/sync.ts, storage/project-declaration.ts, storage/repository-lookup.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Addressed QA's open concern (no shell access in that session): independently ran `npx vitest run scripts/tests/ledger-project.test.js` (29/29 passed), `npx tsc --noEmit` in mcp-server (clean), and the related mcp-server test files for project-declaration/outputs (61/61 passed). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/ledger-project.js",
+          "scripts/tests/ledger-project.test.js"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 90,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-09-17T07:22:42Z",
+          "note": "runSync() duplicates ~15 lines of runEdit()'s project-root resolution and not_declared/invalid error messaging. Intentionally documented in the module doc comment as a scope boundary between sync (zero-prompt) and edit (interactive). Not blocking; noted as a future extraction candidate if a third verb ever needs the same resolution step."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-09-17T07:22:42Z",
+          "note": "performSync()/performSyncCheck() share one data-producing syncProjectOutputs() call with two small presentational formatters (past-tense vs present-tense wording) rather than branching tense logic inside a single formatter — a reusable pattern for future write/check-mode CLI pairs."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-09-17T07:22:42Z",
+          "note": "Independently verified test execution that QA's session could not run (no shell access): scripts/tests/ledger-project.test.js 29/29 pass, mcp-server tsc --noEmit clean, related mcp-server storage/outputs tests 61/61 pass. This closes QA's medium-priority follow-up recommendation."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-17T07:23:23Z",
+      "completed_at": "2026-09-17T07:24:35Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Updated the scripts/ledger-project.js entry in both AGENTS.md and CLAUDE.md to document the new `sync` verb (WP-013): non-interactive contract, project-root resolution and error messaging shared with `edit`, write-mode vs --check-mode behavior via syncProjectOutputs(), and the exit-code contract (non-zero on blocked / stale). No other hand-maintained docs (root README, other manifests) reference this CLI yet, so no further updates were needed. .context/ snapshots are CTX-generated and will pick up the change on the next `ctx-generate` run — flagged as an observation rather than edited directly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "AGENTS.md",
+          "CLAUDE.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-17T07:24:35Z",
+          "note": "CTX-generated mirrors of AGENTS.md still show the pre-sync ledger-project.js entry; will self-heal on next `node scripts/cli.js ctx-generate` run.",
+          "loc": ".context/agents.md, .context/scripts.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-17T07:24:35Z",
+  "last_updated": "2026-09-17T07:24:35Z"
+}

@@ -1,0 +1,463 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Project Declaration Storage (Root Detection, Loader, Path Resolution)",
+  "description": "**Plan Context:** This plan gives non-ledger agents and developers access to the ledger's per-repository strategic vision — currently readable only via the MCP tool `ledger_get_repository_context` — by introducing an opt-in, project-side `.ledger/` declaration folder and a generated read-only mirror, managed through a new `ai-insights ledger` CLI command group.\n\n**Description:** Build the filesystem-facing declaration storage module — locating a project's `.ledger/` root, loading and merging its settings, and resolving safe output paths — plus the generic atomic text-write primitive the renderer will need.\n\n**Scope:**\n- `mcp-server/src/storage/project-declaration.ts` (new — `findProjectRoot`, `loadProjectDeclaration`, `resolveOutputPath`)\n- `mcp-server/src/storage/atomic-writer.ts` (modified — extracts `atomicWriteText`)\n\n**Deliverables:**\n- `findProjectRoot(startPath)` — walks ancestors from `startPath` for `.ledger/settings.json`, returns the nearest match or `null` at a bounded max depth; one contract for both future consumers (identity resolver and CLI), with no plan-path fallback branch.\n- `loadProjectDeclaration(projectRoot)` — returns a discriminated union `{ kind: 'not_declared' }` / `{ kind: 'declared', settings, sourcePaths }` / `{ kind: 'invalid', errors[] }`; reads `settings.json`, deep-merges `settings.local.json`, rejects a local file carrying `repository_id` by naming the file; unknown `schema_version`, unknown output keys, and malformed JSON all produce `invalid`.\n- `resolveOutputPath(projectRoot, outputId, settings)` — defaults from `DEFAULT_OUTPUT_PATHS`, rejects absolute paths, rejects any path escaping `projectRoot` after normalisation, rejects the three reserved `.ledger/` filenames.\n- `atomicWriteText(path, contents)` in `atomic-writer.ts`, with `atomicWriteJson()` refactored to delegate to it.\n\n**Estimated Complexity:** High — justified because this module carries the plan's central \"loader failure contract\" departure (an `invalid` result is surfaced rather than silently swallowed, unlike `loadRegistry()`) and the D1 write-consent boundary (`resolveOutputPath`'s rejections are the first enforcement layer beneath the sync choke-point in WP-005); splitting root-detection from loading from path-resolution would scatter one coherent filesystem contract across three sessions with no independent deliverable in between.\n\n**Rationale:** Per the plan's Rationale section, \"Why a declaration file rather than a registry-side path field\": consent to be written into has to live in the thing being written into, because the registry knows `folder_names`, not filesystem locations, and one repository can be checked out many times — this is the design reason `resolveOutputPath` and the traversal guard exist at all. The single-contract shape for `findProjectRoot()` (no plan-path fallback) follows directly from the Considered Alternatives decision below.\n\n**Rejected Approaches:**\n- Declared-root detection: a `docs/agents`-anchor fallback inside `findProjectRoot()` was rejected because its precondition — a literal `docs/agents` segment in the input string itself — is inert for both the CLI's `cwd_path` (an arbitrary directory) and the identity resolver's `cwd_path` (documented as a workspace root); `.git` discovery was rejected because it is absent in worktree-less exports; cwd-as-is was rejected because the filesystem walk already resolves a declared root from a plan folder just as well as from a bare root, so nothing is gained by skipping it.\n\n**Notes:** This WP depends on WP-001 (schema) and, per the plan's own Dependencies section, on the bridge in WP-002 \"for the CLI to reach them later\" — flagged for the Sequencer, not resolved here. `loadProjectDeclaration()`'s departure from `loadRegistry()`'s lossy-fallback contract is deliberate and documented in the plan's Pattern Alignment section as a constraint to record in the eventual documentation step (WP-016): an absent registry is a normal first-run state, but a malformed hand-authored declaration is always a mistake that must surface.\n\n**Code Observations:**\n- `mcp-server/src/utils/ledger-root.ts` (L61–L100) `inferProjectRootFromPlanPath()` is documented as pure/filesystem-free and matches only when `docs`+`agents` already appears in the supplied path string — confirmed inert as a fallback for a bare project-root cwd. [brief]\n- `mcp-server/src/storage/repository-registry.ts` (L42–L55) `loadRegistry()` returns an empty registry on missing file, malformed JSON, *or* schema failure — the lossy-fallback contract this module's loader deliberately departs from. [brief]\n- `mcp-server/src/storage/atomic-writer.ts`: only `atomicWriteJson` is exported today; the temp-then-rename mechanism is currently welded to JSON serialisation with no text seam. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "findProjectRoot() returns the nearest ancestor containing .ledger/settings.json from both a bare project-root path and a nested plan-folder path, returns null when no ancestor carries one, and is bounded by an explicit max depth. (Plan AC-18)",
+      "met": true
+    },
+    {
+      "criterion": "loadProjectDeclaration() returns not_declared for a missing file, invalid for malformed JSON or an unknown schema_version, and declared with the local override deep-merged over the base; a settings.local.json carrying repository_id is rejected with a message naming the file. (Plan AC-16, AC-17)",
+      "met": true
+    },
+    {
+      "criterion": "resolveOutputPath() rejects an absolute path, a path escaping projectRoot after normalisation, and each of the three reserved .ledger/ filenames; it accepts a declared path such as docs/strategic-vision.md. (Plan AC-10, AC-16)",
+      "met": true
+    },
+    {
+      "criterion": "atomicWriteText() performs a temp-then-rename write, and atomicWriteJson() continues to produce byte-identical output after delegating to it. (Plan AC-01)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:25:30Z",
+      "completed_at": "2026-09-16T17:30:58Z",
+      "duration_ms": 328000,
+      "summary": [
+        "Implemented the project-declaration filesystem module (findProjectRoot, loadProjectDeclaration, resolveOutputPath) and extracted atomicWriteText from atomic-writer.ts, with atomicWriteJson now delegating to it."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4154,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:30:58Z",
+          "note": "### Implementation Summary\nAdded mcp-server/src/storage/project-declaration.ts (plain-function module, matching the repository-registry.ts / repository-lookup.ts style) providing findProjectRoot(startPath), loadProjectDeclaration(projectRoot), and resolveOutputPath(projectRoot, outputId, settings). findProjectRoot() walks ancestors from an absolute-resolved startPath (bounded by MAX_ANCESTOR_DEPTH=64, and by reaching the filesystem root) looking for .ledger/settings.json, with a single contract used identically from a bare project root or a nested plan folder. loadProjectDeclaration() reads and Zod-validates settings.json, then settings.local.json when present, rejecting a local file carrying repository_id with a message naming the file before schema validation runs (so the rejection reads as a targeted message rather than a generic .strict() 'unrecognized key' error). Local outputs are deep-merged per-output-id, per-field over the base outputs (not a shallow replace), matching the plan's deep-merge requirement. resolveOutputPath() defaults from DEFAULT_OUTPUT_PATHS, rejects absolute paths, rejects any path resolving outside projectRoot (via path.relative + a '..'/absolute check after resolution), and rejects the three reserved .ledger/ filenames by comparing fully-resolved paths (so equivalent forms like '.ledger/./settings.json' are also caught). Extracted atomicWriteText(path, contents) in atomic-writer.ts as the generic temp-then-rename core; atomicWriteJson() now serialises to pretty JSON and delegates to it, preserving byte-identical output (verified by test).\n\n### Verification Summary\n- Tests run: mcp-server/tests/storage/project-declaration.test.ts, mcp-server/tests/storage/atomic-writer.test.ts, and the full mcp-server Vitest suite (npx vitest run)\n- Static analysis run: npx tsc --noEmit -p . (clean compile, no errors)\n- Result: PASS — all new tests pass; full suite passes with no regressions\n\n### Code Insights\nObservations were recorded via ledger_add_observation during implementation and are summarised below.\n\n#### Implementation Decisions\n- [medium] (decision) mcp-server/src/storage/project-declaration.ts: resolveOutputPath() and loadProjectDeclaration() both return discriminated unions ({kind: 'ok'|'rejected'} / {kind: 'not_declared'|'declared'|'invalid'}) rather than throwing, since these are expected, user-triggerable outcomes the CLI/sync layer must branch on with user-facing messages, not exceptional control flow.\n\n#### Follow-Up Items\n- [low] (improvement) mcp-server/src/storage/atomic-writer.ts: atomicWriteJson()'s thrown error message on write failure changed from \"Failed to write JSON to {path}: ...\" to the generic \"Failed to write to {path}: ...\" now inherited from atomicWriteText(). No test or caller asserts on the exact string (verified via grep of tests/ and src/), so this is a benign side-effect of the extraction rather than a functional regression, but worth flagging if a future caller starts pattern-matching on the message."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-09-16T17:33:45Z",
+      "completed_at": "2026-09-16T17:36:11Z",
+      "duration_ms": 146000,
+      "summary": [
+        "Build clean (tsc --noEmit), full Vitest suite passes (151 files / 4154 tests, 0 failures), and the module's own 25 new tests pass. All four stated AC pass their written test coverage. However, targeted edge-case stress testing surfaced a HIGH-priority bug in resolveOutputPath()'s reserved-filename guard: the case-sensitive string comparison of resolved paths does not catch a differently-cased reserved filename (e.g. '.ledger/SETTINGS.JSON'). Verified live on this machine's default macOS APFS volume (case-insensitive) that 'settings.json' and 'SETTINGS.JSON' are the literal same file on disk — confirmed by writing 'settings.json' and reading it back via 'SETTINGS.JSON'. Since this workspace's Cross-Platform Policy explicitly targets Windows (NTFS default, case-insensitive) and macOS (APFS default, case-insensitive) as first-class platforms, this bypasses the exact write-consent boundary the WP's own complexity justification names as its central purpose (D1: resolveOutputPath's rejections are the first enforcement layer beneath the sync choke-point). Bouncing for a fix: compare the reserved filename segment case-insensitively (e.g. lower-case both sides, or compare basenames with a case-insensitive equality) rather than relying on exact resolved-path string equality."
+      ],
+      "metrics": {
+        "tests_passed": 4154,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:36:11Z",
+          "note": "resolveOutputPath() does not reject reserved .ledger/ filenames when declared with different casing (e.g. 'SETTINGS.JSON'), which is the literal same file as 'settings.json' on default-configuration macOS (APFS) and Windows (NTFS) — both case-insensitive. Fix the comparison to be case-insensitive.",
+          "loc": "mcp-server/src/storage/project-declaration.ts:285-293"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:36:11Z",
+          "note": "resolveOutputPath() accepts '.' and '.ledger/' as valid output paths (resolving to a directory), which is out of AC scope here but will surface as an unhandled EISDIR at actual write time in the renderer/sync WP.",
+          "loc": "mcp-server/src/storage/project-declaration.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:37:01Z",
+      "completed_at": "2026-09-16T17:38:19Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Rework: fixed the QA-flagged case-sensitivity bypass in resolveOutputPath()'s reserved-.ledger/-filename guard and added a regression test covering a differently-cased reserved filename."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4155,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "refactor",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:38:19Z",
+          "note": "resolveOutputPath()'s reserved-filename comparison in project-declaration.ts changed from exact resolved-path string equality to a case-insensitive comparison (toLowerCase() on both sides), since macOS (APFS) and Windows (NTFS) are case-insensitive by default and a differently-cased declared path (e.g. '.ledger/SETTINGS.JSON') resolves to the same file on disk as the reserved name, previously bypassing the write-consent boundary this function exists to enforce.",
+          "loc": "mcp-server/src/storage/project-declaration.ts:285-296"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:38:19Z",
+          "note": "Added a regression test verifying '.ledger/SETTINGS.JSON' is rejected identically to '.ledger/settings.json', to guard against a re-introduction of the case-sensitivity bypass.",
+          "loc": "mcp-server/tests/storage/project-declaration.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:38:19Z",
+          "note": "QA's secondary non-blocking note (resolveOutputPath() accepting '.' / '.ledger/' as directory-shaped paths, surfacing as EISDIR at future write time) was left unaddressed per QA's own guidance — out of this WP's AC scope, flagged here again for the renderer/sync WP that performs the actual write.",
+          "loc": "mcp-server/src/storage/project-declaration.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:38:59Z",
+      "completed_at": "2026-09-16T17:40:30Z",
+      "duration_ms": 91000,
+      "summary": [
+        "Rework verification PASS. The previously-flagged HIGH-priority case-sensitivity bypass in resolveOutputPath()'s reserved-.ledger/-filename guard is fixed — the comparison now lower-cases both sides before comparing. Verified via code read, the developer's own regression test, and targeted independent edge-case checks (script run against the live module): '.ledger/SETTINGS.JSON', '.ledger/README.MD', and '.ledger/Settings.Local.JSON' are all correctly rejected; near-miss paths ('.ledger/settings.json.bak', 'docs/settings.json' outside .ledger/) remain correctly accepted, confirming no over-broadening of the rejection. Build is clean (tsc --noEmit), full Vitest suite passes 151 files / 4155 tests with 0 failures — no regressions. All four AC verified as met."
+      ],
+      "metrics": {
+        "tests_passed": 4155,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:40:30Z",
+          "note": "The low-priority '.' / '.ledger/' directory-path edge case flagged in the initial QA pass remains unaddressed, as agreed — it is out of scope for this WP and re-flagged by the Developer for the renderer/sync WP that performs the actual write."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:43:51Z",
+      "completed_at": "2026-09-16T17:45:42Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Audited 2 files (project-declaration.ts, atomic-writer.ts) across all 14 areas. No Critical/High/Medium verdict-affecting findings. Security sign-off: PASS. One high-priority non-blocking hardening observation recorded: resolveOutputPath()'s traversal guard is purely lexical (path.resolve/relative) and does not follow filesystem symlinks — currently unreachable (zero production call sites confirmed via grep) but will become the actual write-consent enforcement once WP-009 wires it into a live write path; flagged for that WP to add realpath-based re-validation before writing."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/src/schema/project-declaration.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "hardening",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:45:14Z",
+          "note": "resolveOutputPath()'s traversal guard (project-declaration.ts:274-283) uses path.resolve()/path.relative(), which are purely lexical/string-based and never consult the filesystem. It does not detect a symlink placed at an intermediate path component under projectRoot (e.g. a repo-committed symlink `docs -> /somewhere-else`) that would cause the eventual fs write (atomicWriteText, via fs.rename/fs.mkdir which do follow symlinks) to land outside projectRoot even though the declared path passes the lexical check. Not currently exploitable: no caller exists yet (grep confirms resolveOutputPath/atomicWriteText/findProjectRoot/loadProjectDeclaration have zero production call sites outside this module and its tests) - this is pure library code. Becomes reachable once WP-009 (Strategic Vision Renderer & Sync Choke-Point, which explicitly depends on this WP and is described in this WP's own rationale as consuming resolveOutputPath as \"the first enforcement layer beneath the sync choke-point\") wires it into an actual write path fed by attacker-influenceable repo content (.ledger/settings.json + a committed symlink). Recommend WP-009 (or a follow-up here) resolve the real path via fs.realpath()/fs.promises.realpath() on the containing directory (falling back gracefully when the path does not yet exist, e.g. resolving the deepest existing ancestor) and re-validate that the real path stays under the real path of projectRoot, before performing the write.",
+          "loc": "mcp-server/src/storage/project-declaration.ts:263-300"
+        },
+        {
+          "type": "hardening",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:45:17Z",
+          "note": "fileExists() (project-declaration.ts:95-102) checks existence by reading the entire file into memory with readFile() and discarding the result, rather than using fs.access() or fs.stat(). For a hand-authored local declaration file this is a negligible cost, but it is an unnecessarily heavy existence check that would read an arbitrarily large file (e.g. a mistakenly-placed multi-GB file at .ledger/settings.json) fully into memory just to test presence. Low likelihood/impact given the file is local, hand-authored config, but a stat-based check would be both cheaper and more precise (would also correctly distinguish a directory collision instead of deferring that to a downstream parse failure, as the function's own doc comment already flags).",
+          "loc": "mcp-server/src/storage/project-declaration.ts:95-102"
+        },
+        {
+          "type": "posture",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:45:20Z",
+          "note": "Areas A02 (Cryptographic Failures), A03 (Injection), A05 (Security Misconfiguration), A06 (Vulnerable/Outdated Components), A07 (Auth failures), A08 (Software/Data Integrity), A09 (Logging/Monitoring), A10 (SSRF), and Data Handling/Auth-Authz project checks were swept with no surface in this WP's changed files: no new dependencies, no secrets, no network calls, no interpreter/shell/SQL/template sinks (all paths built via path.join/path.resolve, never string concatenation into a shell or query), no auth boundary (filesystem-local library, no user sessions), no deserialization beyond JSON.parse of local config validated by strict Zod schemas immediately after parsing. Recorded as confirmation that each was actively checked rather than skipped.",
+          "loc": "mcp-server/src/storage/project-declaration.ts, mcp-server/src/storage/atomic-writer.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "FAIL",
+      "started_at": "2026-09-16T17:46:29Z",
+      "completed_at": "2026-09-16T17:48:25Z",
+      "duration_ms": 116000,
+      "summary": [
+        "Reviewed 4 files (project-declaration.ts, atomic-writer.ts, and their two test files) plus the WP-001 schema.ts dependency for context. 1 Blocking issue found in loadProjectDeclaration()'s deep-merge logic — a genuine logic bug, not caught by the existing test suite. 0 Fix-Forward, 0 Documentation-Forward. FAIL — routes to Developer for rework."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 1
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:48:25Z",
+          "note": "loadProjectDeclaration()'s per-output deep merge silently resets 'enabled' to false whenever a local override touches an output but omits the 'enabled' field. Root cause: OutputConfigSchema declares `enabled: z.boolean().default(false)`, so ProjectSettingsLocalSchema.safeParse() always populates `enabled` in the parsed local config object — even when the hand-authored settings.local.json never mentioned it — while `path` stays correctly absent when unspecified (it has no default). The merge `{ ...baseSettings.outputs?.[outputId], ...localConfig }` then always takes localConfig.enabled, clobbering the base value with the zod-injected default. Reproduced live: base settings.json declares `{enabled: true, path: 'docs/vision.md'}`; settings.local.json declares only `{path: 'docs/local-vision.md'}` (intending to override just the path); loadProjectDeclaration() returns `{enabled: false, path: 'docs/local-vision.md'}` — the output is silently disabled even though neither file asked for that. This directly contradicts the documented and tested contract ('local override deep-merged over the base ... per output id, per field, not a shallow replace' — see the module's own doc comment and the WP's Deliverables text) and is exactly the kind of consent-relevant behavior this WP's own complexity justification calls out (write-consent boundary). None of the existing tests catch it because the one 'deep-merges' test case always explicitly sets `enabled: true` in the local override, so the defaulted value happens to match the intended value by coincidence. Suggested fix: don't let the local-config parse silently fabricate an 'enabled' value — e.g. parse settings.local.json's per-output entries with a schema where `enabled` has no `.default()` (stays `undefined` when unspecified), apply the field-level merge, and only then apply the `enabled` default (false) to the *merged* result if still unset. Add a regression test asserting a local override that specifies only `path` preserves the base's `enabled: true`.",
+          "loc": "mcp-server/src/storage/project-declaration.ts:205-218"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:48:25Z",
+          "note": "No Fix-Forward or Documentation-Forward items — the sole finding is a behavioral bug and had to route back to the Developer per the No Blocking Fix-Forward constraint. Gold nuggets recorded via ledger_add_observation: the discriminated-union return pattern in project-declaration.ts and the clean atomicWriteText() extraction in atomic-writer.ts.",
+          "loc": "mcp-server/src/storage/project-declaration.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:49:21Z",
+      "completed_at": "2026-09-16T17:50:50Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Rework: fixed the code-review-flagged bug where loadProjectDeclaration()'s per-output deep merge silently clobbered the base's enabled value whenever a local override touched an output but omitted enabled, caused by Zod's .default(false) fabricating a value during local-file parsing."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/schema/project-declaration.ts",
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4157,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:50:50Z",
+          "note": "### Implementation Summary\nFixed the reviewer-flagged bug in loadProjectDeclaration()'s per-output deep merge. Root cause: OutputConfigSchema declares enabled: z.boolean().default(false), so parsing a settings.local.json output entry with ProjectSettingsLocalSchema (which reused OutputConfigSchema) always fabricated enabled: false when the field was omitted, and the unconditional field-level spread ({...base, ...local}) then always took that fabricated value, silently disabling an output the base had enabled. Fix: added OutputConfigLocalSchema in schema/project-declaration.ts (enabled: z.boolean().optional(), no default), wired into ProjectSettingsLocalSchema.outputs. The merge in loadProjectDeclaration() now spreads base and local fields first, then applies the enabled: false default only to the merged result via merged.enabled ?? false — letting an unspecified local field truly mean 'no opinion' rather than 'force false'.\n\n### Verification Summary\n- Tests run: mcp-server/tests/storage/project-declaration.test.ts (including two new regression tests) and the full mcp-server Vitest suite (npx vitest run)\n- Static analysis run: npx tsc --noEmit -p . (clean compile, no errors)\n- Result: PASS — 151 test files / 4157 tests, 0 failures, no regressions\n\n### Code Insights\n#### Implementation Decisions\n- [high] (decision) mcp-server/src/schema/project-declaration.ts: Introduced a dedicated OutputConfigLocalSchema variant (enabled optional, no default) rather than post-processing the already-parsed local object, because the fabrication happens inside Zod's own .default() during safeParse() — there is no way to distinguish 'field omitted' from 'field defaulted' after the fact once OutputConfigSchema has already run. A schema-level fix is the only point where 'omitted' and 'explicitly false' can still be told apart.\n\n#### Follow-Up Items\n- No new follow-up items beyond those already carried forward from prior pipelines (the resolveOutputPath() lexical-only traversal guard for WP-009, and the low-priority '.' / '.ledger/' directory-path edge case). Both remain accurately tracked in this WP's handoff history.",
+          "loc": "mcp-server/src/schema/project-declaration.ts, mcp-server/src/storage/project-declaration.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:51:26Z",
+      "completed_at": "2026-09-16T17:53:05Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Rework verification PASS. Focused re-verification scoped to the code-review-flagged bug: loadProjectDeclaration()'s deep merge previously clobbered a base output's enabled: true to false whenever a local override touched the output but omitted enabled (caused by Zod's .default(false) fabricating a value during local-file parsing). The fix introduces OutputConfigLocalSchema (enabled has no .default(), so it parses to undefined when omitted) and applies the enabled: false default only after the base/local field-level merge, via merged.enabled ?? false. Verified via code read, the developer's two new regression tests (local override specifying only path preserves base enabled: true; explicit local enabled: false still overrides), and an independent live reproduction against the compiled module using the exact scenario from the reviewer's bug report — confirmed fixed. Also re-confirmed no regression in the case-sensitivity fix from the prior QA round (resolveOutputPath still rejects '.ledger/SETTINGS.JSON'). Build clean (tsc --noEmit), full Vitest suite passes 151 files / 4157 tests, 0 failures. All four AC remain met."
+      ],
+      "metrics": {
+        "tests_passed": 4157,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:53:05Z",
+          "note": "No test observations beyond what's already tracked — the two carried-forward low-priority items (resolveOutputPath's lexical-only symlink guard for WP-009, and the '.' / '.ledger/' directory-path edge case) remain accurately out-of-scope for this WP and are already flagged for the consuming write-path WP."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:54:22Z",
+      "completed_at": "2026-09-16T17:55:36Z",
+      "duration_ms": 74000,
+      "summary": [
+        "Re-audit (rework scope): reviewed the code-review-flagged fix in loadProjectDeclaration()'s per-output deep merge (mcp-server/src/schema/project-declaration.ts, mcp-server/src/storage/project-declaration.ts). No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/schema/project-declaration.ts",
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts",
+          "mcp-server/src/storage/atomic-writer.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4157,
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:55:36Z",
+          "note": "Prior security-audit finding closed: none applicable — the prior security-audit pipeline had zero blocking findings and only a hardening observation (lexical-only traversal guard, unaffected by this fix) carried forward for WP-009. The code-review-flagged 'enabled' clobbering bug is not a security finding of this pipeline (it was a code-review finding); this re-audit independently verified the fix (OutputConfigLocalSchema with enabled left undefined when omitted, `merged.enabled ?? false` applied only post-merge) introduces no new attack surface: no new dependencies, no new I/O, no new interpreter/shell/SQL/template sinks, and Zod confirmed (live safeParse test) to omit an unspecified optional key entirely rather than setting it to undefined, so the object-spread merge cannot be tricked into re-clobbering via an explicit undefined key. resolveOutputPath()'s case-insensitive reserved-filename check (from the first rework round) remains intact and untouched by this change. Full 14-area sweep re-confirmed no Critical/High/Medium findings across the re-scoped files. The WP-009 realpath/symlink hardening note from the first audit still stands and remains carried forward for that WP's future audit."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:56:15Z",
+      "completed_at": "2026-09-16T17:57:05Z",
+      "duration_ms": 50000,
+      "summary": [
+        "Re-review (rework scope) after prior FAIL and a subsequent security-audit re-pass. Verified the previously-flagged blocking bug — loadProjectDeclaration()'s per-output deep merge silently clobbering a base 'enabled: true' to false when a local override touched the output but omitted enabled — is correctly fixed via a dedicated OutputConfigLocalSchema (enabled left undefined when omitted, no .default()) with the false default applied once, post-merge, via `merged.enabled ?? false`. Independently confirmed with a full read of both modified files, the two developer regression tests, a clean `tsc --noEmit`, and a live rerun of the module's and atomic-writer's test suites (28/28 passing). No new blocking issues found. 0 Fix-Forward, 0 Documentation-Forward."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/schema/project-declaration.ts",
+          "mcp-server/src/storage/project-declaration.ts",
+          "mcp-server/tests/storage/project-declaration.test.ts",
+          "mcp-server/src/storage/atomic-writer.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "bug-verification",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:57:05Z",
+          "note": "Verified fix for the prior blocking finding (loadProjectDeclaration() enabled-clobbering merge bug). OutputConfigLocalSchema.enabled has no .default(), so an omitted local enabled parses to undefined; loadProjectDeclaration() applies `merged.enabled ?? false` only after the base/local field-level spread, so an unspecified local override now correctly preserves the base's declared enabled value while an explicit local enabled:false still overrides. Confirmed against project-declaration.ts:205-219 and schema/project-declaration.ts:49-78, plus the two new regression tests in tests/storage/project-declaration.test.ts (lines ~160, ~183).",
+          "loc": "mcp-server/src/storage/project-declaration.ts:205-219, mcp-server/src/schema/project-declaration.ts:49-78"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:57:05Z",
+          "note": "No Fix-Forward or Documentation-Forward items this pass. Gold nugget recorded via ledger_add_observation: the *-Local schema-variant pattern (drop .default() on the local-file schema, apply the default once post-merge) is a clean, reusable technique for any future zod schema pair that needs to merge a 'declared vs. omitted' partial config over a full base config.",
+          "loc": "mcp-server/src/schema/project-declaration.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-16T18:00:12Z",
+      "completed_at": "2026-09-16T18:02:18Z",
+      "duration_ms": 126000,
+      "summary": [
+        "Updated mcp-server/docs/agents/project-manifest/file-tree.md to document WP-006's new filesystem-facing module: added an entry for the new src/storage/project-declaration.ts (findProjectRoot, loadProjectDeclaration, resolveOutputPath, including its write-consent boundary and the case-insensitive reserved-filename fix), rewrote the stale atomic-writer.ts one-liner to describe the new atomicWriteText() extraction and atomicWriteJson()'s delegation to it, updated the schema/project-declaration.ts entry to mention the new OutputConfigLocalSchema variant added during rework, and added entries for the two new test files (tests/storage/project-declaration.test.ts, tests/storage/atomic-writer.test.ts). No code-review documentation-forward items were flagged for this WP (0 Documentation-Forward). Per the plan's own Notes section and the WP-001 documentation precedent, the full api-surface.md function-signature documentation pass for this feature is deferred to WP-016 (Documentation, Manifests & Release) — this module has zero production callers today. Ran ctx-generate to sync .context/ snapshots with the manifest change."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          ".context/mcp-server/manifest-file-tree.md",
+          ".context/mcp-server/file-structure.md",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/source-gui-api-handlers.md",
+          ".context/mcp-server/tests.md",
+          ".context/personas/file-structure.md",
+          ".context/personas/manifest.md",
+          ".context/personas/shared-partials.md",
+          ".context/scripts.md",
+          ".context/workspace-structure.md",
+          ".context/agents.md",
+          ".context/generated-at.txt",
+          "CLAUDE.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-16T18:01:45Z",
+          "note": "file-tree.md's storage/ and tests/storage/ listings were missing entries for the new project-declaration.ts / project-declaration.test.ts, and atomic-writer.ts's one-line description was stale (only described the JSON path, not the new atomicWriteText() extraction). Added entries and updated the atomic-writer.ts description. api-surface.md was left untouched for this WP per the established WP-001 documentation precedent — the plan's own Notes section defers the full manifest documentation pass (including api-surface.md function signatures) to WP-016 (Documentation, Manifests & Release), since this module has zero production callers until WP-009 wires it in.",
+          "loc": "mcp-server/docs/agents/project-manifest/file-tree.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 2,
+    "qa": 2,
+    "code-review": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-09-16T18:02:18Z",
+  "last_updated": "2026-09-16T18:02:18Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-09-16T17:36:11Z",
+      "notes": [
+        "Please fix the case-insensitive reserved-filename bypass in resolveOutputPath() (project-declaration.ts:285-293) — compare filenames case-insensitively rather than via exact resolved-path string equality. Add a regression test covering a differently-cased reserved filename (e.g. '.ledger/SETTINGS.JSON'). The '.' / '.ledger/' directory-path edge case is a low-priority note for awareness only, not a blocker for this WP."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-16T17:45:42Z",
+      "notes": [
+        "No blocking findings. IMPORTANT for the Reviewer and for WP-009's future security audit: resolveOutputPath()'s path-traversal guard is lexical-only and does not detect symlink-based escapes (project-declaration.ts:263-300). This is safe today because the function has zero callers, but WP-009 (Strategic Vision Renderer & Sync Choke-Point) will wire it into a real write path fed by repo-declared settings.json content. When WP-009 is audited, verify it re-validates the resolved path against fs.realpath() (or equivalent) before writing, not just the lexical resolveOutputPath() result."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Developer",
+      "timestamp": "2026-09-16T17:48:25Z",
+      "notes": [
+        "Blocking bug: loadProjectDeclaration()'s deep merge silently resets `enabled` to false when a local override specifies only `path` (zod's `.default(false)` on OutputConfigSchema.enabled fabricates a value during local-file parsing that then wins the field-level merge unconditionally). Reproduction and suggested fix are in the code-review pipeline comments — please fix, add a regression test for 'local override specifying only path preserves base enabled: true', and re-run the full suite. Also carry forward the Security Auditor's non-blocking hardening note for WP-009 (resolveOutputPath's lexical-only traversal guard needs a realpath-based re-validation once it gets a real write-path caller)."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-16T17:50:50Z",
+      "notes": [
+        "Fixed the reviewer-flagged bug: introduced OutputConfigLocalSchema (schema/project-declaration.ts) — identical to OutputConfigSchema but enabled has no .default(), so an omitted enabled in settings.local.json parses to undefined instead of a fabricated false. ProjectSettingsLocalSchema.outputs now uses this variant. loadProjectDeclaration()'s merge (storage/project-declaration.ts) does the base/local field-level spread first, then applies the enabled: false default only to the merged result (merged.enabled ?? false), so an unspecified local enabled now correctly falls through to the base's declared value, while an explicit local enabled: false still overrides. Added two regression tests: one asserting a local override specifying only path preserves the base's enabled: true, and one asserting an explicit local enabled: false still overrides. Full suite (4157 tests) and tsc --noEmit both clean. Please re-run QA, security-audit, and code-review on this WP."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-16T17:53:05Z",
+      "notes": [
+        "Rework verified and PASSED. The enabled-clobbering bug from code-review is fixed and independently reproduced-fixed. All four AC remain met, full suite green (4157 tests), tsc clean. Ready for re-run of security-audit and code-review per the Developer's request."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-16T17:55:36Z",
+      "notes": [
+        "Re-audit PASS. The code-review-flagged enabled-clobbering bug fix (OutputConfigLocalSchema + post-merge `enabled ?? false`) introduces no new attack surface — verified independently via live Zod safeParse behavior and a full re-sweep of the 14 audit areas. The previously-flagged non-blocking hardening item (resolveOutputPath()'s traversal guard is lexical-only, no symlink/realpath re-validation) remains open and carried forward for WP-009 (Strategic Vision Renderer & Sync Choke-Point), which is the WP expected to give this function its first real write-path caller. Ready for re-run of code-review."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-16T17:57:05Z",
+      "notes": [
+        "Ready for Documentation. Two carried-forward non-blocking items remain open for downstream WPs (not blockers here): (1) resolveOutputPath()'s traversal guard is lexical-only (no fs.realpath()/symlink re-validation) — flagged for WP-009 (Strategic Vision Renderer & Sync Choke-Point), the WP expected to give this function its first real write-path caller; (2) resolveOutputPath() accepts '.' / '.ledger/' as directory-shaped output paths, which will surface as an unhandled EISDIR at actual write time — also flagged for WP-009."
+      ]
+    }
+  ]
+}

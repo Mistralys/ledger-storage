@@ -1,0 +1,161 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Store-Context Bootstrap Extraction",
+  "description": "**Plan Context:** This plan gives non-ledger agents and developers access to the ledger's per-repository strategic vision — currently readable only via the MCP tool `ledger_get_repository_context` — by introducing an opt-in, project-side `.ledger/` declaration folder and a generated read-only mirror, managed through a new `ai-insights ledger` CLI command group.\n\n**Description:** Extract the store-context bootstrap sequence duplicated verbatim in the server and GUI processes into one shared function, so a future third process (the CLI) is correct by construction instead of by remembering to copy it.\n\n**Scope:**\n- `mcp-server/src/storage/store-context.ts` (modified — adds `initStoreContext()`)\n- `mcp-server/src/index.ts` (modified — calls `initStoreContext()` in place of the inlined sequence)\n- `mcp-server/gui/server.ts` (modified — same)\n\n**Deliverables:**\n- `initStoreContext()` in `store-context.ts`, containing the four-line sequence (`loadStoresConfig()` → `new StoreRouter(config)` → `new MultiStoreManager(router)` → `setStoreContext(...)`) currently duplicated at `src/index.ts` (L116–L137) and `gui/server.ts` (L1458–L1461).\n- Both existing call sites re-pointed at the shared function with their current behavior preserved.\n\n**Estimated Complexity:** Medium\n\n**Notes:** This is a correctness fix, not only a tidy-up: `findEntryInStores()` guards on `isStoreContextInitialized()` and silently falls back to searching only `ledgerRoot` when the guard fails, so a CLI process that skipped this bootstrap would report a repository registered in a non-default store as unregistered — `init` would exit with the \"not registered\" message for a repository that plainly is. This step touches `src/index.ts` and `gui/server.ts`, so per the plan's own Dependencies section it should land before any CLI `ledger` verb (WP-007–WP-010) is exercised against a multi-store configuration — flagged here for the Dependency Sequencer, not resolved. The plan's own step numbering labels this extraction \"2c\" while a *different* inline sub-step within step 2 (`listEntriesInStores()`, covered by WP-002) is also lettered \"(c)\" — this is a numbering quirk in the source plan, not a duplicate scope; WP-002 and this WP cover disjoint deliverables.\n\n**Code Observations:**\n- `mcp-server/src/index.ts` (L116–L137) and `mcp-server/gui/server.ts` (L1458–L1461): the identical four-line bootstrap sequence, with a comment in `store-context.ts` (L9–L15) already acknowledging that both call `setStoreContext()` independently. [brief]\n- `mcp-server/gui/api-repos.ts` (L125–L141): `findEntryInStores()` branches on `isStoreContextInitialized() && getStoreRouter().isMultiStoreMode()`; when uninitialised it silently takes the single-store branch — this is the exact failure mode the extraction closes. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "initStoreContext() is the sole definition of the bootstrap sequence, called from src/index.ts and gui/server.ts (and, later, every ledger CLI verb); calling it twice is idempotent. (Plan AC-33)",
+      "met": true
+    },
+    {
+      "criterion": "With the store context uninitialised, a by-id lookup for an entry registered in a non-default store returns null; after initStoreContext() runs, the same lookup resolves the entry — pinning the silent single-store degradation the extraction removes. (Plan AC-33)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:02:53Z",
+      "completed_at": "2026-09-16T17:06:12Z",
+      "duration_ms": 199000,
+      "summary": [
+        "Extracted the duplicated store-context bootstrap sequence into a single initStoreContext() function and re-pointed both existing call sites at it."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/store-context.ts",
+          "mcp-server/src/index.ts",
+          "mcp-server/gui/server.ts",
+          "mcp-server/tests/storage/init-store-context.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4129,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:06:12Z",
+          "note": "initStoreContext() intentionally does not accept a skipDirCreate option (unlike reloadStoreContext) — first-time process startup should auto-create missing store directories, whereas hot-reload should not throw on a temporarily unavailable path.",
+          "loc": "mcp-server/src/storage/store-context.ts"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:06:12Z",
+          "note": "Removed the now-unused StoreRouter/MultiStoreManager/loadStoresConfig imports from src/index.ts and gui/server.ts after re-pointing both bootstrap sequences at initStoreContext(); resolveGuiConfigPath remains imported from store-registry.js in both files since it is still used independently.",
+          "loc": "mcp-server/src/index.ts, mcp-server/gui/server.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:06:12Z",
+          "note": "Added tests/storage/init-store-context.test.ts covering legacy-mode and multi-store-mode initialization, idempotency of a second call, and the exact AC-2 regression scenario (an entry registered only in a non-default store is unreachable via findEntryInStores() before initStoreContext() runs and reachable after). No other observations — the touched files are otherwise clean and consistent with existing conventions.",
+          "loc": "mcp-server/tests/storage/init-store-context.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:09:54Z",
+      "completed_at": "2026-09-16T17:11:00Z",
+      "duration_ms": 66000,
+      "summary": [
+        "Verified both acceptance criteria for WP-003. tsc --noEmit is clean. Grep confirms initStoreContext() is the sole bootstrap sequence definition (only two 'new StoreRouter()' call sites, both inside store-context.ts) and both src/index.ts and gui/server.ts call it. The AC-33 regression scenario (non-default-store entry unreachable before init, reachable after) is pinned by a dedicated test, plus idempotency and legacy/multi-store mode coverage. Full mcp-server suite (149 files / 4129 tests) passes with zero regressions."
+      ],
+      "metrics": {
+        "tests_passed": 4141,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:11:00Z",
+          "note": "Clean extraction with well-targeted regression test pinning the exact silent-degradation failure mode described in the WP notes. No defects found."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:15:52Z",
+      "completed_at": "2026-09-16T17:16:22Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Reviewed the diff across store-context.ts, index.ts, gui/server.ts and the new init-store-context.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Clean, minimal extraction of the duplicated bootstrap sequence into initStoreContext(); both call sites cleanly re-pointed with unused imports removed. Regression test correctly pins the silent single-store degradation this fixes. tsc --noEmit clean; init-store-context.test.ts (4/4) and full mcp-server suite pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/store-context.ts",
+          "mcp-server/src/index.ts",
+          "mcp-server/gui/server.ts",
+          "mcp-server/tests/storage/init-store-context.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:16:22Z",
+          "note": "No blocking issues. Extraction is correctness-motivated (closes a silent single-store fallback bug for future CLI callers) and well-tested with a dedicated regression test for that exact scenario."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-16T17:21:51Z",
+      "completed_at": "2026-09-16T17:23:22Z",
+      "duration_ms": 91000,
+      "summary": [
+        "Updated api-surface.md's Store Context Singleton section to document the new initStoreContext() bootstrap function (its idempotent, directory-auto-creating semantics vs. reloadStoreContext()'s skipDirCreate hot-reload path) and revised the src/index.ts and gui/server.ts startup-sequence descriptions to reflect both processes now calling the single shared function instead of duplicating the four-line sequence. Updated file-tree.md's store-context.ts entry to mention reloadStoreContext()/initStoreContext() and added a tests/storage/init-store-context.test.ts entry. Ran ctx-generate to sync .context/ snapshots."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          ".context/mcp-server/manifest-file-tree.md",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/tests.md",
+          ".context/generated-at.txt"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-16T17:23:22Z",
+          "note": "api-surface.md described the bootstrap as inline code duplicated at each call site — corrected to document initStoreContext().",
+          "loc": "mcp-server/docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-09-16T17:23:22Z",
+          "note": "file-tree.md's store-context.ts entry was missing reloadStoreContext()/initStoreContext() and the new test file — added.",
+          "loc": "mcp-server/docs/agents/project-manifest/file-tree.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-16T17:23:22Z",
+  "last_updated": "2026-09-16T17:23:22Z"
+}
