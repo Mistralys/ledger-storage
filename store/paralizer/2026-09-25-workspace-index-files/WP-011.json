@@ -1,0 +1,207 @@
+{
+  "work_package_id": "WP-011",
+  "title": "Route Repository Deletion Through the Orchestrator",
+  "description": "**Plan Context:** See shared Plan Context above.\n\n**Description:** Replace `DELETE /api/repositories/:id`'s direct `repoManager.remove()` call with the already-implemented, already-tested `RepositoryOrchestrator.deleteRepositoryGlobally()`, so deleting a repository also removes its clone folders and regenerates every affected workspace's index.\n\n**Scope:**\n- `src/server/routes/repositories.ts` — `DELETE /:id` (L300–L321); `registerRepositoryRoutes()` gains a `RepositoryOrchestrator` parameter\n- `src/server/index.ts` — wire `RepositoryOrchestrator` into `registerRepositoryRoutes()`\n\n**Deliverables:**\n- `DELETE /api/repositories/:id` calls `deleteRepositoryGlobally(id)` instead of `repoManager.remove(id)`, preserving the current 404-on-`NotFoundError` / 500-otherwise mapping and the `204 No Content` response\n- Test extensions in `repositories.test.ts` (clone-folder removal, 204/404 preserved) and `repository-orchestrator.test.ts` (index no longer lists the deleted repository while remaining rows persist)\n\n**Estimated Complexity:** Low\n\n**Rationale:** The index resolves repositories through the repository store, so a bypassed deletion (today's direct `repoManager.remove()`) would make a repository vanish from the index table while its clone folder remains on disk — the index would state something the workspace contradicts. `deleteRepositoryGlobally()` is already implemented and covered by five existing tests, so this is a route change onto an already-tested method rather than new orchestration logic.\n\n**Notes:** Depends on WP-07 (`RepositoryOrchestrator` must already be wired to the choke-point so `deleteRepositoryGlobally()`'s regeneration goes through it). Independent of WP-08/WP-09.\n\n**Code Observations:** `RepositoryOrchestrator.deleteRepositoryGlobally()` (L277) is fully implemented and covered by five existing tests in `src/tests/repository-orchestrator.test.ts` but is wired to nothing in production today; the current route calls `repoManager.remove()` directly, leaving stale IDs in `project.Repositories` and orphaned clone folders on disk [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "DELETE /api/repositories/:id removes the repository from every project that references it, deletes its clone folders, and regenerates the affected workspace indexes, while preserving the current 404 / 500 / 204 No Content responses.",
+      "met": true
+    },
+    {
+      "criterion": "No index lists a repository that is absent from the repository store after this deletion path runs.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:11:23Z",
+      "completed_at": "2026-09-25T16:15:32Z",
+      "duration_ms": 249000,
+      "summary": [
+        "Replaced DELETE /api/repositories/:id's direct repoManager.remove() call with RepositoryOrchestrator.deleteRepositoryGlobally(), so a global repository deletion also removes it from every referencing project (data + clone folders) and regenerates each affected workspace's artefact set. registerRepositoryRoutes() gained a repositoryOrchestrator parameter, and RepositoryOrchestrator is now instantiated and wired in src/server/index.ts (it previously existed but was never constructed in production). The route performs its own existence check via resolveRepository() before calling the orchestrator, since deleteRepositoryGlobally()'s not-found guard throws a plain Error rather than NotFoundError and would otherwise have been misclassified as a 500 — this preserves the exact 404/500/204 response contract. Added a repository-orchestrator.test.ts case confirming the README index table drops the deleted repository while other rows persist."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-25T16:15:32Z",
+          "note": "DELETE /api/repositories/:id performs its own existence check via resolveRepository() before calling deleteRepositoryGlobally(), rather than catching NotFoundError from the orchestrator call, because deleteRepositoryGlobally()'s own not-found guard throws a plain Error (not NotFoundError) and relying on `err instanceof NotFoundError` afterward would have silently downgraded a 404 into a 500.",
+          "loc": "src/server/routes/repositories.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:15:32Z",
+          "note": "No further observations beyond the one above — the remaining edits (index.ts wiring, test extensions) are mechanical with no additional code smells or debt.",
+          "loc": "src/server/index.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:30:07Z",
+      "completed_at": "2026-09-25T16:31:32Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Verified DELETE /api/repositories/:id now routes through RepositoryOrchestrator.deleteRepositoryGlobally() instead of repoManager.remove(). Build is clean (tsc --noEmit) and the full 1079-test suite passes. Confirmed the 404-before-orchestrator-call short-circuit (resolveRepository() runs first, orchestrator never called for a nonexistent ID), the 500-on-throw path after existence check passes, and the 204/404 contract preservation, all via dedicated tests in repositories.test.ts. Confirmed via repository-orchestrator.test.ts that deleteRepositoryGlobally() removes clone folders from every referencing project (single- and multi-project cascade), removes the repo from project data, and regenerates the README index table (repo row dropped, other rows persist) so no index lists a repository absent from the store. Both acceptance criteria are met."
+      ],
+      "metrics": {
+        "tests_passed": 1079,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:31:32Z",
+          "note": "Build check passed: tsc --noEmit clean, full regression suite (1079 tests) passes.",
+          "loc": "src/server/routes/repositories.ts, src/server/index.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:31:32Z",
+          "note": "The multi-project cascade test for deleteRepositoryGlobally verifies clone-folder and project-data removal across two projects but doesn't also assert both projects' README index tables drop the deleted repo (only the single-project test checks README content). Low priority — underlying regeneration logic is already covered elsewhere.",
+          "loc": "src/tests/repository-orchestrator.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:55:05Z",
+      "completed_at": "2026-09-25T16:57:12Z",
+      "duration_ms": 127000,
+      "summary": [
+        "Audited 4 files (src/server/routes/repositories.ts, src/server/index.ts, src/server/__tests__/routes/repositories.test.ts, src/tests/repository-orchestrator.test.ts) across all 14 audit areas (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns). No Critical, High, or Medium severity findings. The 404-existence-check-before-orchestrator-call ordering is correct (no orchestrator invocation, no clone-folder deletion attempt, for a nonexistent ID). The 500 path returns a fixed generic message with no stack-trace/internal-detail leakage. No new dependencies introduced (no manifest changes) — A06 not applicable. No secrets or credential tokens touched by this change (credential masking logic in this file is untouched). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:57:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two non-blocking hardening observations recorded via ledger_add_observation: (1) medium-priority A09 gap — deleteRepositoryGlobally's cascading multi-project deletion emits no audit-log entry, unlike the credential-assignment/clear paths in this same file; (2) low-priority posture note on the pre-existing lexical-only (non-realpath) path-traversal guard in removeRepositoryFromProject, now reachable from production for the first time via this WP's route wiring, plus a confirming info note that the 500 path does not leak internal error details.",
+          "loc": "src/server/routes/repositories.ts, src/server/index.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:58:13Z",
+      "completed_at": "2026-09-25T16:59:25Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Reviewed 2 production files (src/server/routes/repositories.ts, src/server/index.ts) plus their test extensions. DELETE /api/repositories/:id now delegates to RepositoryOrchestrator.deleteRepositoryGlobally() with a documented, correct ordering: existence check via resolveRepository() runs first (preserving 404 without misclassifying the orchestrator's plain-Error not-found throw as a 500), success falls through to 204, and any other thrown error maps to 500. index.ts wiring is mechanical and mirrors existing orchestrator construction/injection patterns. tsc --noEmit is clean. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-09-25T16:59:25Z",
+          "note": "Route-level existence check before delegating to an already-tested orchestrator method, specifically to preserve the route's own error-classification contract when the orchestrator's error type doesn't match. Documented inline. Reusable pattern for future orchestrator-wrapping routes.",
+          "loc": "src/server/routes/repositories.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:59:25Z",
+          "note": "Carried forward from prior pipelines for visibility, not new: security-audit flagged (1) deleteRepositoryGlobally's cascade has no audit-log trail (medium, A09, follow-up WP candidate) and (2) removeRepositoryFromProject's clone-path guard is lexical path.resolve() rather than fs.realpathSync() (low, pre-existing, now production-reachable via this WP). Neither blocks this WP.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-25T17:00:53Z",
+      "completed_at": "2026-09-25T17:04:05Z",
+      "duration_ms": 192000,
+      "summary": [
+        "Updated rest-api.md's DELETE /api/repositories/:id row to describe the new cascading deletion via RepositoryOrchestrator.deleteRepositoryGlobally() and the new 500 error code. Updated api-surface.md's registerRepositoryRoutes() signature (added repositoryOrchestrator param, fixed a stale comment) and the orchestrators' production-reachability note to reflect RepositoryOrchestrator is now instantiated in index.ts. Added the Security Auditor's two non-blocking hardening findings (no audit-log trail on the cascade; lexical vs realpath path-traversal guard) to constraints.md's Known Input Validation Gaps section, since they previously existed only in ledger pipeline comments. Delegated to the CTX Architect subagent, which confirmed module-level docs were already current from a prior pass but .context/project-manifest.md was stale, re-ran ctx generate, and verified all three manifest edits are now reflected."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          ".context/project-manifest.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T17:04:05Z",
+          "note": "Documentation pass complete. All observations recorded incrementally via ledger_add_observation (doc-stale on rest-api.md/api-surface.md; doc-gap for the two security findings not yet in a durable manifest doc)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-25T17:04:05Z",
+  "last_updated": "2026-09-25T17:04:05Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-25T16:15:32Z",
+      "notes": [
+        "All 1076 project tests pass and `tsc --noEmit` is clean. QA should specifically verify: (1) the 404-before-orchestrator-call ordering (a nonexistent ID never reaches deleteRepositoryGlobally, exercised in repositories.test.ts), (2) a 500 response when the orchestrator throws post-existence-check, and (3) that a repository deleted via this route disappears from every project's README/AGENTS/CLAUDE index files, not just its clone folder."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-25T16:57:12Z",
+      "notes": [
+        "Security audit PASS, no blocking findings. Two non-blocking observations logged for future hardening: (1) deleteRepositoryGlobally's cascade has no audit-log trail (medium priority, A09) — worth a follow-up WP; (2) removeRepositoryFromProject's clone-path traversal guard uses lexical path.resolve() rather than fs.realpathSync(), which is pre-existing but newly production-reachable via this WP (low priority, no new risk introduced by this change itself)."
+      ]
+    }
+  ]
+}

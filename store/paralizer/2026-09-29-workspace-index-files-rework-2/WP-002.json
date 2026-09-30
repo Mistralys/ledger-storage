@@ -1,0 +1,181 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Orchestrator hardening: association precondition and regeneration-failure boundary",
+  "description": "**Plan Context:** This plan closes the audit-trail/clone-deletion gap in the project-level repository unlink path, hardens the workspace-artefact choke-point scan against import-shape bypasses, and performs the resulting documentation sweep, as Synthesis Rework cycle 2 of the Workspace Index Files project.\n\n**Description:** In `removeRepositoryFromProject()`, hoist an explicit repository–project association check above the destructive delete loop, and move the artefact-regeneration failure boundary so a transient regeneration failure no longer erases the audit entry for a completed deletion.\n\n**Scope:**\n- `src/orchestration/repository-orchestrator.ts` (`removeRepositoryFromProject()`, and the cascade in `deleteRepositoryGlobally()` insofar as it must be re-verified, not changed)\n- `src/tests/repository-orchestrator.test.ts`\n\n**Deliverables:**\n- An explicit `project.Repositories.includes(repositoryId)` check added immediately after the existing project-existence check and before the per-workspace delete loop, throwing the existing wording `Repository \"X\" is not listed in project \"Y\".`\n- The `this.workspaceArtifacts.regenerateProject(projectId)` call wrapped in `try/catch`: on failure, a `Severity: 'warning'`, `Source: 'workspace-index'`, `Operation: 'unlink-repository'` entry is appended via `this.errorLogManager?`, and execution continues.\n- The `unlink-repository` audit entry now emitted unconditionally once the data and filesystem mutations succeed, regardless of regeneration outcome.\n- Updated JSDoc for `removeRepositoryFromProject()`: `@throws` documents the pre-loop association check, and the completion-boundary paragraph documents the new rule.\n- A new test asserting the method throws and deletes no clone folder when the repository is not listed in the project.\n- The existing test `suppresses the audit entry when the artefact regenerator throws` (L486–L517) inverted to assert the audit entry **and** a `Severity: 'warning'` entry are both emitted.\n- Regression verification that `suppresses the audit entry when the path guard rejects the clone path` (L455) and the `deleteRepositoryGlobally()` cascade/summary-entry tests still pass unchanged.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The audited event — \"repository unlinked and clone folders removed\" — completes at `projectManager.removeRepository()`; artefact regeneration is downstream reconciliation that every other caller in the codebase already treats as best-effort. Under the prior coupling, a transient index-write failure erased the audit record of a filesystem deletion that genuinely happened, which is the worse failure mode for an audit trail by the same standard that motivated building it. Separately, the association check is currently reachable only as a side effect of a post-loop throw, made safe today solely by caller discipline — validating before destructive I/O is the rule the two-layer path guard already follows, and this becomes load-bearing the moment a second caller exists.\n\n**Rejected Approaches:** For the regeneration boundary — (a) keeping the orchestrator fail-hard and having the route catch everything, mapping failure to 204 by string-matching the error, rejected as unreliable and coupling the route to error-message text; (b) adding an `ArtefactRegenerationError` type the route catches selectively, rejected as adding a type solely to preserve a boundary that is itself mis-placed, while still losing the audit entry; (c) a `bestEffortArtefacts: boolean` option parameter, rejected as a flag argument producing two behaviors from one method. For the association check — (a) leaving it to the post-loop throw, rejected because it deletes clone folders for an unlisted repository before throwing; (b) checking it only at the route, rejected because it protects one caller and leaves the orchestrator's own contract dependent on caller discipline.\n\n**Notes:** Per plan dependencies, this WP must land before or with the route-delegation WP (WP-003): the route's tested 204-on-artefact-failure contract is incompatible with the orchestrator's prior fail-hard regeneration behavior, and the hoisted association check is what lets the route's 404/500 split be exact. Per insight `d20f3cea-1f76-46e3-87fa-4d8c76df206a`, the existing bespoke strict-descendant lexical check (L244–L261) must be preserved exactly as-is — do not substitute the shared `isLexicallyContained()` helper from `src/utils/path-guard.ts`, which permits equality with the root and would reintroduce a documented hazard. Flagging for the Dependency Sequencer: WP-003 depends on this WP.\n\n**Code Observations:** The per-workspace loop applies the two-layer path guard (L244–L261) then deletes, and `projectManager.removeRepository(projectId, repositoryId)` runs after the delete loop (L267–L268), whose comment notes it \"also validates that repositoryId is listed in the project\" — so the association is confirmed only after every clone folder has already been removed [brief]. `regenerateProject(projectId)` is currently called uncaught at L271–L273, before the audit entry at L276–L283, so a regeneration failure propagates and suppresses the audit entry [brief]. `RepositoryOrchestrator` already holds an optional `this.errorLogManager` (used at L276), so the warning path needs no new dependency [brief]. `ProjectData.Repositories` is a `string[]` (`src/models/project/project.manager.ts` L329), so the membership check needs no new type [brief]. The existing error message text (`Repository \"X\" is not listed in project \"Y\".`) is asserted by route tests, so the hoisted check must keep the same wording [brief]. `deleteRepositoryGlobally()` (L306+) calls `removeRepositoryFromProject()` per affected project, so any boundary change applies to the cascade identically [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "removeRepositoryFromProject() throws, and deletes no clone folder, when the repository is not listed in the project — verified by a test asserting the folder still exists after the throw.",
+      "met": true
+    },
+    {
+      "criterion": "removeRepositoryFromProject() emits its unlink-repository audit entry when the data and filesystem mutations succeed but regenerateProject() throws, and additionally emits a Severity: 'warning', Source: 'workspace-index' entry describing the failure.",
+      "met": true
+    },
+    {
+      "criterion": "removeRepositoryFromProject() still emits no audit entry when the path guard rejects a clone path, and still throws in that case (unchanged, regression-verified).",
+      "met": true
+    },
+    {
+      "criterion": "deleteRepositoryGlobally()'s delete-repository-global summary entry and its gating on repositoryManager.remove() remain unchanged (regression-verified).",
+      "met": true
+    },
+    {
+      "criterion": "npx tsc --noEmit and the full test suite remain clean after this WP's changes, with no reduction in passing test count.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:21:34Z",
+      "completed_at": "2026-09-29T13:25:39Z",
+      "duration_ms": 245000,
+      "summary": [
+        "Hoisted an explicit project.Repositories.includes(repositoryId) check to the top of removeRepositoryFromProject(), immediately after the project-existence check and before the destructive delete loop, throwing the existing 'is not listed in project' wording. Moved the artefact-regeneration failure boundary: the unlink-repository audit entry is now emitted unconditionally once the data and filesystem mutations succeed, and regenerateProject() is wrapped in try/catch so a transient failure logs a Severity: 'warning', Source: 'workspace-index' entry instead of suppressing the audit record. Updated JSDoc, added a new precondition test, inverted the regeneration-failure test, and fixed two existing regression tests whose malformed-ID fixtures needed to be listed in the project's data to keep exercising the path-traversal guard rather than the new association check."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1118,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:25:39Z",
+          "note": "### Implementation Summary\nIn src/orchestration/repository-orchestrator.ts, removeRepositoryFromProject() now checks project.Repositories.includes(repositoryId) immediately after the project-existence check, before the per-workspace delete loop, reusing ProjectManager's exact 'is not listed in project' wording. The unlink-repository audit entry is emitted right after the data mutation (projectManager.removeRepository()) succeeds, and this.workspaceArtifacts.regenerateProject(projectId) now runs afterward inside a try/catch: on failure it logs a Severity: 'warning', Source: 'workspace-index', Operation: 'unlink-repository' entry and execution continues rather than propagating. JSDoc for the method documents both the new pre-loop @throws and the revised completion-boundary rule. deleteRepositoryGlobally() and its cascade/summary-entry logic were not touched.\n\n### Verification Summary\n- Tests run: node --test dist/tests/repository-orchestrator.test.js; npm test (full suite)\n- Static analysis run: npx tsc --noEmit\n- Result: PASS — full suite green (1118 tests, up from 1117), zero regressions\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) src/orchestration/repository-orchestrator.ts: Reused ProjectManager's exact error wording for the hoisted association check so route tests asserting on that message text are unaffected.\n- [medium] (decision) src/tests/repository-orchestrator.test.ts: Two existing regression tests ('rejects a malformed repository ID...' and 'suppresses the audit entry when the path guard rejects the clone path') passed a repositoryId ('../..') that was never listed in the project's Repositories array, so the new pre-loop association check now fired before the path guard they intend to exercise. Fixed by injecting '../..' into the project's persisted Repositories array directly (bypassing addRepository()'s validator, matching the existing hand-edited-storage pattern already used elsewhere in this file) so both tests keep exercising the path-traversal guard specifically.\n\n#### Follow-Up Items\nNone beyond the decisions above — no additional code smells, dead code, or unrelated debt was encountered in the touched files.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:28:23Z",
+      "completed_at": "2026-09-29T13:29:55Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Verified WP-002's hardening of removeRepositoryFromProject(): the repository-project association check is correctly hoisted before the destructive delete loop, and the audit entry / artefact-regeneration failure boundary is correctly split so a transient regenerateProject() failure logs a warning instead of suppressing the audit record. Build clean (npx tsc --noEmit), targeted suite 41/41 pass (including the new precondition test and the inverted regeneration-failure test), full suite green 1118/1118 with no regressions. deleteRepositoryGlobally()'s cascade and summary-entry tests pass unchanged. Edge-case review found one low-priority untested combination (no errorLogManager + failing regenerateProject) that behaves correctly (silently swallowed, no crash) but is not directly exercised by a test."
+      ],
+      "metrics": {
+        "tests_passed": 1118,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:29:55Z",
+          "note": "The combination of no errorLogManager injected + regenerateProject() throwing is untested (behaves correctly by code inspection — silently swallowed, no crash — but not exercised by a test). Low priority, optional future addition.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:32:56Z",
+      "completed_at": "2026-09-29T13:33:47Z",
+      "duration_ms": 51000,
+      "summary": [
+        "Audited src/orchestration/repository-orchestrator.ts (removeRepositoryFromProject, deleteRepositoryGlobally) and src/tests/repository-orchestrator.test.ts across all 14 areas. No verdict-affecting findings. Security sign-off: PASS. The hoisted association check correctly prevents destructive clone-folder deletion for an unlisted repository (A01), the two-layer path-traversal guard is unchanged and still gates every deletion, and the audit-entry/regeneration-failure boundary correctly preserves the audit record of a completed deletion even when downstream artefact regeneration fails (A08/A09), matching insight d20f3cea's guidance to keep the bespoke equality-rejecting lexical check rather than substitute the equality-permitting shared helper."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:33:47Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Association check correctly hoisted before destructive I/O (A01); two-layer path-traversal guard (lexical strict-descendant + realpath symlink-escape) unchanged and verified still gating every fs.rmSync() call; audit-entry/regeneration-failure boundary correctly re-drawn so a transient downstream failure cannot erase the audit record of a completed deletion (A08/A09); errorLogManager access uses optional chaining consistently."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:35:14Z",
+      "completed_at": "2026-09-29T13:35:47Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Reviewed 2 files (src/orchestration/repository-orchestrator.ts, src/tests/repository-orchestrator.test.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Verified against source: the association check is hoisted correctly before the destructive delete loop with the exact preserved error wording; the audit entry is emitted unconditionally once data+filesystem mutations succeed, with regenerateProject() now isolated in try/catch logging a Severity: 'warning'/Source: 'workspace-index' entry on failure without suppressing the audit record; deleteRepositoryGlobally()'s cascade and summary-entry logic are untouched and its per-project delegation to removeRepositoryFromProject() is unaffected in shape. JSDoc accurately documents both the new @throws and the completion-boundary rule. Test additions (precondition test, inverted regeneration-failure test) directly exercise the new behavior with correct fixtures; the two pre-existing regression tests were correctly repaired by listing the malformed ID in the project's data so they keep exercising the path-traversal guard rather than tripping the new association check first. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "high",
+          "timestamp": "2026-09-29T13:35:35Z",
+          "note": "The audit-entry/regeneration-failure boundary redraw is a clean example of separating \"what happened\" (audited, unconditional once mutations succeed) from \"best-effort downstream reconciliation\" (caught, logged as warning, never suppresses the audit record). The JSDoc explicitly states the rule and rationale inline with the code, making the boundary self-documenting for future maintainers touching this method. Worth citing as a reference pattern anywhere else in the codebase couples an audit trail to a downstream best-effort step.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:38:19Z",
+      "completed_at": "2026-09-29T13:39:35Z",
+      "duration_ms": 76000,
+      "summary": [
+        "No documentation-forward items were tagged by code review for this WP, but a manifest sweep found two stale passages directly describing the exact behavior WP-002 changed. Updated data-flows.md's \"Global Repository Deletion Cascade\" (§15) diagram and its completion-boundaries paragraph to show the hoisted association precondition and the audit entry now emitted unconditionally once removeRepository() succeeds, with regeneration failure caught and logged as a separate warning entry. Updated api-surface.md's RepositoryOrchestrator section similarly: added a new note on the association precondition and rewrote the audit-trail note that previously said the entry was emitted \"only after ... both succeeded.\""
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-29T13:39:35Z",
+          "note": "Fixed stale audit-boundary description in data-flows.md §15 that contradicted WP-002's intentional behavior change.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-29T13:39:35Z",
+          "note": "Fixed stale audit-boundary description in api-surface.md's RepositoryOrchestrator section and added the missing association-precondition note.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T13:39:35Z",
+  "last_updated": "2026-09-29T13:39:35Z"
+}

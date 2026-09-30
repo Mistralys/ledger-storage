@@ -1,0 +1,156 @@
+{
+  "work_package_id": "WP-012",
+  "title": "Widen the Regenerate-Workspace-File Endpoint",
+  "description": "**Plan Context:** See shared Plan Context above.\n\n**Description:** Point the existing `regenerate-workspace-file` route at the choke-point so it regenerates the full artefact set, keeping its path, guards, and response shape unchanged.\n\n**Scope:**\n- `src/server/routes/workspaces.ts` L331–L367\n\n**Deliverables:**\n- `POST /api/projects/:id/workspaces/:wid/regenerate-workspace-file` calls `workspaceArtifacts.regenerateWorkspace(projectId, workspaceId)` instead of `generateWorkspaceFile()` directly, keeping the route path, the 404/400 guards, and the `{ success: true }` response shape\n- Handler JSDoc updated to state that the full artefact set is regenerated\n- Test extension in `workspaces.test.ts` confirming the widened regeneration and unchanged guards/response\n\n**Estimated Complexity:** Low\n\n**Notes:** Depends on WP-07 (choke-point instantiated and injected into the workspace route registrar). The route path is kept despite the wider behaviour — renaming it would break the existing `api.js` client method and the health `fixAction` contract for no user-visible gain; the GUI button label change is covered in WP-11.\n\n**Code Observations:** The existing handler (L331–L367) already returns 404 if the project is missing, 404 if the workspace entry is missing, and 400 if the workspace folder does not exist on disk before calling `generateWorkspaceFile()` — none of those guards change [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "POST …/regenerate-workspace-file regenerates the .code-workspace file and all three index files, while preserving its 404/400 guards and { success: true } response shape.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:15:41Z",
+      "completed_at": "2026-09-25T16:22:02Z",
+      "duration_ms": 381000,
+      "summary": [
+        "POST /api/projects/:id/workspaces/:wid/regenerate-workspace-file now calls workspaceArtifactsOrchestrator.regenerateWorkspace(projectId, workspaceId) instead of generateWorkspaceFile() directly, so it regenerates the .code-workspace file plus all three generated index files rather than just the former. The route path, its 404 (missing project/workspace) and 400 (uninitialized folder) guards, and the { success: true } response shape are all unchanged. Fixed a latent test-fixture bug this change exposed in workspaces-health.test.ts, where MockWorkspaceManager and MockProjectManager tracked workspace existence independently (unlike production, where WorkspaceManager and ProjectManager share one store) — the real WorkspaceArtifactsOrchestrator now used by that file's buildSut() reads project.Workspaces directly and was hitting an always-empty map. Extended workspaces.test.ts with dedicated 404/400/200 tests for this route confirming the choke-point call and unchanged response contract."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/workspaces.ts",
+          "src/server/__tests__/routes/workspaces.test.ts",
+          "src/server/__tests__/routes/workspaces-health.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-25T16:22:02Z",
+          "note": "workspaces-health.test.ts's MockWorkspaceManager and MockProjectManager previously tracked workspace existence independently (wm.seed() populated its own private map, while makeProject() always set Workspaces: {} on the seeded ProjectData). This was invisible while the route only called generateWorkspaceFile() directly, but WorkspaceArtifactsOrchestrator.regenerateWorkspace() reads project.Workspaces[workspaceId] directly and threw a 'does not exist' error against the always-empty mock. Fixed by having MockWorkspaceManager.seed() mirror the entry into the paired MockProjectManager's project.Workspaces, matching production's shared store.",
+          "loc": "src/server/__tests__/routes/workspaces-health.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:22:02Z",
+          "note": "No further observations — the workspaces.test.ts extensions (buildSut() widened to accept optional projectManager/appConfig overrides, three new tests) are additive test infrastructure with no new code smells.",
+          "loc": "src/server/__tests__/routes/workspaces.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:31:41Z",
+      "completed_at": "2026-09-25T16:33:03Z",
+      "duration_ms": 82000,
+      "summary": [
+        "Verified POST /api/projects/:id/workspaces/:wid/regenerate-workspace-file now calls workspaceArtifactsOrchestrator.regenerateWorkspace() instead of generateWorkspaceFile() directly. Build is clean (tsc --noEmit) and the full 1079-test suite passes. Confirmed the route path, 404 (missing project/workspace) and 400 (uninitialized folder) guards, and the { success: true } response shape are all unchanged, via both mock-based tests (workspaces.test.ts) and fs-backed tests (workspaces-health.test.ts). Manually confirmed via a temporary (reverted) assertion that this route writes all three generated index files (README.md, AGENTS.md, CLAUDE.md) to the real workspace folder in addition to the .code-workspace file, fully satisfying AC-1."
+      ],
+      "metrics": {
+        "tests_passed": 1079,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:33:03Z",
+          "note": "Build check passed: tsc --noEmit clean, full regression suite (1079 tests) passes.",
+          "loc": "src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:33:03Z",
+          "note": "The existing fs-backed 200 test only asserts on the .code-workspace file's content, not on the three generated index files. I manually verified all three files exist after regeneration via a temporary reverted assertion; a permanent assertion would close this gap for future regressions.",
+          "loc": "src/server/__tests__/routes/workspaces-health.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:35:10Z",
+      "completed_at": "2026-09-25T16:35:53Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Reviewed the widened regenerate-workspace-file handler (workspaces.ts), the workspaces.test.ts additions, and the workspaces-health.test.ts fixture fix. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The change is minimal and precise: unused import removed, JSDoc updated to describe the wider artefact-set regeneration and explain the intentional path stability, and the 404/400 guards plus { success: true } response shape are untouched. The developer also fixed a genuine test-fixture parity bug (MockWorkspaceManager/MockProjectManager tracking workspace existence independently, unlike production's shared store) that the stricter WorkspaceArtifactsOrchestrator dependency exposed. tsc --noEmit is clean and the full suite passes per QA. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/workspaces.ts",
+          "src/server/__tests__/routes/workspaces.test.ts",
+          "src/server/__tests__/routes/workspaces-health.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:35:53Z",
+          "note": "No blocking issues. The fixture fix in workspaces-health.test.ts (mirroring workspace entries into the paired MockProjectManager) is a valuable production-parity correction, not scope creep, since it was strictly necessary to exercise the new choke-point call against a realistic mock."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:41:21Z",
+      "completed_at": "2026-09-25T16:45:30Z",
+      "duration_ms": 249000,
+      "summary": [
+        "Updated rest-api.md's regenerate-workspace-file endpoint row, gui-frontend.md's regenerateFile() method row and fixAction values list, and data-flows.md's Regenerate Workspace File flow diagram and GUI-integration prose, to describe the widened behaviour (regenerates the full artefact set via WorkspaceArtifactsOrchestrator.regenerateWorkspace(), not just .code-workspace). Corrected api-surface.md's TEMPORARY_EXCEPTIONS note after verifying against source that the allowlist entry for routes/workspaces.ts is still present (stale) even though that file no longer imports generateWorkspaceFile() at all. Confirmed README.md needed no further changes. Delegated to the CTX Architect subagent, which found .context/project-manifest.md was stale relative to these manifest doc edits, re-ran ctx generate, and verified the corrected content is now reflected."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/gui-frontend.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/project-manifest.md",
+          ".context/modules/server/architecture-routes.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:45:30Z",
+          "note": "Documentation pass complete. All observations recorded incrementally via ledger_add_observation (doc-stale across rest-api.md/gui-frontend.md/data-flows.md/api-surface.md; improvement confirming README.md needed no further changes)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-25T16:45:30Z",
+  "last_updated": "2026-09-25T16:45:30Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-25T16:22:02Z",
+      "notes": [
+        "All 1079 project tests pass and `tsc --noEmit` is clean. workspaces-health.test.ts already provides fs-backed coverage of this route's full behavior (folder guards, .code-workspace content, settings preservation across regeneration) using a real WorkspaceArtifactsOrchestrator instance — QA may want to additionally verify the three generated index files (README.md/AGENTS.md/CLAUDE.md) are written/refreshed by this route on a real workspace folder, since existing fs-backed tests assert only on the .code-workspace file's content."
+      ]
+    }
+  ]
+}

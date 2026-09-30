@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-004",
+  "title": "PUT /api/repositories/:id URL Extension & Host-Incoherence Auto-Clear",
+  "description": "**Plan Context:** Convert the Repositories screen's \"Add Repository\" inline form and per-row inline Name editing into a single, reusable modal component (`repository-modal.js`) supporting both create and edit modes, with the credential field available in both modes and the repository URL editable in edit mode (ID remains read-only).\n\n**Description:** Extend `PUT /api/repositories/:id` to accept and validate an optional `url` field, and auto-clear an existing credential association when a URL edit changes the repository's host, recording an audit-log entry.\n\n**Scope:**\n- `src/server/routes/repositories.ts` (`PUT /:id` handler)\n- `src/server/__tests__/routes/repositories.test.ts`\n- `docs/agents/project-manifest/rest-api.md` (`PUT /:id` section)\n\n**Deliverables:**\n- `PUT /:id` validates an optional `url` (400 on a missing/empty string when the field is present), passes `{ name, url }` to `repoManager.update()`.\n- 400 response with the manager's error message when the duplicate-URL `Error` is thrown, mirroring `POST /api/repositories`'s existing error-surfacing convention.\n- Host-incoherence auto-clear: on a successful update where `url` was provided and the repository had a pre-update `CredentialId`, compares the new host (`extractHost()`) against the credential's `host`; when incoherent and the new host is not `null` (SSH), calls `repoManager.updateCredential(id, null)`, appends a `Source: 'credential-audit'` / `Operation: 'clear-credential'` audit-log entry, and returns the credential-cleared repository.\n- Updated `rest-api.md` `PUT /:id` section documenting `{ name, url? }`, the new 400 cases, and the auto-clear behavior.\n- Test coverage in `repositories.test.ts` for the extended handler.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The backend auto-clears a `CredentialId` a URL edit has made host-incoherent as a defense-in-depth data-integrity invariant enforced at the API boundary that owns the relationship, independent of the GUI's own dropdown-refresh behavior (which produces the same end state in the normal flow).\n\n**Rejected Approaches:** Rejecting the URL edit outright when it would strand an assigned credential was considered and ruled out — it forces the user to manually clear the credential first, an extra required step for what is normally an unremarkable edit; auto-clearing preserves the existing \"assign explicitly, absence is a valid state\" credential model and never silently uses a token for the wrong host.\n\n**Notes:** Depends on WP-01 (`repoManager.update()` must accept `url` first). Mirrors `PUT /:id/credential`'s existing host-coherence-guard and audit-log call shape (`Operation: 'clear-credential'`, `Context: { RepositoryId }`) — no new audit event type is introduced. The auto-clear only fires on an actual host change, not on a same-host path-only edit (recorded risk in the plan).\n\n**Code Observations:** [brief] `PUT /:id/credential` (`repositories.ts` L233-325) is the exact host-coherence-guard and audit-log call shape to mirror. [brief] Current `PUT /:id` (L136-181) requires only `name` and calls `repoManager.update(id, { name: name.trim() })` — extended here, not replaced.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "PUT /:id with { name, url } returns 200 with both fields persisted.",
+      "met": true
+    },
+    {
+      "criterion": "PUT /:id with a url duplicating another repository's URL returns 400 with the manager's error message.",
+      "met": true
+    },
+    {
+      "criterion": "PUT /:id with a url edit that changes the repository's host clears an existing CredentialId and appends a clear-credential audit-log entry with Source: 'credential-audit'.",
+      "met": true
+    },
+    {
+      "criterion": "PUT /:id with a url edit that keeps the same host, or resolves to an SSH URL (null host), leaves CredentialId untouched.",
+      "met": true
+    },
+    {
+      "criterion": "rest-api.md's PUT /:id documentation reflects the { name, url? } contract, the new 400 cases, and the auto-clear behavior.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:19:31Z",
+      "completed_at": "2026-09-08T11:23:31Z",
+      "duration_ms": 240000,
+      "summary": [
+        "Extended PUT /api/repositories/:id to accept an optional url field, mirroring repoManager.update()'s new signature from WP-001. Validation now rejects an empty/non-string url when present, and any manager-thrown Error (e.g. duplicate URL) surfaces as 400 with the manager's message instead of the previous 500, matching POST /api/repositories's convention. Added host-incoherence auto-clear: the repository's pre-update CredentialId is captured before the update call, and if a url edit changes the resolved host (extractHost()) away from the associated credential's configured host, the credential is cleared via repoManager.updateCredential(id, null) and a credential-audit / clear-credential entry is appended, mirroring PUT /:id/credential's existing host-coherence-guard and audit shape. The auto-clear is skipped for same-host edits and SSH URLs (null host)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:23:31Z",
+          "note": "### Implementation Summary\nExtended the PUT /:id handler in src/server/routes/repositories.ts to accept an optional url field alongside the required name, delegating to repoManager.update()'s WP-001-extended signature. Captured the pre-update repository (via the existing resolveRepository() helper) so a post-update host comparison can detect when a URL edit strands a pinned CredentialId on the wrong host — when incoherent and the new host is non-null (HTTPS), the credential is cleared via repoManager.updateCredential(id, null) and a credential-audit / clear-credential audit entry is appended, mirroring PUT /:id/credential's existing pattern. Generic manager errors (duplicate URL) are now surfaced as 400 with the manager's message rather than 500, aligning with POST /api/repositories.\n\n### Verification Summary\n- Tests run: npm test (full suite via tsc && node --test dist/tests/*.test.js dist/server/__tests__/*.test.js dist/server/__tests__/**/*.test.js)\n- Static analysis run: npx tsc --noEmit (project has no eslint config; TypeScript strict mode is the static analysis gate)\n- Result: PASS — all suite tests green, no type errors."
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:23:31Z",
+          "note": "src/server/routes/repositories.ts: PUT /:id now returns 400 instead of 500 for generic manager errors — intentional per this WP's acceptance criteria, but flagged for the Reviewer to confirm no other client/test relied on the previous 500 behavior.",
+          "loc": "src/server/routes/repositories.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:23:31Z",
+          "note": "MockRepositoryManager.update() is manually kept in sync with the real RepositoryManager.update() signature (now including the optional url param and duplicate-URL Error) — there's no shared interface enforcing this at compile time, so a future real-manager change could silently drift from the mock. Worth extracting a shared RepositoryManagerLike type if this becomes a recurring pattern.",
+          "loc": "src/server/__tests__/routes/repositories.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:26:27Z",
+      "completed_at": "2026-09-08T11:27:42Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Verified the PUT /:id URL extension and host-incoherence auto-clear. All 5 AC confirmed via dedicated tests (200 with url persisted, 400 on duplicate URL with manager's message, host-change auto-clear with audit entry, same-host/SSH edits leave CredentialId untouched) and rest-api.md documentation matching the implementation verbatim. Build (tsc --noEmit) clean, full regression suite 959/959 tests pass, 0 failures."
+      ],
+      "metrics": {
+        "tests_passed": 959,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:27:42Z",
+          "note": "All 5 AC verified via dedicated tests and rest-api.md content. Build clean, full suite 959/959 pass.",
+          "loc": "src/server/routes/repositories.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-09-08T11:27:42Z",
+          "note": "Edge case: stale CredentialId (credential deleted from config) silently bypasses the host-incoherence auto-clear entirely since `credential !== undefined` guards the whole branch, leaving a dangling reference even on a host-changing URL edit. Not covered by AC or tests. Flagging for Reviewer as a data-integrity edge case, not a QA blocker.",
+          "loc": "src/server/routes/repositories.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:30:36Z",
+      "completed_at": "2026-09-08T11:32:05Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Audited 3 files (src/server/routes/repositories.ts PUT /:id extension, src/server/__tests__/routes/repositories.test.ts, docs/agents/project-manifest/rest-api.md) across all 14 audit areas. No verdict-affecting findings. Manager-level url trimming/credential-stripping/duplicate-check was already security-audited under WP-001 (PASS); this audit focused on the route handler's new validation, error-surfacing, and host-incoherence auto-clear logic. Duplicate-URL errors are pre-redacted before reaching the client. The route's own url validation closes a previously-flagged manager-layer gap (empty/whitespace url). One Low observation recorded (stale CredentialId edge case, confirmed non-exploitable). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:32:05Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Route-level url validation (400 on missing/empty) closes the gap WP-001's QA had flagged in the manager layer. Duplicate-URL error messages are pre-redacted by the manager's redactUrl() before reaching the client (no credential leakage). Host-incoherence auto-clear correctly re-checks extractHost() on every host-changing edit; the one edge case (stale/deleted CredentialId bypassing the auto-clear) was verified non-exploitable — resolveCredential() returns null for any id that no longer matches a configured credential, so no wrong-host token injection is possible — logged as a Low observation instead. No new dependencies, no injection sinks, no SSRF (url is never fetched, only parsed/stored)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:54:37Z",
+      "completed_at": "2026-09-08T11:55:47Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Reviewed 3 files (repositories.ts PUT /:id extension, repositories.test.ts, rest-api.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Host-incoherence auto-clear correctly mirrors PUT /:id/credential's existing pattern, skips same-host and SSH edits, and is fully tested. Confirmed the QA/Security-flagged stale-CredentialId edge case is genuinely benign (resolveCredential() already treats stale ids as null everywhere they're consumed) and the 400-vs-500 error-surfacing convention change is safe (no frontend caller distinguishes beyond !response.ok). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:55:47Z",
+          "note": "No Blocking or Fix-Forward findings. Confirmed the QA/Security-flagged stale-CredentialId edge case is non-exploitable and consistent with resolveCredential()'s existing graceful handling of stale ids elsewhere in the codebase — informational only, not a blocker. Confirmed the Developer's 400-vs-500 convention change is safe: no frontend caller (gui/public/js/api.js's request()) distinguishes status codes beyond !response.ok."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:57:55Z",
+      "completed_at": "2026-09-08T11:58:20Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Verified rest-api.md's PUT /api/repositories/:id section against the actual implementation in src/server/routes/repositories.ts. Documentation already fully and accurately covers the extended { name, url? } request body, both new 400 cases (missing/empty url, duplicate URL), and the host-incoherence auto-clear behavior including its skip conditions (same host, SSH). No documentation changes needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:58:20Z",
+          "note": "No documentation changes needed — rest-api.md's PUT /:id section already accurately documents the { name, url? } contract, new 400 cases, and host-incoherence auto-clear behavior, verified verbatim against the implementation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-08T11:58:20Z",
+  "last_updated": "2026-09-08T11:58:20Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-08T11:27:42Z",
+      "notes": [
+        "QA PASS. All 5 AC met with dedicated test coverage, build clean, 959/959 tests pass. One medium-priority edge-case observation for the Reviewer: stale CredentialId references bypass the host-incoherence auto-clear entirely (not a blocker, not required by AC)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-08T11:32:05Z",
+      "notes": [
+        "Security audit PASS, no blocking findings. One Low observation logged: stale CredentialId can bypass host-incoherence auto-clear, but confirmed non-exploitable (resolveCredential returns null for stale ids regardless of host) \\u2014 informational, aligns with QA's edge-case note for the Reviewer."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-08T11:55:47Z",
+      "notes": [
+        "Code review PASS, no blocking findings, no fix-forward edits, no documentation gaps \\u2014 rest-api.md already accurately documents the extended contract. Flagged one architecture observation for future awareness: MockRepositoryManager in repositories.test.ts has no compile-time-enforced shared interface with the real RepositoryManager, worth a shared type if this class of test double keeps growing."
+      ]
+    }
+  ]
+}

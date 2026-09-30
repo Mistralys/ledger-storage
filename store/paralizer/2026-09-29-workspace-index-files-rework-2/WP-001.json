@@ -1,0 +1,173 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Choke-point scan: module-specifier detection",
+  "description": "**Plan Context:** This plan closes the audit-trail/clone-deletion gap in the project-level repository unlink path, hardens the workspace-artefact choke-point scan against import-shape bypasses, and performs the resulting documentation sweep, as Synthesis Rework cycle 2 of the Workspace Index Files project.\n\n**Description:** Replace the choke-point scan's identifier-inside-named-import-clause detection with module-specifier detection that catches any import form (named, namespace, default, side-effect, dynamic `import()`, `require()`) referencing a guarded module, and prove it with synthetic fixtures.\n\n**Scope:**\n- `src/tests/workspace-artifacts-chokepoint.test.ts`\n\n**Deliverables:**\n- A `GUARDED_MODULE_SPECIFIERS` constant naming the `workspace-index.js` and `vscode-workspace.js` specifiers.\n- A `referencesGuardedModule(content)` function replacing `extractImportBlocks()`, matching a guarded specifier inside static named/namespace/default/side-effect imports, dynamic `import()`, and `require()`, shared by both the main scan and the allowlist-entry check.\n- Retained identifier-level match used only to enrich the offender message, with the specifier match alone gating the assertion.\n- New synthetic-fixture test cases: namespace import, dynamic `await import()`, default import, side-effect import, and `require()` of a guarded module (all asserting `true`), plus a negative control importing an unrelated module (asserting `false`), each with a `process.on('exit')` cleanup handler for its temp directory.\n- Updated allowlist-entry validity test failure message (\"references a guarded module\" instead of \"imports a guarded identifier\").\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Matching the module specifier asks the question the choke point actually cares about — does this file reach into the guarded modules at all — instead of enumerating import syntaxes one regex at a time, and closes all four known bypass shapes (namespace, dynamic, default, `require`) in a single strictly-stronger detection function.\n\n**Rejected Approaches:** (a) Adding a single dynamic-`import()` regex, as literally requested by the originating synthesis item — rejected because it leaves namespace, default, and `require()` bypasses undetected. (b) Adding one regex per bypass shape — rejected because four regexes must be kept in sync and still enumerate syntaxes rather than answering the underlying question. (c) Replacing regex scanning with TypeScript AST parsing via the compiler API — rejected as disproportionate for a guard with zero current production violations.\n\n**Notes:** The scan runs from `dist/tests/` and resolves `src/` by walking up from `__dirname` (CommonJS output); this path-resolution logic, `listSourceFiles()`, and `CHOKE_POINT_MODULE` are unchanged. This WP is independent of every other WP in the set and can proceed first.\n\n**Code Observations:** `extractImportBlocks()` (L76–L99) currently matches only `/import\\s*\\{[^}]*\\}\\s*from\\s*['\"][^'\"]+['\"]/gs` — static named-import clauses only [brief]. Verified bypass surface: `import * as idx from '…'`, `const idx = await import('…')`, `import idx from '…'`, and `require('…')` all reach the guarded functions today undetected [brief]. `grep` confirms zero production dynamic imports, zero production namespace imports of local modules, and zero production `require()` calls exist today — this is guard-strength work, not an active-defect fix [brief]. Guarded function definition sites: `src/orchestration/vscode-workspace.ts` L56 (`generateWorkspaceFile`), L92 (`removeWorkspaceFile`); `src/orchestration/workspace-index.ts` L289 (`writeWorkspaceIndexFiles`), L375 (`removeWorkspaceIndexFiles`) [brief]. Established pattern: synthetic-fixture testing of the guard mechanism itself (L143+), flagged as a \"gold nugget\" in the prior review cycle, and a shared-detection-function convention (`extractImportBlocks()`/`importsAnyIdentifier()`) specifically to prevent the main scan and the allowlist check from drifting [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "referencesGuardedModule() returns true for synthetic fixtures covering each of: static named import, namespace import, default import, side-effect import, dynamic import(), and require() of a guarded module, and false for an unrelated-module import.",
+      "met": true
+    },
+    {
+      "criterion": "The main choke-point scan and the allowlist-entry validity check are both driven by referencesGuardedModule(), with no second copy of the specifier-matching logic.",
+      "met": true
+    },
+    {
+      "criterion": "The choke-point scan reports zero offenders against the current src/ tree, and TEMPORARY_EXCEPTIONS remains empty.",
+      "met": true
+    },
+    {
+      "criterion": "npx tsc --noEmit and the full test suite remain clean after this WP's changes, with no reduction in passing test count.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:15:43Z",
+      "completed_at": "2026-09-29T13:21:24Z",
+      "duration_ms": 341000,
+      "summary": [
+        "Replaced the choke-point scan's named-import-clause-only detection with referencesGuardedModule(), a single shared function driving both the main scan and the allowlist-entry validity check. Static named imports are still gated by GUARDED_IDENTIFIERS presence (preserving legitimate named imports of other exports from the same module files); namespace, default, side-effect, dynamic import(), and require() forms are gated by GUARDED_MODULE_SPECIFIERS match alone, since those forms conceal which member is actually used. Added synthetic-fixture tests for every import shape plus a negative control, each with a process.on('exit') cleanup handler, and updated the allowlist failure-message wording."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/tests/workspace-artifacts-chokepoint.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1117,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:21:24Z",
+          "note": "### Implementation Summary\nReplaced extractImportBlocks()/importsAnyIdentifier() in src/tests/workspace-artifacts-chokepoint.test.ts with GUARDED_MODULE_SPECIFIERS and referencesGuardedModule(), a single shared function driving both the main choke-point scan and the allowlist-entry validity check. Static named-import clauses remain gated by GUARDED_IDENTIFIERS presence; namespace, default, side-effect, dynamic import(), and require() forms are gated by specifier match alone since those forms conceal which member is used. A retained namedGuardedIdentifiers() helper enriches the offender message only, without gating the assertion.\n\n### Verification Summary\n- Tests run: node --test dist/tests/workspace-artifacts-chokepoint.test.js; npm test (full suite)\n- Static analysis run: npx tsc --noEmit\n- Result: PASS — full suite green, no reduction in passing test count, zero offenders against src/, TEMPORARY_EXCEPTIONS unchanged (empty)\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) src/tests/workspace-artifacts-chokepoint.test.ts: GUARDED_MODULE_SPECIFIERS uses substring matching ('workspace-index.js', 'vscode-workspace.js') rather than exact relative-path enumeration, so any relative-path depth referencing the guarded module is caught.\n- [medium] (decision) src/tests/workspace-artifacts-chokepoint.test.ts: Fixed a latent fixture defect in the 'allowlist-entry check: passes...' test — it previously imported the choke-point module itself ('workspace-artifacts.js') rather than a guarded module, so the old assertion passed only because it matched the identifier name textually. Changed the fixture's specifier to 'vscode-workspace.js' so the test exercises what it claims to.\n- [high] (decision) src/tests/workspace-artifacts-chokepoint.test.ts: Pure specifier-level matching (flagging any reference to a guarded module regardless of what's imported) produced false positives against src/orchestration/workspace-health.ts, src/server/index.ts, and src/server/routes/workspaces.ts, which legitimately named-import other, non-guarded exports from the same module files. Resolved by gating named-import clauses on GUARDED_IDENTIFIERS presence (as before) while gating the opaque forms (namespace/default/side-effect/dynamic import/require) on specifier match alone, since those forms have no statically-visible identifier to filter on. This closes the bypass while keeping the zero-offenders acceptance criterion intact.\n\n#### Follow-Up Items\nNone beyond the decisions above — no additional code smells, dead code, or unrelated debt was encountered in the touched file.",
+          "loc": "src/tests/workspace-artifacts-chokepoint.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:26:39Z",
+      "completed_at": "2026-09-29T13:28:12Z",
+      "duration_ms": 93000,
+      "summary": [
+        "Verified WP-001's replacement of the choke-point scan's identifier-inside-named-import detection with referencesGuardedModule() module-specifier detection. Build clean (npx tsc --noEmit), full regression suite green (1118/1118, no reduction from baseline), and all 4 AC directly confirmed: all 6 synthetic-fixture import shapes plus the negative control pass (13/13 in workspace-artifacts-chokepoint.test.js); main scan and allowlist check share the single referencesGuardedModule() function with no duplicated specifier-matching logic; live src/ scan reports zero offenders with TEMPORARY_EXCEPTIONS empty. Edge-case stress testing surfaced two out-of-scope bypass shapes (barrel re-exports and computed/template-literal dynamic import specifiers) that are not caught by the new detection — recorded as a medium-priority coverage-gap observation for potential future hardening, not a blocker since neither was part of this WP's stated AC."
+      ],
+      "metrics": {
+        "tests_passed": 1118,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-29T13:28:12Z",
+          "note": "Barrel re-export syntax (`export { x } from 'guarded.js'`, `export * from 'guarded.js'`) and computed/template-literal dynamic import specifiers both evade referencesGuardedModule() detection. Out of this WP's AC scope, but worth a follow-up WP if barrel re-exports of these modules become a real risk.",
+          "loc": "src/tests/workspace-artifacts-chokepoint.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:32:09Z",
+      "completed_at": "2026-09-29T13:32:48Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Audited src/tests/workspace-artifacts-chokepoint.test.ts across all 14 areas. No verdict-affecting findings. Security sign-off: PASS. The WP is a build-time/test-time static-analysis guard operating on the repository's own trusted source tree with no attacker-reachable surface (no untrusted input, no network, no secrets, no authN/authZ, no production runtime path)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/tests/workspace-artifacts-chokepoint.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:32:48Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. referencesGuardedModule() and its regex-based detection operate exclusively on the repository's own source tree (trusted, non-adversarial input) at test time, with no runtime production exposure, no network I/O, no secrets, and no authN/authZ surface. Synthetic-fixture tests correctly use fs.mkdtempSync with both finally-block and process.on('exit') cleanup, consistent with project convention."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:34:16Z",
+      "completed_at": "2026-09-29T13:35:04Z",
+      "duration_ms": 48000,
+      "summary": [
+        "Reviewed 1 file (src/tests/workspace-artifacts-chokepoint.test.ts). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. The shared referencesGuardedModule() function correctly implements the two-tier detection strategy (identifier-gated for named imports, specifier-gated for opaque forms), is used identically by both the main scan and the allowlist-entry check with no duplicated logic, and is proven by synthetic fixtures covering every import shape in the AC plus a negative control. Verified against source: no overlap/false-positive risk between the opaque-form regexes and named-import clauses, substring specifier matching is safe given current guarded module names, and the retained namedGuardedIdentifiers() helper is correctly scoped to message enrichment only, never gating the assertion. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/tests/workspace-artifacts-chokepoint.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:35:04Z",
+          "note": "[documentation-forward] The specifier-vs-identifier dual detection strategy in referencesGuardedModule() (src/tests/workspace-artifacts-chokepoint.test.ts) is a reusable pattern for source-level choke-point guard tests, but isn't captured anywhere in docs/agents/project-manifest/constraints.md's test-pattern conventions. Consider adding a short entry describing when to gate on identifier presence vs. module specifier alone, so future choke-point guards for other orchestrators follow the same template."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:36:58Z",
+      "completed_at": "2026-09-29T13:38:09Z",
+      "duration_ms": 71000,
+      "summary": [
+        "Addressed the code-review's documentation-forward item by adding a \"Choke-Point Guard Tests\" entry to constraints.md's Test Conventions section, documenting the identifier-vs-specifier dual-gating pattern (referencesGuardedModule()/namedGuardedIdentifiers()) established in this WP so future choke-point guards for other orchestrators can follow the same template. While verifying that entry against api-surface.md's existing description of the allowlist-entry validity check, found and fixed a stale passage that still described the check as requiring \"a named import of at least one guarded identifier\" — updated it to describe the new referencesGuardedModule() module-specifier detection and cross-referenced the new constraints.md entry. No context.yaml-sourced documents required regeneration: both edits are to hand-authored docs/agents/project-manifest files, not to source-tree content that CTX generates from."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:38:09Z",
+          "note": "Added Choke-Point Guard Tests entry to constraints.md addressing the reviewer's documentation-forward item.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-29T13:38:09Z",
+          "note": "Fixed stale wording in api-surface.md describing the allowlist-entry check's old identifier-only detection mechanism.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T13:38:09Z",
+  "last_updated": "2026-09-29T13:38:09Z"
+}

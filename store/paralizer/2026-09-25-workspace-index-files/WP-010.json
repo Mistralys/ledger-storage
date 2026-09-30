@@ -1,0 +1,207 @@
+{
+  "work_package_id": "WP-010",
+  "title": "Wire the Choke-Point into Live Lifecycle Routes",
+  "description": "**Plan Context:** See shared Plan Context above.\n\n**Description:** Call the artefact choke-point directly from the six live HTTP handlers that mutate workspace/project/repository-link data today with no filesystem side effects, so the artefact set stays consistent with what a user can actually do through the API — without adopting any of the destructive behaviour the full orchestrator classes would bring.\n\n**Scope:**\n- `src/server/routes/projects.ts` L31–L34 — extend `registerProjectRoutes()` to `(router, projectManager, workspaceArtifacts, errorLogManager)`\n- `src/server/index.ts` L134 — update the `registerProjectRoutes()` call site\n- `src/server/routes/workspaces.ts` — `DELETE /api/projects/:id/workspaces/:wid` (L285–L300), `PUT …/workspaces/:wid/rename` (L247–L280)\n- `src/server/routes/projects.ts` — `DELETE /api/projects/:id` (L227–L235), `PUT /api/projects/:id/rename` (L187–L221), `POST /api/projects/:id/repositories` (L245–L279), `DELETE /api/projects/:id/repositories/:repoId` (L283–L297)\n\n**Deliverables:**\n- `registerProjectRoutes()` signature widened to accept `workspaceArtifacts` and `errorLogManager`, wired once in `src/server/index.ts`\n- Each of the six handlers above calls the matching choke-point method (`removeWorkspace`, `regenerateWorkspace`/`removeWorkspace` pair for rename, `regenerateProject`) after its existing manager call succeeds and before the response is sent\n- Every added call is wrapped: a failure appends an `ErrorLogManager` entry with `Severity: 'warning'`, `Source: 'workspace-index'`, then the handler continues to its normal response\n- No handler gains clone-folder deletion, on-disk folder renaming, or cloning\n- Route-level test extensions in `src/server/__tests__/routes/workspaces.test.ts` and `projects.test.ts` driving the registered handlers through `mock-http.ts` (not orchestrator-class tests), including AC-20 contract-preservation tests with a throwing orchestrator stub\n\n**Estimated Complexity:** High\n\n**Rationale:** Migrating the orchestrator classes (WP-07) stops artefact knowledge existing in two places, but changes nothing a user can reach — the six lifecycle operations a user can actually trigger over HTTP call data-layer managers directly today and do no filesystem work at all. Calling the choke-point from the live handlers is what makes the artefact set actually consistent, and is deliberately bounded to artefact reconciliation only: the handlers gain `.code-workspace` and index-file regeneration/removal and nothing else.\n\n**Rejected Approaches:** Wiring the full `WorkspaceOrchestrator`/`ProjectOrchestrator`/`RepositoryOrchestrator` lifecycle methods into these routes for the first time — rejected because their delete/rename methods also destroy clone folders and move directories on disk, which are real product decisions about user data smuggled in under an index-file feature, with a much larger regression surface. Leaving the routes alone and narrowing AC-12 to the two already-reachable paths — rejected because it would ship an index that goes stale on the most common operations, defeating the plan's purpose.\n\n**Notes:** Depends on WP-07 (the orchestrator must exist and be instantiated in `src/server/index.ts` before these registrars can receive it). This WP and WP-09 both edit `routes/workspaces.ts`'s and `routes/projects.ts`'s `PUT` handlers and `routes/projects.ts`'s handlers generally — WP-08 adds calls to the six *lifecycle* (delete/rename/link/unlink) handlers, WP-09 adds calls to the three *metadata-edit* (`PUT`) handlers; the two sets of handlers do not overlap, but both WPs touch the same route files, so the Dependency Sequencer should confirm ordering (this WP's `registerProjectRoutes()` signature change is itself a precondition for WP-09's `PUT /api/projects/:id` case, per AC-13). The rename handlers' pre-existing metadata/filesystem divergence (on-disk folder keeps its old name) is intentionally left as-is here and surfaces instead as a `workspace-index-missing` health issue (WP-11) — reconciling that divergence is Out of Scope for this plan.\n\n**Code Observations:** All six handlers today call only data-layer managers with no `fs` calls (`workspace.manager.ts` L197–L275 confirmed no `fs` calls for `remove()`/`rename()`) [brief]. `registerProjectRoutes(router, projectManager)` currently has no `ErrorLogManager` parameter, unlike its two sibling registrars [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Exercised through the live HTTP routes (POST …/setup, DELETE …/workspaces/:wid, PUT …/workspaces/:wid/rename, DELETE /api/projects/:id, PUT /api/projects/:id/rename, POST /api/projects/:id/repositories, DELETE /api/projects/:id/repositories/:repoId, POST …/regenerate-workspace-file), no .code-workspace file and no index file survives for a workspace or project that no longer exists, and no index lists a repository the project no longer references. Orchestrator-class tests alone do not satisfy this criterion.",
+      "met": true
+    },
+    {
+      "criterion": "The added artefact calls do not change any live handler's observable contract — status codes, response bodies, and the STABLE-workspace rejection are identical before and after — and no handler gains clone-folder deletion, folder renaming, or cloning. A failure inside an added artefact call is logged as Severity: 'warning' and the handler still returns its normal success response.",
+      "met": true
+    },
+    {
+      "criterion": "registerProjectRoutes() receives an ErrorLogManager, matching registerRepositoryRoutes()/registerWorkspaceRoutes().",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:01:57Z",
+      "completed_at": "2026-09-25T16:11:12Z",
+      "duration_ms": 555000,
+      "summary": [
+        "Wired the WorkspaceArtifactsOrchestrator choke-point into the six live HTTP handlers that mutate workspace/project/repository-link data with no prior filesystem side effects: DELETE and PUT-rename on /api/projects/:id/workspaces/:wid, and DELETE, PUT-rename, POST-link-repository, and DELETE-unlink-repository on /api/projects/:id. registerProjectRoutes() now requires workspaceArtifacts and errorLogManager, matching its sibling registrars, and the call site in src/server/index.ts was updated accordingly. Every added choke-point call runs after its triggering manager call succeeds and is wrapped so a failure logs a Severity: 'warning' entry (Source: 'workspace-index') without altering the handler's own response, verified via throwing-stub AC-20 contract-preservation tests. No handler gained clone-folder deletion, on-disk folder renaming, or cloning."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/projects.test.ts",
+          "src/server/__tests__/routes/workspaces.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "registerProjectRoutes() now requires workspaceArtifacts and errorLogManager as non-optional params, matching registerWorkspaceRoutes()'s required errorLogManager (rather than registerRepositoryRoutes()'s optional one), since every lifecycle handler in projects.ts needs both dependencies unconditionally and AC-3 requires sibling parity.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "DELETE /api/projects/:id captures projectManager.getById(projectId) before calling remove(), since the workspace list needed to clean up every workspace's artefact set is unavailable once the project's data file is deleted; remove() itself still performs the sole not-found check.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "POST /api/projects/:id/repositories and DELETE .../repositories/:repoId both call workspaceArtifacts.regenerateProject(projectId) rather than a per-workspace loop, since regenerateProject() already iterates all of a project's workspaces internally and a repo link/unlink changes every workspace's artefact set.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "PUT rename handlers (workspace and project) call regenerateWorkspace(newId)/removeWorkspace(oldId) directly without the RegenerateWorkspaceOverrides.workspaceMeta override, unlike WorkspaceOrchestrator.renameWorkspace() — because these routes' underlying manager.rename() calls are data-layer only (no on-disk folder move), the renamed metadata already exists under the new ID by the time the choke-point runs.",
+          "loc": "src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "workspaces.ts's DELETE and PUT-rename handlers now destructure params['id']/params['wid'] into named locals up front, matching the existing convention in the setup/health/launch handlers further down the same file.",
+          "loc": "src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:11:12Z",
+          "note": "No further observations beyond those above — remaining edits (test buildSut updates, the index.ts call-site change) are mechanical wiring with no additional code smells or debt.",
+          "loc": "src/server/index.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:22:57Z",
+      "completed_at": "2026-09-25T16:29:49Z",
+      "duration_ms": 412000,
+      "summary": [
+        "Verified the choke-point wiring into the six live lifecycle HTTP handlers (workspace delete/rename, project delete/rename/link-repo/unlink-repo) plus the registerProjectRoutes() signature widening. Build is clean (tsc --noEmit), and all 1079 project tests pass, including the AC-20 throwing-stub contract-preservation tests for every handler and the STABLE-rejection short-circuit test. Manually confirmed via a temporary (reverted) test that DELETE /api/projects/:id correctly iterates and calls removeWorkspace for every workspace on a multi-workspace project, continuing past a per-workspace choke-point failure and logging one warning per failure. All three acceptance criteria are met."
+      ],
+      "metrics": {
+        "tests_passed": 1079,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:29:49Z",
+          "note": "Build check passed: tsc --noEmit clean.",
+          "loc": "src/server/routes/projects.ts, src/server/routes/workspaces.ts, src/server/index.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:29:49Z",
+          "note": "DELETE /api/projects/:id has no test seeding a multi-workspace project; only STABLE-only projects are tested for this handler. I manually verified (via a temporary, reverted test) that the loop correctly calls removeWorkspace once per workspace and continues past a per-workspace failure, logging one warning per failed workspace, but a permanent test would be a good addition for regression safety.",
+          "loc": "src/server/__tests__/routes/projects.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:29:49Z",
+          "note": "Unrelated to this WP: npm run test:gui currently has one pre-existing failing test (api.repositories.credentialOptions in gui/public/js/api.config.test.mjs), from GUI/repository-description work in another in-progress WP, not touched by WP-010's server-side route changes. Flagging for awareness; out of scope for this WP's QA gate since WP-010 modifies no GUI files."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:33:48Z",
+      "completed_at": "2026-09-25T16:34:58Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Reviewed all 3 modified source files (projects.ts, workspaces.ts, index.ts) plus their test extensions. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The choke-point wiring correctly follows the \"manager call succeeds first, then artefact call is best-effort with warning-severity logging\" contract in all six handlers; the STABLE-workspace rejection short-circuits before any choke-point call is reached (confirmed by a dedicated test); registerProjectRoutes() now takes workspaceArtifacts and errorLogManager matching its sibling registrars. tsc --noEmit is clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/projects.test.ts",
+          "src/server/__tests__/routes/workspaces.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:34:58Z",
+          "note": "No blocking issues found. The logArtifactWarning() helper cleanly centralizes the warning-log pattern in both projects.ts and workspaces.ts, avoiding six duplicated try/catch blocks."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:34:58Z",
+          "note": "QA already flagged (in their pipeline) a coverage gap: DELETE /api/projects/:id has no permanent test seeding a multi-workspace project, only manually verified. This is a test coverage nice-to-have, not a blocking issue — the manual verification confirmed correct behavior and the existing STABLE-only test covers the single-workspace path."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-25T16:36:34Z",
+      "completed_at": "2026-09-25T16:41:05Z",
+      "duration_ms": 271000,
+      "summary": [
+        "Updated rest-api.md's Projects/Workspaces tables with per-row artefact-reconciliation notes and a new 'Artefact Reconciliation (Lifecycle Routes)' subsection describing the best-effort, warning-log-on-failure semantics of the six newly-wired lifecycle routes. Updated api-surface.md's registerProjectRoutes() signature and the WorkspaceArtifactsOrchestrator prose note to reflect that live routes now call the choke-point directly. Confirmed data-flows.md and README.md needed no further changes. Delegated to the CTX Architect subagent, which found the generated .context/ output was stale relative to both the source and manifest doc edits, re-ran ctx generate, and verified the new content in .context/project-manifest.md and .context/modules/server/architecture-routes.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/project-manifest.md",
+          ".context/modules/server/architecture-routes.md",
+          ".context/modules/server/architecture-core.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T16:41:05Z",
+          "note": "Documentation pass complete. All observations recorded incrementally via ledger_add_observation (doc-stale on rest-api.md/api-surface.md; improvement confirming data-flows.md/README.md needed no further changes)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-25T16:41:05Z",
+  "last_updated": "2026-09-25T16:41:05Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-25T16:11:12Z",
+      "notes": [
+        "All 1072 project tests pass and `tsc --noEmit` is clean. QA should specifically exercise: (1) the rename pair (regenerateWorkspace then removeWorkspace) ordering under the new vs old ID for both workspace- and project-rename, (2) that the STABLE-workspace rejection short-circuits before any choke-point call (verified in a dedicated test), and (3) that a failing choke-point call never changes a handler's status code or body while still appending exactly one warning-severity log entry. Note per the plan's Notes section: the setup and regenerate-workspace-file POST routes are intentionally out of this WP's scope (covered by WP-07/WP-12 respectively) even though AC-12's route list mentions them."
+      ]
+    }
+  ]
+}

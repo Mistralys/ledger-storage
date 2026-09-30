@@ -1,0 +1,432 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Repository Modal Component",
+  "description": "**Plan Context:** Convert the Repositories screen's \"Add Repository\" inline form and per-row inline Name editing into a single, reusable modal component (`repository-modal.js`) supporting both create and edit modes, with the credential field available in both modes and the repository URL editable in edit mode (ID remains read-only).\n\n**Description:** Create the new `repository-modal.js` component exposing `showRepositoryModal({ mode, repo })`, built on the shared modal shell, supporting both create and edit modes with URL/Name/ID/Credential fields, a debounced URL-change credential re-fetch, and a submit-in-flight busy guard.\n\n**Scope:**\n- `gui/public/js/components/repository-modal.js` (new)\n- `gui/public/js/components/repository-modal.test.mjs` (new)\n- `gui/public/css/styles.css` (`.modal--form` modifier class)\n- `docs/agents/project-manifest/gui-frontend.md` (Reusable Components table)\n- `docs/agents/project-manifest/api-surface.md` (`showRepositoryModal` entry)\n- `.context/project-folder-structure.md` (regenerated via `ctx generate`)\n\n**Deliverables:**\n- `showRepositoryModal({ mode, repo }): Promise<Repository>`, built on `createModalShell` with `className: 'modal--form'`, `titleText` \"Add Repository\"/\"Edit Repository\", `onCancel` rejecting with `Error('User cancelled')`.\n- Form fields via `createFormField()`: URL (required, editable both modes), Name (optional both modes), ID (editable in create mode, disabled and excluded from the edit-mode payload), Credential (select, scaffolded with a \"None\" option and repopulated after each fetch).\n- On mount: edit mode fetches `credentialOptionsForUrl(repo.url)` and applies the stored-value/single-auto-match/None priority; create mode skips the initial fetch; `shell.mount(urlField)` gives the URL input initial focus in both modes.\n- Debounced (~400ms) `input` listener on the URL field, active in both modes, re-fetching and rebuilding the credential select's options.\n- Submit handler: `validateRequired(form, ['url'])`; `shell.setBusy(true)` plus disabling Submit/Cancel for the duration of the call(s); create path calls `api.repositories.create()` then `normaliseRepo()`, followed by `updateCredential()` when a credential is selected; edit path calls `api.repositories.update(repo.id, { name, url })` then `updateCredential()` only when the selection changed from the original; a single `resolvedRepo` variable is reassigned as later calls succeed; failures re-enable Submit/Cancel/Escape/backdrop-click, show a toast, and keep the modal open.\n- `.modal--form` CSS modifier class (560–600px max-width) scoped to this modal only.\n- `repository-modal.test.mjs` covering both modes' field pre-fill, validation, submit paths, debounced re-fetch, cancel/escape/backdrop, busy-gating, and focus behavior.\n- `gui-frontend.md` and `api-surface.md` updated with the new component; `ctx generate` re-run to refresh `project-folder-structure.md` now that both new component files (this WP's and WP-05's) exist on disk.\n\n**Estimated Complexity:** High\n\n**Rationale:** A single component serving both create and edit modes is chosen over two separate components because the modes share four of four fields, differing only in which fields are disabled and which values are pre-filled — matching the codebase's existing preference for one parameterized implementation (`createFormField()` itself serves many field types) over near-duplicate variants. The credential dropdown sources from the new URL-keyed endpoint in both modes so one code path always matches against \"whatever URL is currently in the form,\" correctly refreshing options after an in-modal URL edit, which a by-ID-only approach could not do before a save round-trip.\n\n**Rejected Approaches:** Two separate components (`add-repository-modal.js` / `edit-repository-modal.js`) were considered and rejected — they would duplicate field-building, credential-matching, and submit-retry logic almost entirely. Reusing the existing by-ID credential-options endpoint for edit mode only, and skipping credential matching in create mode, was rejected because it cannot match credentials before a repository exists. A caller-performs-the-API-call submit design (modal resolves immediately on click, caller does the network call) was rejected because it would close the modal and discard typed input before knowing whether the call succeeded — a regression from `buildAddRepoSection`'s existing keep-open-on-error behavior.\n\n**Notes:** Depends on WP-05 (modal shell), WP-04 (API client's `credentialOptionsForUrl` and normalized `updateCredential`), and WP-02 (`PUT /:id` must accept `url` for edit-mode saves to take effect). Not strictly dependent on WP-06, but WP-06's confirm-dialog regression tests are the first proof the shell design works for a real consumer — flag to the Sequencer that WP-06 completing first reduces risk even though it is not a hard technical dependency. High complexity is justified by the breadth of a single component's responsibilities (dual-mode field construction, debounced async re-fetch, multi-call submit sequencing, busy-gating), all defined together in the plan's own step 12 as one unit; splitting create-mode and edit-mode logic into separate WPs is not viable since both share the same code paths and fields, parameterized only by `mode`.\n\n**Code Observations:** [brief] `createFormField()` (`form-helpers.js` L84-98) requires all four positional parameters in order and has no `disabled` option in its `opts` — a disabled control must be set via `.disabled = true` after construction, which the ID field in edit mode relies on. [brief] `createFormField()`'s select branch (L108-135) returns a live, mutable `<select>` node that callers may `querySelector` and freely clear/rebuild — confirmed by the Plan Architect Reviewer, this is why the credential field can be scaffolded via `createFormField` and then repopulated directly on each fetch without changing `form-helpers.js` itself. [brief] `normaliseRepo()` (`utils/normalise.js` L24-31) is the established raw-PascalCase-to-camelCase conversion already used identically in `repositories.js`'s `renderRepoTable()` — reused here for the create-path response.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004",
+    "WP-005",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Create mode: an empty URL fails validateRequired and blocks submit.",
+      "met": true
+    },
+    {
+      "criterion": "Create mode: a successful submit calls api.repositories.create(), and when a credential was selected, follows with api.repositories.updateCredential() using the created repository's ID.",
+      "met": true
+    },
+    {
+      "criterion": "Edit mode: fields are pre-filled from the passed repo (URL and Name editable, ID disabled); submit calls api.repositories.update(repo.id, { name, url }), and calls updateCredential() only when the selection changed from repo.credentialId ?? ''.",
+      "met": true
+    },
+    {
+      "criterion": "Changing the URL field in either mode triggers a debounced re-fetch of credentialOptionsForUrl() and repopulates the select, re-applying the stored/auto-match/None priority.",
+      "met": true
+    },
+    {
+      "criterion": "Cancel, Escape, and backdrop-click reject the modal's Promise without any API call, in both modes.",
+      "met": true
+    },
+    {
+      "criterion": "While create()/update()/updateCredential() is in flight, Submit, Cancel, Escape, and backdrop-click are all disabled/no-op; a rejected call re-enables all four, shows an error toast, and keeps the modal open without resolving/rejecting the Promise.",
+      "met": true
+    },
+    {
+      "criterion": "A rejected updateCredential() call following a successful create()/update() still resolves the modal's Promise with the pre-credential-update resolvedRepo and shows an error toast, rather than being treated as a fatal failure.",
+      "met": true
+    },
+    {
+      "criterion": "On open, the URL field (not a button) receives initial focus in both modes; Tab/Shift+Tab cycles only among the form's own fields and Submit/Cancel buttons; closing the modal restores focus to the element that opened it.",
+      "met": true
+    },
+    {
+      "criterion": "gui-frontend.md and api-surface.md document the new component, and project-folder-structure.md is regenerated to include the two new component files.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:15:57Z",
+      "completed_at": "2026-09-08T12:30:17Z",
+      "duration_ms": 860000,
+      "summary": [
+        "Created gui/public/js/components/repository-modal.js exposing showRepositoryModal({ mode, repo }), a single component serving both create and edit flows on the shared modal-shell.js primitive (className: 'modal--form').",
+        "Fields built via createFormField(): URL (required, editable both modes), Name (optional, editable both modes), ID (editable in create mode; disabled via post-construction .disabled = true and excluded from the edit-mode update() payload), and a Credential <select> scaffolded with a 'None' option and repopulated on every credentialOptionsForUrl() fetch.",
+        "Credential selection applies a fixed stored-value/single-auto-match/None priority (computeSelectedCredentialId), where the stored value is repo.credentialId ?? '' in edit mode and '' in create mode, held constant for the modal's lifetime.",
+        "Edit mode fetches credentialOptionsForUrl(repo.url) once on mount; create mode skips the initial fetch. Both modes debounce (400ms) a re-fetch/rebuild of the select on URL input changes.",
+        "Submit sequencing reassigns a single resolvedRepo variable as each call succeeds: create() -> normaliseRepo() -> optional updateCredential(); update(repo.id, { name, url }) -> normaliseRepo() -> optional updateCredential() when the selection changed from the stored value. A rejected updateCredential() is caught independently (toast + still resolves with the pre-credential-update repo); a rejected primary call re-enables Submit/Cancel/Escape/backdrop-click, shows a toast, and keeps the modal open.",
+        "Added .modal--form CSS modifier (560-600px width) to gui/public/css/styles.css, scoped to this modal only.",
+        "Updated gui-frontend.md and api-surface.md with the new component's documentation, and re-ran ctx generate to refresh project-folder-structure.md (and other manifest docs) with the two new component files."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs",
+          "gui/public/css/styles.css",
+          "docs/agents/project-manifest/gui-frontend.md",
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/project-folder-structure.md",
+          ".context/project-manifest.md",
+          ".context/project-overview.md",
+          ".context/project-contributing.md",
+          ".context/modules/gui/architecture-components.md",
+          ".context/modules/gui/architecture-core.md",
+          ".context/modules/gui/architecture-views.md",
+          ".context/modules/gui/file-structure.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 287,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:30:17Z",
+          "note": "No additional observations beyond what was already recorded via ledger_add_observation during implementation (see the rebuildCredentialSelect()/clearElement() duplication note in gui/public/js/components/repository-modal.js). The rest of the touched files (styles.css, docs) are clean and consistent."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:31:34Z",
+      "completed_at": "2026-09-08T12:35:47Z",
+      "duration_ms": 253000,
+      "summary": [
+        "Build check: npx tsc --noEmit is clean, no errors.",
+        "AC verification: all 9 acceptance criteria verified against repository-modal.test.mjs's 19 tests (all pass) plus manual code review of showRepositoryModal(), rebuildCredentialSelect(), and modal-shell.js's setBusy()/onKeydown()/onOverlayClick(). Documentation ACs (gui-frontend.md, api-surface.md, project-folder-structure.md) confirmed updated with the new component.",
+        "Regression: ran the entire gui/public/js test suite (node --test 'gui/public/js/**/*.test.mjs') — 287/287 pass, matching the Developer's reported metric. No regressions.",
+        "Edge-case stress test: (1) confirmed rapid triple-click on Submit is safely guarded to a single create() call via ad-hoc reproduction (not a bug, but flagged as an untested-but-correct coverage gap). (2) Found and reproduced a genuine race condition in refreshCredentialOptions() — out-of-order debounced-fetch responses across two full debounce cycles can let a stale response overwrite a fresher one in the credential select, with no request-sequencing guard in place. Not covered by any AC or test; not a hard AC violation, so does not block PASS, but flagged as a medium-priority bug for follow-up."
+      ],
+      "metrics": {
+        "tests_passed": 287,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:32:38Z",
+          "note": "Build (tsc --noEmit) is clean and all 19 tests in repository-modal.test.mjs pass, covering AC1-AC8 explicitly by name. No AC gaps found in the test file's own coverage.",
+          "loc": "gui/public/js/components/repository-modal.test.mjs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:33:04Z",
+          "note": "Full GUI test suite regression run: 287/287 tests pass across all component/view test files, matching the Developer's reported metric. No regressions detected from the repository-modal.js addition or styles.css/docs changes.",
+          "loc": "gui/public/js/"
+        },
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-09-08T12:35:26Z",
+          "note": "Confirmed via ad-hoc reproduction: refreshCredentialOptions() has no request-sequencing guard (no AbortController/generation counter). If a URL edit triggers a debounced fetch that is slow, then a later URL edit triggers a second debounced fetch that resolves faster, the earlier (now-stale) response can arrive after and overwrite the select with options for a URL the user no longer has typed. Debounce mitigates the common rapid-typing case but does not prevent this out-of-order-response race across two full debounce cycles. Not covered by any AC or test. Recommend a monotonically-incrementing request token compared at resolution time to discard stale responses.",
+          "loc": "gui/public/js/components/repository-modal.js#refreshCredentialOptions"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:35:26Z",
+          "note": "Verified via ad-hoc script that rapid triple-click on Submit only produces one api.repositories.create() call (setBusy(true) runs synchronously before the first await, disabling the button before subsequent clicks are processed) — behavior is correct, but this is not covered by an explicit test in repository-modal.test.mjs, unlike other view test files (e.g. workspace-detail.test.mjs has an explicit \"rapid double-click ... only fires one API call\" test). Recommend adding an equivalent explicit regression test here.",
+          "loc": "gui/public/js/components/repository-modal.test.mjs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:36:20Z",
+      "completed_at": "2026-09-08T12:38:12Z",
+      "duration_ms": 112000,
+      "summary": [
+        "Audited gui/public/js/components/repository-modal.js, repository-modal.test.mjs, form-helpers.js, modal-shell.js, api.js's repositories methods, and normalise.js against all 14 audit areas (OWASP A01–A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns). No Critical, High, or Medium severity findings. All select-populated fields use textContent (no innerHTML/XSS sink); all identifier interpolations into API paths go through encodeURIComponent(); server masks credential tokens before they ever reach the client; no new dependencies, no new endpoints, no crypto/auth surface touched by this WP. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs",
+          "gui/public/js/components/form-helpers.js",
+          "gui/public/js/components/modal-shell.js",
+          "gui/public/js/api.js",
+          "gui/public/css/styles.css",
+          "docs/agents/project-manifest/gui-frontend.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:38:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. A03 (Injection/XSS): confirmed all credential-select population uses textContent, never innerHTML. A01/A05/A06/A07/A09/A10: no corresponding surface in the changed files (client-only GUI component, no new endpoints, no new dependencies, no auth/crypto touched). The pre-existing race condition in refreshCredentialOptions() flagged by QA was independently assessed and is not attacker-exploitable (no privilege escalation path, requires the trusted local backend's own responses to arrive out of order) — recorded as a Low observation rather than a blocking finding."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "FAIL",
+      "started_at": "2026-09-08T12:39:16Z",
+      "completed_at": "2026-09-08T12:41:58Z",
+      "duration_ms": 162000,
+      "summary": [
+        "Reviewed repository-modal.js, repository-modal.test.mjs, styles.css, and the doc updates (gui-frontend.md, api-surface.md). 1 Blocking issue: refreshCredentialOptions() has no request-sequencing guard, so out-of-order debounced-fetch responses can silently overwrite a fresher credential selection with a stale one (confirmed reproducible: fetch for an earlier URL that resolves slower than a fetch for a later URL wins and clobbers the select). This is a genuine correctness bug (wrong credential can be silently attached to a repository on submit), not just a hypothetical edge case — QA reproduced it and Security independently assessed it as non-exploitable but real, both deferring the blocking/non-blocking call to code review. 1 Fix-Forward applied (clearElement() dedup). FAIL — routes to Developer for rework."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs",
+          "gui/public/css/styles.css",
+          "docs/agents/project-manifest/gui-frontend.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 1
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:41:58Z",
+          "note": "rebuildCredentialSelect() used an inline `while (selectEl.firstChild) selectEl.removeChild(selectEl.firstChild)` loop instead of the project's established clearElement() utility (utils/dom.js), which every other view/component in the codebase uses for DOM clearing per the documented convention. Added the import and replaced the inline loop with clearElement(selectEl). Non-behavioral — verified via tsc --noEmit and the full repository-modal.test.mjs suite (19/19 pass).",
+          "loc": "gui/public/js/components/repository-modal.js"
+        },
+        {
+          "type": "logic-bug",
+          "priority": "high",
+          "timestamp": "2026-09-08T12:41:58Z",
+          "note": "BLOCKING: refreshCredentialOptions() (repository-modal.js) has no request-sequencing guard (no generation counter / AbortController). Reproduction: user edits URL to A (debounce fires, slow fetch starts), then edits URL to B before A's fetch resolves (debounce fires, fast fetch starts and resolves first, correctly selecting B's credential) — then A's stale, slower response arrives afterward and unconditionally overwrites the select back to A's (now-irrelevant) credential via rebuildCredentialSelect(). If the user submits without noticing the flip-back, the wrong credential is silently attached to the repository. This is a real logic bug reachable through ordinary use (correcting a mistyped URL, or any scenario where fetch latency varies by URL/host), not merely a theoretical race. QA reproduced this independently and Security assessed it as non-exploitable-but-real, both deferring the blocking decision to code review per the Reviewer's judgment on long-term correctness. Required fix: add a monotonically-incrementing request token/generation counter in refreshCredentialOptions(), captured before the await and compared against the current generation when the response resolves; discard (no-op) the rebuildCredentialSelect() call if the token is stale. Also add a regression test to repository-modal.test.mjs covering this out-of-order-response scenario (extending the existing AC4 test block), and, if convenient, the QA-flagged rapid-triple-click-on-Submit coverage gap (non-blocking, nice-to-have).",
+          "loc": "gui/public/js/components/repository-modal.js#refreshCredentialOptions"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:44:29Z",
+      "completed_at": "2026-09-08T12:46:31Z",
+      "duration_ms": 122000,
+      "summary": [
+        "Rework: fixed the code-review-blocking race condition in repository-modal.js's refreshCredentialOptions() by adding a monotonically-incrementing request token (credentialRequestId), captured before each await and compared at resolution time — a stale, out-of-order response now discards itself instead of overwriting the credential select with now-irrelevant options. Added a regression test reproducing the exact race the Reviewer/QA described, plus the QA-flagged (non-blocking) rapid-triple-click-on-Submit coverage-gap test. No other files needed changes; the clearElement() fix-forward the Reviewer already applied to this file remains untouched."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "refactor",
+          "priority": "high",
+          "timestamp": "2026-09-08T12:46:31Z",
+          "note": "Fixed the code-review-blocking race condition in refreshCredentialOptions() by adding a monotonically-incrementing credentialRequestId token, captured before the await and compared at resolution time; a stale response is now discarded instead of overwriting the select.",
+          "loc": "gui/public/js/components/repository-modal.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:46:31Z",
+          "note": "Added a regression test for the out-of-order debounced-fetch race (extends the AC4 block) and the QA-flagged rapid-triple-click-on-Submit coverage gap (extends AC6), both required/recommended by the code-review bounce.",
+          "loc": "gui/public/js/components/repository-modal.test.mjs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:47:00Z",
+      "completed_at": "2026-09-08T12:49:41Z",
+      "duration_ms": 161000,
+      "summary": [
+        "Rework re-verification: the code-review-blocking logic-bug (refreshCredentialOptions() out-of-order debounced-fetch race) is fixed via a monotonically-incrementing credentialRequestId token, captured before the await and compared at resolution time to discard stale responses.",
+        "Build check: npx tsc --noEmit is clean, no errors.",
+        "AC verification: re-ran repository-modal.test.mjs — 21/21 pass (up from 19), including the 2 new tests added during rework: the AC4 out-of-order-response regression test (exact repro from the code-review bounce) and the AC6 rapid-triple-click-on-Submit coverage-gap test QA flagged previously. All 9 acceptance criteria confirmed met.",
+        "Regression: full GUI suite (node --test 'gui/public/js/**/*.test.mjs') — 289/289 pass, matching the Developer's reported metric. No regressions from the token fix or the clearElement() fix-forward applied during code review.",
+        "Edge-case stress test: ad-hoc reproduction of (1) a 3-way out-of-order response race (beyond the 2-way case already covered by the regression test) — the token guard correctly keeps only the latest response; (2) a debounced fetch resolving after the modal is cancelled/closed — no throw, handled gracefully. No bugs found; the fix is robust."
+      ],
+      "metrics": {
+        "tests_passed": 289,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:49:41Z",
+          "note": "Rework verification confirms the previously-blocking logic-bug is resolved: credentialRequestId token correctly discards stale out-of-order responses, verified both by the Developer's new regression test and by independent 3-way-race and post-cancel ad-hoc reproduction. No new issues found."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:50:24Z",
+      "completed_at": "2026-09-08T12:51:34Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Re-audit of the code-review rework delta (repository-modal.js + repository-modal.test.mjs only, per Developer/QA handoff). All 14 audit areas re-swept. No Critical, High, or Medium severity findings. The credentialRequestId monotonic-counter fix in refreshCredentialOptions() is a plain client-local in-memory ordering guard with no external input and no cross-request/session state — introduces no new attack surface, and resolves the Low observation from the initial pass regarding the (non-exploitable) stale-response race. clearElement() usage (Reviewer's fix-forward) is the same pre-existing safe DOM-clearing utility, no new sink. No new dependencies, endpoints, auth/crypto surface, or PII handling introduced by this rework. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:51:34Z",
+          "note": "No verdict-affecting findings on the rework delta — all 14 audit areas swept; no Critical, High, or Medium issues identified. The refreshCredentialOptions() request-token fix and the clearElement() dedup were both assessed as introducing no new attack surface."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:52:18Z",
+      "completed_at": "2026-09-08T12:53:25Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Rework re-verification: re-reviewed the delta (repository-modal.js + repository-modal.test.mjs only) that addressed the prior code-review bounce. The blocking logic-bug (refreshCredentialOptions() out-of-order debounced-fetch race) is correctly fixed via a monotonically-incrementing credentialRequestId token captured before the await and compared at resolution time — stale responses are now discarded instead of overwriting the credential select. The regression test added (AC4, out-of-order response) exactly reproduces the bounced scenario and passes; the rapid-triple-click-on-Submit coverage-gap test (AC6) was also added as recommended. Verified independently: npx tsc --noEmit clean, repository-modal.test.mjs 21/21 pass. 0 Blocking issues. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/public/js/components/repository-modal.js",
+          "gui/public/js/components/repository-modal.test.mjs"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 21,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-verified-fix",
+          "priority": "high",
+          "timestamp": "2026-09-08T12:53:25Z",
+          "note": "Confirmed the code-review bounce (out-of-order debounced-fetch race in refreshCredentialOptions()) is resolved by the credentialRequestId monotonic token, captured before the await and compared at resolution to discard stale responses. Verified against the exact repro from the original bounce comment plus independent read of the resolution logic.",
+          "loc": "gui/public/js/components/repository-modal.js#refreshCredentialOptions"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:53:25Z",
+          "note": "Regression tests added during rework (AC4 out-of-order-response test, AC6 rapid-triple-click test) both correctly target the scenarios flagged during the bounce and QA's original coverage-gap note; no gaps remain.",
+          "loc": "gui/public/js/components/repository-modal.test.mjs"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-08T12:54:08Z",
+      "completed_at": "2026-09-08T12:55:19Z",
+      "duration_ms": 71000,
+      "summary": [
+        "Verified documentation for the Repository Modal Component was already accurately written during implementation and survived the code-review rework unchanged: gui-frontend.md (Reusable Components table + dedicated 'Repository Modal Component' section) and api-surface.md ('showRepositoryModal' entry) both correctly describe the component's params, fields, credential-selection priority, fetch timing/debounce, submit sequencing, and busy-gating.",
+        "Confirmed the .context/ files (project-folder-structure.md, project-manifest.md, modules/gui/architecture-components.md, modules/gui/file-structure.md) were correctly regenerated via ctx generate and list repository-modal.js and repository-modal.test.mjs.",
+        "No doc changes required for the code-review rework's credentialRequestId fix — it's an internal correctness guard with no observable behavior change to the documented debounce/fetch-timing contract.",
+        "Confirmed root README.md and gui/README.md have no stale references needing updates for this WP's scope; the old inline Add-Repository form in views/repositories.js is intentionally left untouched and undocumented-as-changed since its removal is scoped to WP-008, not WP-007."
+      ],
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T12:55:19Z",
+          "note": "No documentation gaps found — gui-frontend.md, api-surface.md, and all regenerated .context/ files already accurately reflect the final (post-rework) implementation of showRepositoryModal(). Confirmed WP-008 (not this WP) owns removing the old inline Add-Repository form from views/repositories.js and its related doc updates."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "code-review": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-09-08T12:55:19Z",
+  "last_updated": "2026-09-08T12:55:19Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-08T12:30:17Z",
+      "notes": [
+        "WP-008 (Repositories View: Modal Wiring & Inline-Form Removal) can now consume showRepositoryModal({ mode, repo }) from components/repository-modal.js. Note: repo.credentialId comparison for the edit-mode updateCredential() skip uses repo.credentialId ?? '' as a fixed baseline captured at modal-open time — pass the normalised repo object (via normaliseRepo()) when opening the modal from views/repositories.js so credentialId is already camelCased."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-08T12:35:47Z",
+      "notes": [
+        "Race condition in refreshCredentialOptions() (repository-modal.js): no request-sequencing guard means out-of-order debounced-fetch responses can display stale credential options. Recommend a request-token/generation-counter fix during code review or a follow-up WP, though it does not violate any stated AC."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-08T12:38:12Z",
+      "notes": [
+        "Security audit PASS — 0 blocking findings. The QA-flagged race condition in refreshCredentialOptions() (out-of-order debounced-fetch responses) was assessed as a data-integrity/logic issue, not a security vulnerability (no attacker-reachable exploitation path); recommend the Reviewer weigh in on whether it warrants a follow-up WP for the request-token fix QA proposed."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Developer",
+      "timestamp": "2026-09-08T12:41:58Z",
+      "notes": [
+        "Bounced for one Blocking fix: add a request-sequencing guard (generation counter compared at resolution time) to refreshCredentialOptions() in repository-modal.js to prevent stale out-of-order debounced-fetch responses from overwriting a fresher credential selection. See the code-review pipeline's 'logic-bug' comment for the full repro and required fix. A Fix-Forward (clearElement() dedup) was already applied and does not need rework."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-08T12:46:31Z",
+      "notes": [
+        "Addressed the code-review 'logic-bug' (high, blocking): refreshCredentialOptions() now guards against out-of-order debounced-fetch responses via a monotonically-incrementing request token compared at resolution time. Added a regression test reproducing the exact scenario from the bounce (a slower earlier-URL response arriving after a faster later-URL response must not overwrite the select), plus the non-blocking rapid-triple-click-on-Submit coverage gap QA flagged. The clearElement() fix-forward the Reviewer already applied was left untouched. Full GUI suite (289/289) and tsc --noEmit both clean."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-08T12:49:41Z",
+      "notes": [
+        "WP-007 QA re-pass complete after the code-review rework. The refreshCredentialOptions() request-sequencing fix (credentialRequestId token) is confirmed correct via the Developer's new regression test plus independent 3-way-race and post-cancel-resolution ad-hoc reproduction — no residual issues. Ready for Security Auditor / Reviewer re-verification of the delta (repository-modal.js + repository-modal.test.mjs only; no other files changed in this rework round)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-08T12:51:34Z",
+      "notes": [
+        "Re-audit of rework delta complete — PASS, 0 blocking findings. Only repository-modal.js and repository-modal.test.mjs changed since the initial security-audit PASS; the credentialRequestId token fix and clearElement() dedup introduce no new attack surface. Ready for Reviewer re-verification of the code-review bounce fix."
+      ]
+    }
+  ]
+}

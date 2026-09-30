@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-002",
+  "title": "URL-Keyed Credential-Options Endpoint",
+  "description": "**Plan Context:** Convert the Repositories screen's \"Add Repository\" inline form and per-row inline Name editing into a single, reusable modal component (`repository-modal.js`) supporting both create and edit modes, with the credential field available in both modes and the repository URL editable in edit mode (ID remains read-only).\n\n**Description:** Add a new `GET /api/repositories/credential-options?url=` endpoint that matches credentials by hostname extracted from an arbitrary URL (not requiring an existing repository record), extracting the filter/mask/`autoSelected` logic already used by the by-ID endpoint into a shared private helper reused by both handlers.\n\n**Scope:**\n- `src/server/routes/repositories.ts` (new route, shared helper extraction, route registration docblock)\n- `src/server/__tests__/routes/repositories.test.ts`\n- `docs/agents/project-manifest/rest-api.md` (new endpoint section)\n\n**Deliverables:**\n- Private helper `buildCredentialOptionsResponse(host: string | null, credentials: GitCredentialEntry[])` containing the filter/mask/`autoSelected` computation, called by both the new and the existing by-ID handlers.\n- New `GET /api/repositories/credential-options` route: 400 when the `url` query parameter is missing/empty; otherwise responds with `{ credentials, autoSelected? }` filtered by `extractHost(url)`, tokens masked via the `'***'` convention.\n- Updated route registration docblock table noting the new endpoint.\n- `rest-api.md` new section for `GET /api/repositories/credential-options` mirroring the by-ID endpoint's documented response shape and known-inconsistency callout.\n- Test coverage mirroring the five existing by-ID credential-options tests.\n\n**Estimated Complexity:** Low\n\n**Rationale:** A single shared helper serves both credential-matching handlers so the filter/mask/`autoSelected` computation cannot drift between the by-ID and by-URL code paths — the same one-code-path reasoning the plan applies to justify the URL-keyed endpoint's existence at all (matching credentials before a repository exists, and reacting live to in-modal URL edits).\n\n**Rejected Approaches:** Reusing the existing by-ID endpoint for edit mode only, and skipping credential matching in create mode until after the repository is created, was considered and rejected — the by-ID approach cannot match credentials before a repository exists (no ID yet), making \"credential field available from the start\" impossible for create mode, and it would leave edit-mode options stale until a save round-trip.\n\n**Notes:** Independent of WP-01/WP-02 — the plan's own Dependencies section notes this step \"can proceed in parallel with steps 1–3 (independent code path in the same file).\" Registration order relative to the by-ID route does not matter (different path-segment counts, verified against `extractParams()`'s segment-count short-circuit).\n\n**Code Observations:** [brief] `GET /:id/credential-options` (`repositories.ts` L326-400) contains the exact filter/mask/`autoSelected` logic to extract. [brief] `extractParams()` (`requestUtils.ts` L75-118) matches routes by exact path-segment count — `/api/repositories/credential-options` (3 segments) vs. `/api/repositories/:id/credential-options` (4 segments) differ, so registration order is a non-issue here, unlike the `/sources` vs. `/:id` precedent in `error-log.ts`. [brief] `extractHost` is already imported at module scope in `repositories.ts`, reusable without a new import.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "GET /api/repositories/credential-options?url= returns matching credentials with masked tokens, filtered by the URL's extracted host.",
+      "met": true
+    },
+    {
+      "criterion": "The response includes autoSelected only when exactly one credential matches the host; it is omitted for zero or multiple matches.",
+      "met": true
+    },
+    {
+      "criterion": "GET /api/repositories/credential-options returns 400 when url is missing or empty.",
+      "met": true
+    },
+    {
+      "criterion": "The existing GET /:id/credential-options handler's behavior is unchanged after being refactored onto the shared helper (regression test).",
+      "met": true
+    },
+    {
+      "criterion": "rest-api.md documents the new endpoint's query parameter, response shape, and masking convention.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-08T10:46:05Z",
+      "completed_at": "2026-09-08T10:49:59Z",
+      "duration_ms": 234000,
+      "summary": [
+        "Added GET /api/repositories/credential-options?url= endpoint matching credentials by hostname extracted from an arbitrary URL, without requiring an existing repository record. Extracted the filter/mask/autoSelected computation from the existing by-ID handler into a shared buildCredentialOptionsResponse() helper reused by both routes. Discovered and fixed a route-ordering collision the WP notes had missed: the new static route must be registered before GET /api/repositories/:id (same segment count, first-match-wins router) or it would be silently shadowed. Documented the new endpoint in rest-api.md and added matching test coverage plus a dedicated route-ordering regression test."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "high",
+          "timestamp": "2026-09-08T10:49:59Z",
+          "note": "The WP's Notes section claimed no route-ordering collision was possible because the new route differs in segment count from GET /:id/credential-options — but it missed the actual collision with GET /api/repositories/:id (plain get-one), which has the same 4-segment count and is registered earlier with :id as a wildcard. Registering the new static route after /:id would have silently shadowed it (first-match-wins router). Fixed by registering the new route before /:id, mirroring the /sources-before-/:id precedent already used in error-log.ts.",
+          "loc": "src/server/routes/repositories.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T10:49:59Z",
+          "note": "Added a dedicated regression test seeding a decoy repository with Id 'credential-options' to prove the static route wins over the :id wildcard at registration order. Cheap guard against a silent future regression.",
+          "loc": "src/server/__tests__/routes/repositories.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:23:51Z",
+      "completed_at": "2026-09-08T11:25:16Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Verified the URL-keyed credential-options endpoint. Build (tsc --noEmit) clean. All 5 AC confirmed via code inspection and existing test coverage: host-filtered masked credentials, autoSelected present only for exactly one match, 400 on missing/empty url, by-ID handler regression-safe via shared buildCredentialOptionsResponse() helper, and rest-api.md fully documents the new endpoint including query param, response shape, and SSH/non-HTTPS edge case. Route registration order verified correct (new static route registered before /:id, confirmed by dedicated regression test seeding a decoy repo with Id 'credential-options'). Full regression suite: 959/959 tests pass, 0 failures."
+      ],
+      "metrics": {
+        "tests_passed": 959,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:25:16Z",
+          "note": "All 5 target AC verified by reading code + existing tests. Full suite run: 959/959 tests pass, 0 failures.",
+          "loc": "src/server/__tests__/routes/repositories.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:25:16Z",
+          "note": "No dedicated test for a non-HTTPS (SSH/malformed) url= query value on the new endpoint, though behavior is correct by code inspection (extractHost returns null, treated as zero matches) and documented in rest-api.md. Pre-existing gap shared with the by-ID endpoint, not introduced by this WP.",
+          "loc": "src/server/__tests__/routes/repositories.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:27:57Z",
+      "completed_at": "2026-09-08T11:30:24Z",
+      "duration_ms": 147000,
+      "summary": [
+        "Audited 3 files (src/server/routes/repositories.ts new route + shared helper, src/server/__tests__/routes/repositories.test.ts, docs/agents/project-manifest/rest-api.md) across all 14 audit areas. No verdict-affecting findings. extractHost() only parses the url query param via WHATWG URL and does no server-side fetch (no SSRF), tokens are masked before response, no injection sinks, no new dependencies, no PII stored. Two Low observations recorded (app-wide no-auth posture; no audit-log entry on credential-options reads). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:30:24Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The new GET /api/repositories/credential-options endpoint only parses the url query param locally (WHATWG URL, try/catch) to extract a hostname for string-equality matching against configured credential hosts — it performs no server-side request to the supplied URL (no SSRF), returns masked tokens only, and introduces no new dependencies or injection sinks. Note: this WP's diff also touched PUT /api/repositories/:id (url support + host-incoherence auto-clear), but that code is scoped to WP-004's own security-audit pipeline, not audited here."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:52:33Z",
+      "completed_at": "2026-09-08T11:53:30Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Reviewed 3 files (repositories.ts, repositories.test.ts, rest-api.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The new GET /api/repositories/credential-options endpoint correctly reuses the extracted buildCredentialOptionsResponse() helper, matching the by-ID handler's behavior exactly with host-nullability as the only variance point. Route-registration-order hazard (static route vs GET /:id) was proactively identified, fixed, and covered by a dedicated regression test — not just a comment. Tests mirror the by-ID suite one-for-one plus the extra ordering regression. Documentation cross-references the shared-computation guarantee and repeats the known mask-format inconsistency callout consistently. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/routes/repositories.test.ts",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:53:30Z",
+          "note": "No Blocking or Fix-Forward findings — implementation cleanly extracts shared logic, correctly handles route-ordering, and documentation is consistent between the two credential-options endpoints."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-08T11:56:28Z",
+      "completed_at": "2026-09-08T11:57:02Z",
+      "duration_ms": 34000,
+      "summary": [
+        "No documentation changes needed. Verified rest-api.md's new \"GET /api/repositories/credential-options\" section (query param, 200/400 response shapes, SSH/non-HTTPS callout, shared-computation note, known token-mask-format inconsistency) against the actual implementation in src/server/routes/repositories.ts, including the buildCredentialOptionsResponse() shared helper and the route registration docblock table. All documentation is accurate, complete, and consistent with the by-ID endpoint's documentation style. Scope correctly limited to the credential-options endpoint per the Reviewer's handoff note — the PUT /:id url-support changes in this diff belong to WP-004."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-08T11:57:02Z",
+          "note": "No documentation observations — rest-api.md, the route registration docblock, and the buildCredentialOptionsResponse() JSDoc are current and consistent with the implementation. No gaps or staleness found."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-08T11:57:02Z",
+  "last_updated": "2026-09-08T11:57:02Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-08T10:49:59Z",
+      "notes": [
+        "New endpoint: GET /api/repositories/credential-options?url= — mirrors GET /:id/credential-options's response shape via a shared buildCredentialOptionsResponse() helper. Route registration order matters: the new static route is registered before GET /api/repositories/:id to avoid being shadowed (same segment count, first-match-wins router). rest-api.md documents the endpoint and cross-references the shared-computation guarantee. Tests: npm test (full suite, 953 tests pass, including a route-ordering regression test)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-08T11:25:16Z",
+      "notes": [
+        "QA PASS. Build clean, all AC met, 959/959 tests pass. No blocking issues found. Minor low-priority observation: neither the new nor the existing by-ID credential-options endpoint has a test for SSH/non-HTTPS url values (behavior is correct and documented, just untested) — optional follow-up, not a blocker."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-08T11:30:24Z",
+      "notes": [
+        "Security audit PASS, no blocking findings. Two Low observations logged (app-wide no-auth posture; no audit log on credential-options reads) — informational only, not blockers. Scope note: WP-002's git diff on repositories.ts also contains PUT /:id url-support changes belonging to WP-004 — those were not audited here and remain WP-004's security-audit responsibility."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-08T11:53:30Z",
+      "notes": [
+        "Code review PASS, no blocking findings, no fix-forward edits applied, no documentation gaps tagged. Shared buildCredentialOptionsResponse() helper cleanly serves both credential-options handlers. Route-ordering hazard (new static route vs GET /:id) already fixed by Developer with dedicated regression test. Reminder for Documentation agent: this WP's diff also touches PUT /:id (url support) which belongs to WP-004 — scope your doc review to the credential-options endpoint only."
+      ]
+    }
+  ]
+}

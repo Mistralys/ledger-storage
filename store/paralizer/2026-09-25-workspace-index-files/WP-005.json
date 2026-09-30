@@ -1,0 +1,425 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Workspace Index Renderer, Merge, and Guarded Writer",
+  "description": "**Plan Context:** See shared Plan Context above.\n\n**Description:** New stateless module producing the `README.md`/`AGENTS.md`/`CLAUDE.md` content, merging it into any existing file via a marker fence, and writing it under layered path-traversal guards, plus the read-only status probe the health check will consume.\n\n**Scope:**\n- `src/orchestration/workspace-index.ts` (new)\n- `src/tests/workspace-index.test.ts` (new)\n\n**Deliverables:**\n- `WORKSPACE_INDEX_FILE_NAMES`, `GENERATED_BEGIN_MARKER`/`GENERATED_END_MARKER`, `WorkspaceIndexContext` type\n- `escapeMarkdownCell(value): string`\n- `renderWorkspaceReadme(ctx)`, `renderWorkspaceAgents(ctx)`, `renderClaudePointer()`\n- `mergeGeneratedContent(existing, generatedBody): { content, skipped }`\n- `writeWorkspaceIndexFiles(ctx): { written, skipped }` with lexical containment, realpath symlink-escape, and shape guards, and a no-op/no-`mkdir` path when the workspace folder is absent\n- `removeWorkspaceIndexFiles(projectsFolder, projectId, workspaceId): void`, tolerating `ENOENT`, leaving hand-authored files in place\n- `checkIndexFileStatus(projectsFolder, projectId, workspaceId): { missing, unmanaged }`, sharing the module's one marker-detection primitive, side-effect free\n\n**Estimated Complexity:** High\n\n**Rationale:** Full overwrite would destroy user-added prose; never overwriting would make the index permanently stale. The fence gives both, matching `generateWorkspaceFile()`'s existing key-preservation contract. Live git state (branch, dirty state, ahead/behind) is excluded by design because a generated file reporting it is wrong within the hour — the GUI owns live state and the index links to it instead.\n\n**Rejected Approaches:** Full overwrite on every regeneration — rejected because it destroys user-added prose. Append-only merging — rejected because it grows unbounded garbage. Refusing to write when the file already exists — rejected because it makes the feature useless after the first hand edit. Including current branch/dirty state/ahead-behind counts in the rendered content — rejected because a file reporting live git state is stale within minutes and worse than no file at all. Detecting the marker predicate a second time, inline inside `checkWorkspaceHealth()` — rejected because it would give the fence-format check two independent implementations for the exact mechanism the writer's skip guarantee rests on.\n\n**Notes:** Depends on WP-04 (`getToolVersion()` feeds `WorkspaceIndexContext.toolVersion`) and WP-01 (`Repository.Description` feeds the rendered repository rows). This module is deliberately kept as one cohesive unit — renderers, merge, writer, remover, and status probe all share the single marker-detection primitive that AC-08's never-touch guarantee and AC-19's single-implementation requirement both depend on; splitting it would duplicate or fragment that primitive. New source file — include in the `ctx generate` re-run once this WP and WP-06 both exist.\n\n**Code Observations:** `generateWorkspaceFile()` (`vscode-workspace.ts` L37–L86) is the sibling module this one mirrors in shape: pure functions, explicit path arguments, no class state, preserving all non-`folders` keys on regeneration [brief]. The workspace folder's absence is a meaningful signal elsewhere in the system (`POST …/regenerate-workspace-file` returns 400 when absent; health checks treat an uninitialised workspace as healthy), which is why the no-`mkdir` rule is load-bearing rather than incidental [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "renderWorkspaceReadme()/renderWorkspaceAgents() produce the metadata, repository table (in project.Repositories order), and GUI link; renderWorkspaceAgents() additionally emits the agent-directives block; renderClaudePointer() emits the single @AGENTS.md line.",
+      "met": true
+    },
+    {
+      "criterion": "Repository names, descriptions, and workspace notes containing |, newlines, or markdown control characters cannot break the rendered table layout.",
+      "met": true
+    },
+    {
+      "criterion": "Regenerating over an index file preserves all text outside the generated fence and replaces all text inside it; a file without a begin marker is never modified or deleted and is reported as skipped by both the writer and removeWorkspaceIndexFiles().",
+      "met": true
+    },
+    {
+      "criterion": "writeWorkspaceIndexFiles() is a no-op — with no mkdir — when the workspace folder does not exist, and rejects a lexically-escaping path, a symlinked-ancestor escape, and a target that resolves to a directory.",
+      "met": true
+    },
+    {
+      "criterion": "checkIndexFileStatus() classifies each of the three files as missing / present-managed / present-unmanaged using the same predicate mergeGeneratedContent() and removeWorkspaceIndexFiles() use, returns both arrays empty when the workspace folder is absent, and performs no writes.",
+      "met": true
+    },
+    {
+      "criterion": "Type audit: WorkspaceIndexContext and every exported function signature match the plan specification before this WP is marked complete.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:14:39Z",
+      "completed_at": "2026-09-25T14:21:58Z",
+      "duration_ms": 439000,
+      "summary": [
+        "Added the new stateless src/orchestration/workspace-index.ts module: renderers for README.md/AGENTS.md/CLAUDE.md, a markdown-cell escaper, a marker-fence merge function, a layered-guard writer, a marker-aware remover, and a side-effect-free status probe, all sharing one marker-detection primitive. Added src/tests/workspace-index.test.ts covering every acceptance criterion in the WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-25T14:21:58Z",
+          "note": "writeWorkspaceIndexFiles() reports every guard rejection (lexical escape, realpath symlink escape, directory-shaped target) via the skipped array rather than throwing, since the declared return shape ({written, skipped}) has no error channel and the module must never crash on malformed input. Callers cannot currently distinguish a security-guard rejection from a benign hand-authored-file skip from the return value alone.",
+          "loc": "src/orchestration/workspace-index.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:21:58Z",
+          "note": "The writer uses two distinct root values: a lexical path.resolve(projectsFolder) for the lexical-containment check, and a separate fs.realpathSync(projectsFolder) for the realpath symlink-escape check. Unifying them fails on macOS (and any host where the configured root sits behind a symlink, e.g. /tmp -> /private/tmp) by falsely rejecting every legitimate write. Caught directly by the test suite and also recorded as a global knowledge-base insight for future write-guard implementations.",
+          "loc": "src/orchestration/workspace-index.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:28:16Z",
+          "note": "Fixed the QA-reported broken-symlink escape by adding bestEffortRealpath(), which lstat's the exact target path first (before ever calling fs.existsSync on it) and follows the symlink chain explicitly, even when a hop is broken (target does not exist). This replaces the old approach of walking to the deepest EXISTING ancestor via fs.existsSync, which silently skipped over a broken symlink at the leaf position because fs.existsSync follows symlinks and reports false for a broken one. escapesRootViaRealpath() now delegates to bestEffortRealpath() instead of findDeepestExistingAncestor()+fs.realpathSync() directly; findDeepestExistingAncestor() is retained and reused inside bestEffortRealpath() for the non-symlink-leaf case.",
+          "loc": "src/orchestration/workspace-index.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-09-25T14:24:26Z",
+      "completed_at": "2026-09-25T14:26:05Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Build is clean and the full regression suite passes (1026/1026), and all functional/rendering/merge acceptance criteria hold up under manual review and the existing test suite. However, a high-severity path-traversal / arbitrary-file-write bug was found in writeWorkspaceIndexFiles()'s guard chain via targeted edge-case testing, which violates AC-04's \"rejects ... a symlinked-ancestor escape\" guarantee. Bouncing back to Developer for a fix."
+      ],
+      "metrics": {
+        "tests_passed": 1026,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:26:05Z",
+          "note": "BLOCKING — SECURITY: A broken symlink (pointing to a non-existent target) planted at the exact target filename (e.g. workspaceFolder/README.md) bypasses all three write guards. Repro: fs.symlinkSync(nonExistentOutsidePath, workspaceFolder + '/README.md'); writeWorkspaceIndexFiles(ctx) reports README.md as written and the generated fenced content is actually written to nonExistentOutsidePath (verified outside projectsFolder). Root cause: findDeepestExistingAncestor() uses fs.existsSync(), which follows symlinks and returns false for a broken symlink, so the walk skips the symlink itself and lands on the workspace folder (which IS inside the root), so escapesRootViaRealpath() never sees the escaping symlink. A symlink pointing to an EXISTING outside file is correctly caught by the current guard (verified) — only the broken-symlink case escapes. Fix direction: lstat the target path itself first; if it is a symlink (broken or not), resolve/reject it directly rather than only walking to the deepest EXISTING ancestor.",
+          "loc": "src/orchestration/workspace-index.ts:277-326"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:26:05Z",
+          "note": "renderIndexBody() escapes repo.name/description via escapeMarkdownCell() but not repo.id or repo.url in the table row. Not a strict AC violation since both are validated upstream, but inconsistent with the other two columns; consider escaping defensively.",
+          "loc": "src/orchestration/workspace-index.ts:148-152"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-25T14:26:05Z",
+          "note": "No test exercises a symlinked leaf FILE (as opposed to a symlinked workspace folder, which IS tested). Recommend adding: (1) a broken-symlink-at-target-filename case (currently escapes the guard — this is the bug), and (2) a valid-symlink-to-existing-outside-file case (currently correctly caught, but untested) to lock in the fix and prevent regression.",
+          "loc": "src/tests/workspace-index.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:28:16Z",
+      "completed_at": "2026-09-25T14:29:37Z",
+      "duration_ms": 81000,
+      "summary": [
+        "Fixed the QA-reported broken-symlink path-traversal bug in writeWorkspaceIndexFiles()'s guard chain. Added bestEffortRealpath()/resolveSymlinkTarget() to workspace-index.ts, which lstat's the exact write-target path before ever asking whether it exists, and follows the symlink chain explicitly (even a broken hop) instead of walking to the deepest EXISTING ancestor via fs.existsSync, which was silently skipping over a broken leaf symlink. escapesRootViaRealpath() now delegates to bestEffortRealpath(); findDeepestExistingAncestor() is retained and reused inside it. Added two regression tests per QA's recommendation: a broken-symlink-at-target-filename case (the exact repro) and a valid-symlink-to-existing-outside-file case (previously correct but untested)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1028,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:29:37Z",
+          "note": "Fixed via bestEffortRealpath(): lstat's the exact target path first and follows the symlink chain explicitly (including broken hops) instead of relying on fs.existsSync-based ancestor walking, which is blind to a broken symlink planted at the exact write-target filename.",
+          "loc": "src/orchestration/workspace-index.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:29:37Z",
+          "note": "Recorded QA's low-priority defensive-escaping observation (repo.id/repo.url not escaped in the table row) for the Reviewer/Synthesis stage; not fixed here as it is out of this WP's rework scope (not an AC violation).",
+          "loc": "src/orchestration/workspace-index.ts:148-152"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:30:20Z",
+      "completed_at": "2026-09-25T14:32:12Z",
+      "duration_ms": 112000,
+      "summary": [
+        "Rework verification of the previously bounced AC-04 broken-symlink path-traversal bug. bestEffortRealpath() now lstats the exact write-target path before ever calling fs.existsSync on it, and follows the symlink chain explicitly even when a hop is broken, closing the gap that let a broken symlink planted at the exact target filename escape all write guards. Re-verified the exact repro from the previous bounce (broken symlink at workspaceFolder/README.md pointing outside projectsFolder) — now correctly rejected and reported in skipped, with no file created outside projectsFolder. The two new regression tests (broken-symlink-at-target-filename, valid-symlink-to-existing-outside-file) both pass. Additionally manually stress-tested two edge cases beyond the automated suite (a two-hop symlink cycle at the target filename, and a symlink chain with a broken intermediate hop) — both correctly rejected via the conservative unresolvable-equals-escape fallback, no crash, no escape. Full regression suite is green (1028/1028) and tsc --noEmit is clean. All 6 acceptance criteria hold."
+      ],
+      "metrics": {
+        "tests_passed": 1028,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:31:56Z",
+          "note": "Rework verification: previously-bounced AC-04 broken-symlink escape (planted at exact target filename) is confirmed fixed. bestEffortRealpath() lstats the target before existsSync, correctly follows broken symlinks, and writeWorkspaceIndexFiles() reports the target as skipped with no write outside projectsFolder. New regression tests (broken-symlink-at-target-filename, valid-symlink-to-existing-outside-file) pass.",
+          "loc": "src/orchestration/workspace-index.ts:277-360"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:31:56Z",
+          "note": "Manually stress-tested two additional escape shapes not in the automated suite: (1) a two-hop symlink cycle at the target filename, (2) a symlink chain with a broken intermediate hop pointing outside projectsFolder. Both are correctly rejected via the conservative \"unresolvable = escape\" catch in escapesRootViaRealpath(); no crash, no write outside the root. No fix needed — recorded as confirmed-safe coverage, not a defect.",
+          "loc": "src/orchestration/workspace-index.ts:escapesRootViaRealpath"
+        },
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:31:56Z",
+          "note": "Full regression suite (npm test) is green at 1028/1028 with no new failures, and tsc --noEmit is clean, confirming the symlink-escape fix introduced no regressions elsewhere in the codebase.",
+          "loc": "src/orchestration/workspace-index.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-09-25T14:46:56Z",
+      "completed_at": "2026-09-25T14:50:15Z",
+      "duration_ms": 199000,
+      "summary": [
+        "Audited src/orchestration/workspace-index.ts and src/tests/workspace-index.test.ts across all 14 audit areas (OWASP A01-A10 plus the four project-level checks). One Medium-severity stored-markdown/HTML-injection finding under A03/Input Validation: repo.url is embedded unescaped into the generated table row while repo.name and repo.description are correctly escaped via escapeMarkdownCell(). Independent verification of repository.manager.ts confirms QA's carried-over assumption that \"url is validated upstream\" is incorrect — add()/update() only strip embedded credentials from Url, they never restrict its character set or format, so it can legitimately contain |, newlines, or markdown/HTML control sequences. This breaks the same table-integrity guarantee AC-06 already establishes for name/description/notes, and creates a stored-injection path into README.md/AGENTS.md files that are typically committed to shared git repositories and viewed by other humans/agents/renderers. FAIL — routes to Developer for remediation. Three Low-severity hardening/posture observations were also recorded (non-blocking): HTML-tag injection beyond pipe/newline in escapeMarkdownCell(), a TOCTOU window in the write-guard chain (not reachable in this WP's scope — no caller wired in yet), and the absence of distinct security-event logging for guard rejections. All other OWASP areas (A02, A05-A10) and the remaining project-level checks (Dependency Audit, Auth/Authz Patterns) were swept and closed with no findings — no crypto, no config exposure, no new dependencies, no auth surface, no deserialization, no network calls in this pure fs module."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts",
+          "src/models/repository/repository.manager.ts",
+          "src/models/repository/repository.types.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "vulnerability",
+          "priority": "medium",
+          "timestamp": "2026-09-25T14:50:15Z",
+          "note": "MEDIUM — Audit area: A03 Injection / Project-level Input Validation. File: src/orchestration/workspace-index.ts:151 (renderIndexBody): `lines.push(`| ${repo.id} | ${name} | ${description} | ${repo.url} |`);` embeds repo.url raw, without escapeMarkdownCell(), while repo.name and repo.description on the same line are correctly escaped. Reachable path: repo.url is user-supplied via RepositoryManager.add()/update() (src/models/repository/repository.manager.ts) which only strips embedded credentials (hasEmbeddedCredentials/stripEmbeddedCredentials) — it applies no character-set or format validation, so Url can contain `|`, CR/LF, or markdown/HTML control sequences exactly like the fields AC-06 already protects. A value such as `https://x/a|b` or one containing a newline corrupts the generated markdown table (same defect class AC-06 exists to prevent), and a value containing raw HTML/script markup is stored unescaped into README.md/AGENTS.md files that are designed to be committed to shared git repositories and read by other humans, IDEs, or GitHub's renderer — a stored injection into artifacts with a wider audience than the tool operator alone. This closes a gap in a claim QA carried forward from the Developer (\"both are validated upstream\") — id is validated (isValidKebabCase), but url is not. Remediation: apply escapeMarkdownCell(repo.url) at line 151, matching the treatment already given to repo.name and repo.description.",
+          "loc": "src/orchestration/workspace-index.ts:151"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:51:05Z",
+      "completed_at": "2026-09-25T14:52:13Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Fixed the security-audit MEDIUM finding: escapeMarkdownCell() is now applied to repo.url in renderIndexBody() before it is embedded into the generated repository table, matching the treatment already given to repo.name and repo.description. Added a regression test locking in that a URL containing a pipe and a newline no longer breaks the table layout or gets stored raw. Full regression suite and tsc --noEmit are clean."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1029,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-25T14:52:13Z",
+          "note": "repo.url is now passed through escapeMarkdownCell() in renderIndexBody(), matching repo.name/repo.description, since RepositoryManager.add()/update() only strip embedded credentials from Url and apply no character-set/format validation, so it can contain the same table-breaking characters those fields already guard against.",
+          "loc": "src/orchestration/workspace-index.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:52:13Z",
+          "note": "No further observations beyond the fix itself — the module's escaping, merge, and write-guard logic already covered in prior implementation cycles is unchanged.",
+          "loc": "src/orchestration/workspace-index.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:52:52Z",
+      "completed_at": "2026-09-25T14:54:10Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Rework verification of the Security Auditor's MEDIUM finding (repo.url stored-injection). Confirmed escapeMarkdownCell(repo.url) is now applied in renderIndexBody() at workspace-index.ts:151, matching repo.name/repo.description treatment. Verified the new regression test (workspace-index.test.ts:88) correctly asserts the table row is not corrupted by a pipe+newline URL. Build (tsc --noEmit) is clean and the full regression suite passes 1029/1029. All 6 acceptance criteria remain met; the previously-bounced AC-04 broken-symlink fix and this security fix are both holding under re-verification."
+      ],
+      "metrics": {
+        "tests_passed": 1029,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:54:10Z",
+          "note": "Re-verified security-audit remediation: repo.url now passed through escapeMarkdownCell() at workspace-index.ts:151. New regression test at workspace-index.test.ts:88 locks in the fix. tsc --noEmit clean; full suite 1029/1029 passing.",
+          "loc": "src/orchestration/workspace-index.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:54:10Z",
+          "note": "No new test observations from this rework cycle beyond the security fix verification — the fix is minimal, targeted, and correctly mirrors the existing name/description escaping pattern.",
+          "loc": "src/orchestration/workspace-index.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:54:54Z",
+      "completed_at": "2026-09-25T14:56:19Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Re-audit after remediation of the prior MEDIUM finding (A03/Input Validation, stored-injection via repo.url). Verified directly in source that escapeMarkdownCell(repo.url) is now applied at workspace-index.ts:151, identical treatment to repo.name/repo.description. Confirmed the regression test (workspace-index.test.ts:88) asserts exactly 4 columns (5 unescaped pipes) and no embedded newline for a URL containing both a pipe and a newline. Full regression suite passes 1029/1029, tsc --noEmit is clean. The fix is minimal and self-contained — it reuses the module's existing escaper and introduces no new code paths, dependencies, or attack surface, so no fresh 14-area sweep was warranted beyond confirming the fix's own correctness and closure. PASS — security sign-off granted."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts",
+          "src/models/repository/repository.manager.ts",
+          "src/models/repository/repository.types.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1029,
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:56:19Z",
+          "note": "Prior MEDIUM finding (repo.url stored-injection into the generated table row, A03/Input Validation) is CLOSED. Verified fixed at src/orchestration/workspace-index.ts:151 — repo.url now passes through escapeMarkdownCell() identically to repo.name/repo.description. Regression test at src/tests/workspace-index.test.ts:88 locks in the fix (URL with embedded pipe + newline produces a well-formed single row). No verdict-affecting findings in this re-audit — all previously-open items are resolved.",
+          "loc": "src/orchestration/workspace-index.ts:151"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:56:55Z",
+      "completed_at": "2026-09-25T14:57:49Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Reviewed src/orchestration/workspace-index.ts and src/tests/workspace-index.test.ts. 0 Blocking issues. The module is well-architected: pure functions, single shared marker-detection primitive (hasBeginMarker) reused across merge/remove/status-probe per the plan's AC-08/AC-19 mandate, and a layered write-guard chain (lexical containment -> realpath symlink-escape via bestEffortRealpath -> directory-shape check) with clear inline rationale for each design decision, including why two distinct root values are needed. Test coverage is thorough: it locks in both previously-bounced defects (broken-symlink-at-leaf escape, repo.url stored-injection) with targeted regression tests. tsc --noEmit clean. No Fix-Forward edits applied (nothing trivial to fix) and no Documentation-Forward gaps found — module docstrings are already comprehensive. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/tests/workspace-index.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T14:57:49Z",
+          "note": "No Fix-Forward or Documentation-Forward items — the module's inline documentation (rationale comments on the write-guard chain, marker-detection primitive, and each renderer) already meets the bar; nothing to tag for the Documentation agent beyond what QA/Security already carried forward (repo.id escaping, skip-reason granularity), both recorded as reviewer observations, not blockers."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-25T14:59:15Z",
+      "completed_at": "2026-09-25T15:01:21Z",
+      "duration_ms": 126000,
+      "summary": [
+        "Added a full new 'Workspace Index Files (workspace-index.ts)' subsection to docs/agents/project-manifest/api-surface.md (between VS Code Workspace and Workspace Health under Orchestration), documenting all exported constants/types/functions of the brand-new src/orchestration/workspace-index.ts module, the marker-fence merge contract, escapeMarkdownCell()'s role including the security-audit-driven repo.url escaping fix, the layered write-guard chain including the broken-symlink bestEffortRealpath() fix and the two-distinct-roots rationale, and checkIndexFileStatus()'s read-only contract. Checked data-flows.md and README.md and left them unchanged since the module is not yet wired to any caller (deferred to a future WP per the plan's own notes) — flagged for that future WP to update the on-disk folder-structure diagram once these files become user-visible. Delegated to the CTX Architect subagent, which confirmed src/orchestration/module-context.yaml's existing glob already covers the new file with no config changes, ran ctx generate, and verified the new content appears in .context/modules/orchestration/architecture-core.md and .context/project-manifest.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/project-manifest.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T15:01:21Z",
+          "note": "Documentation pass complete. All observations recorded incrementally via ledger_add_observation (high-priority doc-gap on api-surface.md's total absence of this new module's documentation; improvement noting data-flows.md/README.md are correctly deferred until a future WP wires the caller)."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 2,
+    "qa": 2,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-09-25T15:01:21Z",
+  "last_updated": "2026-09-25T15:01:21Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-25T14:29:37Z",
+      "notes": [
+        "Bounced QA bug (AC-04, broken-symlink escape at leaf target position) is fixed and regression-tested. Full suite (1028 tests) and tsc --noEmit are clean."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-25T14:32:12Z",
+      "notes": [
+        "QA PASS after one rework cycle. The previously-blocking AC-04 broken-symlink escape (symlink planted at exact target filename, e.g. workspaceFolder/README.md, pointing to a non-existent outside path) is fixed via bestEffortRealpath() and regression-tested. Two low-priority carryover items for downstream stages (not AC blockers): (1) renderIndexBody() does not defensively escape repo.id/repo.url in the table row (only name/description are escaped) — both are validated upstream so this is cosmetic consistency only; (2) writeWorkspaceIndexFiles() cannot distinguish a security-guard rejection from a benign hand-authored-file skip from its return shape alone, by design (no error channel)."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-25T14:52:13Z",
+      "notes": [
+        "Remediated the Security Auditor's MEDIUM finding (A03/Input Validation): repo.url is now escaped via escapeMarkdownCell() in renderIndexBody() at the same call site as repo.name/repo.description, closing the stored-injection path. Regression test added covering a URL with an embedded pipe and newline. Full suite (1029/1029) and tsc --noEmit are green."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-25T14:54:10Z",
+      "notes": [
+        "QA PASS after re-verification of the Security Auditor's MEDIUM finding. repo.url is now escaped via escapeMarkdownCell() in renderIndexBody(), closing the stored-injection path; regression test added and passing. All 6 ACs remain met. Full suite 1029/1029 green, tsc --noEmit clean. Ready for Security Auditor re-check / Code Review as per pipeline sequence."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-25T14:56:19Z",
+      "notes": [
+        "Security audit PASS after remediation verification. The repo.url stored-injection MEDIUM finding is closed via escapeMarkdownCell(repo.url) at workspace-index.ts:151, matching the existing name/description treatment, with a regression test at workspace-index.test.ts:88. Full suite 1029/1029 green, tsc --noEmit clean. Two low-priority carryover items remain for the Reviewer (not security-blocking): (1) repo.id is not passed through escapeMarkdownCell() in the table row — acceptable because RepositoryManager enforces kebab-case on ID, genuinely restricting its character set, unlike the url field which had no such restriction; (2) writeWorkspaceIndexFiles() cannot distinguish a security-guard rejection from a benign hand-authored-file skip from its {written, skipped} return shape alone — a deliberate design choice noted by the Developer, not a defect. Ready for Code Review."
+      ]
+    }
+  ]
+}

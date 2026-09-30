@@ -1,0 +1,137 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Workspace Artefact Orchestrator (Choke-Point)",
+  "description": "**Plan Context:** See shared Plan Context above.\n\n**Description:** New orchestrator that is the single place knowing what a \"per-workspace artefact set\" is, composing the `.code-workspace` writer and the new index writer behind one API.\n\n**Scope:**\n- `src/orchestration/workspace-artifacts.ts` (new)\n- `src/tests/workspace-artifacts.test.ts` (new)\n\n**Deliverables:**\n- `WorkspaceArtifactsOrchestrator(config, projectManager, repositoryManager)` exposing `regenerateWorkspace(projectId, workspaceId, overrides?)`, `regenerateProject(projectId)`, `regenerateForRepository(repositoryId)`, `removeWorkspace(projectId, workspaceId)`\n- `regenerateWorkspace()` resolves project/repositories (skipping IDs absent from the repository store), builds `repoPaths`, calls `generateWorkspaceFile()` unchanged, then `writeWorkspaceIndexFiles()`, building `guiUrl` from `config.serverPort` and `toolVersion` from `getToolVersion()`\n- JSDoc documenting that `.code-workspace` generation still writes for an absent workspace folder while index writes are skipped in that case\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Adding a second artefact to six hand-written call sites guarantees a seventh site eventually forgets it; a single choke-point is the only structure that keeps the artefact set honest as the codebase grows, and it is cheapest to build now while every existing site is already inside this plan's blast radius.\n\n**Rejected Approaches:** Adding a second `generateWorkspaceIndexFiles()` call beside each existing `generateWorkspaceFile()` call site — rejected because per-site duplication is exactly how artefact sets drift apart on the next change. Lazy regeneration on GUI read — rejected because it adds a moving part and does nothing for an agent started in the folder while the server is stopped. A filesystem watcher — rejected for the same reason.\n\n**Notes:** Depends on WP-05. WP-07 migrates the existing ten call sites onto this orchestrator; WP-08 wires it directly into the six live lifecycle routes; neither is in scope here. `renameWorkspace()`'s existing filesystem-before-metadata-validation ordering (`workspace-orchestrator.ts` L268–L363) is handled via the `overrides.workspaceMeta` parameter on `regenerateWorkspace()`, not by reordering the caller — that reordering was explicitly rejected in the plan's Structural Improvements as out of proportion to this plan's goal. New source file — include in the `ctx generate` re-run alongside WP-05.\n\n**Code Observations:** `repository-orchestrator.ts` L57–L68 already has a private `regenerateWorkspaceFile()` helper doing the same `repoPaths`-building idea, scoped to one orchestrator only — this WP's orchestrator supersedes it, and WP-07 deletes the private duplicate [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "regenerateWorkspace() writes the .code-workspace file and all three index files together; repository IDs absent from the store are skipped without throwing; .code-workspace write behaviour for an uninitialised workspace is unchanged from today.",
+      "met": true
+    },
+    {
+      "criterion": "regenerateProject() covers every workspace of the project; regenerateForRepository() covers every workspace of every project listing that repository (via ProjectManager.list() + getById()) and skips projects that do not.",
+      "met": true
+    },
+    {
+      "criterion": "removeWorkspace() removes the .code-workspace file and generated index files and tolerates their absence.",
+      "met": true
+    },
+    {
+      "criterion": "Type audit: the orchestrator's constructor and all four exposed methods match the plan specification before this WP is marked complete.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-25T15:05:11Z",
+      "completed_at": "2026-09-25T15:09:38Z",
+      "duration_ms": 267000,
+      "summary": [
+        "Added WorkspaceArtifactsOrchestrator, the single choke-point composing the existing .code-workspace writer (vscode-workspace.ts) and the new index-file writer (workspace-index.ts, from WP-005) behind one API: regenerateWorkspace(), regenerateProject(), regenerateForRepository(), and removeWorkspace(). No existing call sites were migrated onto it - that is out of scope for this WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-artifacts.ts",
+          "src/tests/workspace-artifacts.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T15:09:38Z",
+          "note": "### Implementation Summary\nCreated src/orchestration/workspace-artifacts.ts exporting WorkspaceArtifactsOrchestrator(config, projectManager, repositoryManager). regenerateWorkspace(projectId, workspaceId, overrides?) resolves the project, resolves workspace metadata from project.Workspaces[workspaceId] or overrides.workspaceMeta, filters project.Repositories against the live repository store (skipping IDs no longer present), builds repoPaths, calls generateWorkspaceFile() unchanged, then builds a WorkspaceIndexContext (guiUrl from config.serverPort, toolVersion from getToolVersion()) and calls writeWorkspaceIndexFiles(). regenerateProject() iterates project.Workspaces; regenerateForRepository() iterates ProjectManager.list() + getById(), regenerating projects that list the repository and skipping the rest. removeWorkspace() calls removeWorkspaceFile() and removeWorkspaceIndexFiles(), both already tolerant of missing files.\n\n### Verification Summary\n- Tests run: src/tests/workspace-artifacts.test.ts (new), full suite via `npm test` (tsc + node --test dist/tests/*.test.js dist/server/__tests__/**/*.test.js)\n- Static analysis run: `tsc --noEmit` (no linter is configured in this repo - no eslint config/script exists)\n- Result: PASS - all tests pass, no regressions, no type errors\n\n### Code Insights\nRecorded via ledger_add_observation during implementation - see decisions below. No code smells, dead code, or missing error handling were found in the files touched this session.\n\n#### Implementation Decisions\n- [medium] (decision) src/orchestration/workspace-artifacts.ts: guiUrl is built as `http://localhost:{serverPort}/#/projects/{projectId}/workspaces/{workspaceId}`, matching the hash route `#/projects/:id/workspaces/:wid` documented in gui-frontend.md and the `http://localhost:${port}` convention already used in src/index.ts and src/cli/menu.ts. No existing helper builds this URL, so the format is asserted here rather than reused from elsewhere.\n- [low] (decision) src/orchestration/workspace-artifacts.ts: regenerateWorkspace() throws when overrides.workspaceMeta is omitted and workspaceId is absent from project.Workspaces, rather than silently skipping index generation - this WP's scope is the orchestrator's own contract, not caller error-tolerance policy; WP-08 (route wiring) is where invalid-workspaceId handling from HTTP input would be decided.\n\n#### Follow-Up Items\n- [medium] (debt) src/orchestration/repository-orchestrator.ts (L57-L68): the private regenerateWorkspaceFile() helper duplicates this orchestrator's repoPaths-building logic, scoped to one orchestrator only. Per the WP notes this is intentionally left in place - WP-07 (migrating the ten existing call sites onto this new orchestrator) is where this duplicate gets deleted."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-25T15:18:15Z",
+      "completed_at": "2026-09-25T15:20:09Z",
+      "duration_ms": 114000,
+      "summary": [
+        "Verified WorkspaceArtifactsOrchestrator against all 4 ACs: build (tsc) passes clean; full regression suite (npm test) passes 1050/1050; dedicated workspace-artifacts.test.js passes 14/14; manual ad-hoc edge-case checks (unknown repo ID in regenerateForRepository, uninitialised project in regenerateProject) both behave correctly without throwing. Constructor and all four public methods match the plan spec exactly. No call-site migration found yet (correctly out of scope for this WP). PASS."
+      ],
+      "metrics": {
+        "tests_passed": 1050,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T15:20:09Z",
+          "note": "No blocking observations — code is clean, well-documented, and thoroughly tested. Two additional edge-case regression tests (unknown repo ID for regenerateForRepository, uninitialised-project regenerateProject) recommended as a nice-to-have for future test-file additions, not blocking."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-25T15:27:19Z",
+      "completed_at": "2026-09-25T15:28:17Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Reviewed 2 files (workspace-artifacts.ts, workspace-artifacts.test.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Constructor and all four public methods match the plan spec; signatures line up cleanly with generateWorkspaceFile/removeWorkspaceFile and writeWorkspaceIndexFiles/removeWorkspaceIndexFiles from workspace-index.ts. tsc --noEmit clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-artifacts.ts",
+          "src/tests/workspace-artifacts.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T15:28:17Z",
+          "note": "No blocking findings. Class-level JSDoc clearly documents the .code-workspace-vs-index-file initialisation asymmetry (unconditional write vs. no-op on missing folder) that could otherwise confuse a future maintainer. RegenerateWorkspaceOverrides.workspaceMeta is a well-reasoned, well-documented escape hatch for the rename ordering problem rather than a hack. Confirmed the repository-orchestrator.ts private regenerateWorkspaceFile() duplicate (L57-L68) is intentionally left for a later call-site-migration WP per the plan notes, not an oversight in this WP."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-25T15:29:36Z",
+      "completed_at": "2026-09-25T15:31:19Z",
+      "duration_ms": 103000,
+      "summary": [
+        "Added a full new 'Workspace Artifacts Orchestrator (workspace-artifacts.ts)' subsection to docs/agents/project-manifest/api-surface.md (under Orchestration, after Workspace Index Files, before Workspace Health), documenting the RegenerateWorkspaceOverrides interface, the WorkspaceArtifactsOrchestrator class's constructor and four public methods, the .code-workspace-vs-index-file initialisation asymmetry, repository-resolution skip-on-deleted behaviour, the overrides.workspaceMeta rename-ordering escape hatch, and an explicit note that no existing call site has been migrated onto it yet. Checked data-flows.md and rest-api.md and left them unchanged since the orchestrator is not yet wired to any caller. Delegated to the CTX Architect subagent, which confirmed src/orchestration/module-context.yaml's existing glob already covers the new file, ran ctx generate, and verified the new content in .context/modules/orchestration/architecture-core.md and .context/project-manifest.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/project-manifest.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-25T15:31:19Z",
+          "note": "Documentation pass complete. All observations recorded incrementally via ledger_add_observation (high-priority doc-gap on api-surface.md's total absence of this new module's documentation; improvement confirming data-flows.md/rest-api.md are correctly deferred until a future WP wires callers)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-25T15:31:19Z",
+  "last_updated": "2026-09-25T15:31:19Z"
+}

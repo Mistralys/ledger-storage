@@ -1,0 +1,251 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Route project-level unlink through RepositoryOrchestrator",
+  "description": "**Plan Context:** This plan closes the audit-trail/clone-deletion gap in the project-level repository unlink path, hardens the workspace-artefact choke-point scan against import-shape bypasses, and performs the resulting documentation sweep, as Synthesis Rework cycle 2 of the Workspace Index Files project.\n\n**Description:** Delegate the `DELETE /api/projects/:id/repositories/:repoId` handler to the existing `RepositoryOrchestrator.removeRepositoryFromProject()` method instead of the project manager's data-only removal, so the route also deletes clone folders, applies the path guards, and emits the audit entry; wire the already-constructed orchestrator into the project route group.\n\n**Scope:**\n- `src/server/routes/projects.ts` (`registerProjectRoutes()`, `DELETE /api/projects/:id/repositories/:repoId` handler)\n- `src/server/index.ts` (the `registerProjectRoutes()` call site)\n- `src/server/__tests__/routes/projects.test.ts`\n\n**Deliverables:**\n- `registerProjectRoutes()` extended with a `repositoryOrchestrator: RepositoryOrchestrator` parameter, documented with a JSDoc block matching the `workspaceArtifacts` parameter's style.\n- The `DELETE /api/projects/:id/repositories/:repoId` handler rewritten to: resolve the project and respond 404 when absent; respond 404 when `project.Repositories` does not include the repo ID (preserving existing message wording); call `repositoryOrchestrator.removeRepositoryFromProject()` inside a `try/catch` mapping any remaining throw to 500; respond 204 on success. The handler no longer calls `workspaceArtifacts.regenerateProject()` or `logArtifactWarning()` directly.\n- `src/server/index.ts` updated to pass the existing `repositoryOrchestrator` (constructed at L112) into `registerProjectRoutes()`, with no route registration reordering.\n- Updated route-table JSDoc (L14–L41) reflecting the new failure column (`404, 500`) and the delegation.\n- A fake `RepositoryOrchestrator` added to the `projects.test.ts` harness, asserting call arguments (not merely absorbing the call).\n- Updated tests: delegation and 204 on success; 404 for unknown project and 404 for unlinked repository with the orchestrator not called in either case; 500 when the fake orchestrator throws a path-guard-style error; the existing L630 case replaced with a 204-plus-warning case for regeneration failure; a multi-workspace project (via `makeProject(…, ['STABLE', 'DEV'])`) unlinking from every workspace.\n- Regression verification that `DELETE /api/repositories/:id` (`repositories.test.ts`) is unaffected.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Two code paths remove a repository from a project and behave differently: one deletes clone folders under a two-layer path guard and emits an audit entry, the other only updates a JSON record, and the GUI uses the weaker one. The orchestrator method already exists, is already tested, and is already wired into the sibling repository route group — using it removes a duplicate implementation rather than extending it, and is what closes the OWASP A09 audit-trail gap on the path users actually click.\n\n**Rejected Approaches:** (a) Documenting the divergence as intentional, per the originating synthesis item's framing — rejected because it would freeze orphaned clones as designed behavior and leave the audit trail dark on the path users click. (b) Keeping the route's own implementation and adding only an audit-entry emission to it — rejected because it creates a third partial copy of a lifecycle mutation and still omits clone deletion and the path guards.\n\n**Notes:** Per plan dependencies, this WP depends on WP-002 landing first or together with it: the route's tested 204-on-artefact-failure contract requires the orchestrator's regeneration boundary to already be best-effort, and the route's exact 404/500 split requires the hoisted association check. Flagging for the Dependency Sequencer: this WP depends on WP-002 and precedes WP-004.\n\n**Code Observations:** `projects.ts` (L386–L409) currently calls `projectManager.removeRepository(projectId, params['repoId'])` directly, never touching the filesystem, then best-effort regenerates artefacts via `logArtifactWarning` [brief]. `registerProjectRoutes()` (L42–L53) does not currently accept a `RepositoryOrchestrator` [brief]. `server/index.ts` L112 already constructs `repositoryOrchestrator`; L150 already passes it to `registerRepositoryRoutes()`; L151's `registerProjectRoutes()` call is the one that needs the new parameter [brief]. Precedent for route-level precondition checks before an orchestrator call: `src/server/routes/repositories.ts` L397–L405, documented specifically to avoid an orchestrator's plain-`Error` not-found throw being misclassified as a 500 [brief]. `projects.test.ts` (L168) constructs `registerProjectRoutes()` with hand-rolled fakes and will need a fake `RepositoryOrchestrator`; `makeProject()` (L49) already accepts `workspaceIds` (default `['STABLE']`), so the multi-workspace case needs no new fixture work [brief]. Insight `c95184f8-9da2-42d7-9a0a-bc0e182dfe79` (router is first-match-wins) is not triggered — no routes are added or reordered [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "DELETE /api/projects/:id/repositories/:repoId deletes the repository's clone folders from every workspace of the project, including a multi-workspace project.",
+      "met": true
+    },
+    {
+      "criterion": "That route emits an unlink-repository audit entry on success.",
+      "met": true
+    },
+    {
+      "criterion": "That route returns 404 for an unknown project and 404 for a repository not linked to the project, with no filesystem mutation in either case, and the orchestrator not called.",
+      "met": true
+    },
+    {
+      "criterion": "That route returns 500 (not 404) when the orchestrator's path guard rejects a clone path.",
+      "met": true
+    },
+    {
+      "criterion": "That route returns 204 when artefact regeneration fails after the mutations succeeded, and a Severity: 'warning' entry is recorded.",
+      "met": true
+    },
+    {
+      "criterion": "DELETE /api/repositories/:id (global delete) behavior, including its delete-repository-global summary entry, is unchanged (regression-verified).",
+      "met": true
+    },
+    {
+      "criterion": "npx tsc --noEmit and the full test suite remain clean after this WP's changes, with no reduction in passing test count.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:39:52Z",
+      "completed_at": "2026-09-29T13:43:26Z",
+      "duration_ms": 214000,
+      "summary": [
+        "Delegated DELETE /api/projects/:id/repositories/:repoId to RepositoryOrchestrator.removeRepositoryFromProject(), closing the audit-trail/clone-deletion gap on the project-level unlink path."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/projects.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:43:26Z",
+          "note": "No further observations beyond those already recorded during implementation — the touched files remained consistent with existing route-group conventions.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:43:26Z",
+          "note": "Placed the new repositoryOrchestrator parameter after workspaceArtifacts (before errorLogManager) in registerProjectRoutes(), matching the call-site ordering in server/index.ts and the equivalent parameter ordering in registerRepositoryRoutes().",
+          "loc": "src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:44:03Z",
+      "completed_at": "2026-09-29T13:46:45Z",
+      "duration_ms": 162000,
+      "summary": [
+        "All 7 acceptance criteria verified and met. DELETE /api/projects/:id/repositories/:repoId now delegates to RepositoryOrchestrator.removeRepositoryFromProject(), correctly deleting clone folders across all workspaces (single and multi-workspace), emitting an unlink-repository audit entry, returning 404 for unknown project/unlinked repo without invoking the orchestrator, 500 on path-guard rejection, and 204-plus-warning-log on best-effort regeneration failure. Build (tsc --noEmit) is clean. Full server test suite (1121 tests) and GUI test suite (346 tests) pass with zero failures. DELETE /api/repositories/:id global-delete regression suite verified unaffected."
+      ],
+      "metrics": {
+        "tests_passed": 1467,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:46:45Z",
+          "note": "Build check clean: npx tsc --noEmit produced no errors after the WP-004 changes.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:46:45Z",
+          "note": "All 7 ACs map cleanly to dedicated test cases in projects.test.ts with verbatim assertions on FakeRepositoryOrchestrator.calls and errorLog.appendedEntries — no gaps found.",
+          "loc": "src/server/__tests__/routes/projects.test.ts"
+        },
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:46:45Z",
+          "note": "Full suite (1121 tests) and GUI suite (346 tests) pass with zero failures; DELETE /api/repositories/:id regression suite (6 tests) unaffected by the server/index.ts wiring change.",
+          "loc": "src/server/__tests__/routes/repositories.test.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:46:45Z",
+          "note": "mock-error-log-manager.ts's JSDoc Consumers list does not mention projects.test.ts even though it is now a consumer. Cosmetic doc-drift only.",
+          "loc": "src/server/__tests__/helpers/mock-error-log-manager.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:47:21Z",
+      "completed_at": "2026-09-29T13:48:39Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Audited 3 files (src/server/routes/projects.ts, src/server/index.ts, src/server/__tests__/routes/projects.test.ts) across all 14 areas. No verdict-affecting findings. The route change delegates entirely to the pre-existing, already-audited RepositoryOrchestrator.removeRepositoryFromProject() (two-layer path-traversal guard: strict-descendant lexical containment + realpath symlink-escape check; unconditional audit-entry emission on success; best-effort regeneration with warning-level logging on failure). Route-level preconditions (project-existence and repo-association) are checked before the orchestrator call and correctly return 404 without any filesystem mutation or orchestrator invocation; any remaining throw (e.g. path-guard rejection) maps to a generic 500 with no stack-trace/detail leakage (A05 clean). No new dependencies, no new auth surface (app-wide, pre-existing lack of authentication is unchanged by this WP and out of scope), no new user input reaching an interpreter (projectId/repoId flow into a guarded path.join already covered by the orchestrator's existing guard). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/projects.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:48:39Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The delegation reuses an already-hardened orchestrator method rather than introducing new security-relevant logic."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:49:09Z",
+      "completed_at": "2026-09-29T13:50:17Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Reviewed 3 files (src/server/routes/projects.ts, src/server/index.ts, src/server/__tests__/routes/projects.test.ts). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. The DELETE /api/projects/:id/repositories/:repoId handler is a clean, minimal delegation to the already-hardened RepositoryOrchestrator.removeRepositoryFromProject(): resolveProject() and the Repositories.includes() check correctly short-circuit to 404 before any orchestrator call, any remaining throw maps to a generic 500, and success returns 204. Route-table JSDoc, parameter-level JSDoc, and the inline handler comment block all correctly explain the delegation and why the route re-checks preconditions instead of relying on the orchestrator's untyped Error throws. server/index.ts wiring is a single correctly-ordered parameter addition. Test coverage in projects.test.ts maps 1:1 to all 7 acceptance criteria, with a FakeRepositoryOrchestrator that faithfully mirrors the real method's multi-step side effects (mutate, audit-append, best-effort regenerate) rather than just recording the call — this gives genuine confidence in the route's branching without duplicating the orchestrator's own unit tests. tsc --noEmit reconfirmed clean at review time."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/projects.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:50:17Z",
+          "note": "[documentation-forward] mock-error-log-manager.ts's JSDoc 'Consumers' list does not mention projects.test.ts even though it is now a consumer (flagged by QA during this WP). Add projects.test.ts to that list."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:50:47Z",
+      "completed_at": "2026-09-29T13:51:58Z",
+      "duration_ms": 71000,
+      "summary": [
+        "Addressed the code-review's documentation-forward item by adding src/server/__tests__/routes/projects.test.ts to mock-error-log-manager.ts's JSDoc Consumers list. While cross-checking the manifest against WP-004's actual behavior change, found two high-priority stale passages that directly contradicted the new reality: rest-api.md's Projects route table still described DELETE /api/projects/:id/repositories/:repoId as a data-only removal with only best-effort artefact regeneration (no clone-folder deletion, no audit entry, no 500 case) — updated the table row and added a new \"Repository Unlink Delegation\" subsection. data-flows.md's \"Excluded from this audit trail\" note (§15) explicitly said this same route \"is not audited today\" — now false since it delegates to the identical removeRepositoryFromProject() method; replaced the note accordingly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "src/server/__tests__/helpers/mock-error-log-manager.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-29T13:51:58Z",
+          "note": "Fixed rest-api.md's stale description of DELETE /api/projects/:id/repositories/:repoId as data-only.",
+          "loc": "docs/agents/project-manifest/rest-api.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-29T13:51:58Z",
+          "note": "Fixed data-flows.md's stale claim that this route is unaudited.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:51:58Z",
+          "note": "Added missing consumer to mock-error-log-manager.ts JSDoc, addressing the reviewer's documentation-forward item.",
+          "loc": "src/server/__tests__/helpers/mock-error-log-manager.ts"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T13:51:58Z",
+  "last_updated": "2026-09-29T13:51:58Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-29T13:43:26Z",
+      "notes": [
+        "DELETE /api/projects/:id/repositories/:repoId now delegates to RepositoryOrchestrator.removeRepositoryFromProject(): 404 for unknown project or unlinked repo (checked in-route before calling the orchestrator, orchestrator never called in those cases), 500 for any remaining throw (e.g. path-guard rejection), 204 on success with clone folders removed from every workspace and an unlink-repository audit entry emitted. registerProjectRoutes() gained a repositoryOrchestrator parameter; server/index.ts passes the already-constructed instance. Test harness in projects.test.ts adds a FakeRepositoryOrchestrator that mirrors the real method's side effects against the existing MockProjectManager/MockWorkspaceArtifacts/errorLog fakes. Full test suite (1121 tests) and tsc --noEmit are clean; DELETE /api/repositories/:id regression suite (repositories.test.ts) passes unchanged."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-09-29T13:46:45Z",
+      "notes": [
+        "WP-004 QA PASS. DELETE /api/projects/:id/repositories/:repoId delegation to RepositoryOrchestrator.removeRepositoryFromProject() is correct and fully tested: 404s short-circuit before the orchestrator is invoked (project-existence and repo-association checks in-route), any orchestrator throw maps to 500, success returns 204 with clone folders removed across all workspaces and an audit entry emitted, and regeneration failures degrade to a warning log rather than a 5xx. server/index.ts wiring (repositoryOrchestrator passed into registerProjectRoutes) verified correct via tsc and full regression suite. No blocking issues found; one cosmetic doc-drift note left for awareness (mock-error-log-manager.ts Consumers list)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-29T13:48:39Z",
+      "notes": [
+        "WP-004 Security Audit PASS. The route change is a pure delegation to the already-hardened RepositoryOrchestrator.removeRepositoryFromProject() (path-traversal guard + audit trail already in place and previously verified). No new attack surface: 404 preconditions short-circuit before any orchestrator call/mutation, 500 catch is a generic message with no leakage. No blocking findings across all 14 audit areas. Ready for code-review."
+      ]
+    }
+  ]
+}

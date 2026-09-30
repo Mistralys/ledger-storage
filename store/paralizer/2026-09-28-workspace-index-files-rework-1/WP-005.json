@@ -1,0 +1,173 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Harden delete-path guard with realpath check and add cascade audit trail",
+  "description": "**Plan Context:** This plan closes four actionable follow-up items left open by the Workspace Index Files project — a stale GUI test fixture, a missing audit trail on the global repository-deletion cascade, a lexical-only delete guard, and four QA-verified-but-untested edge cases — plus a supporting path-guard extraction and a stale-allowlist fix.\n\n**Description:** Harden `removeRepositoryFromProject()`'s clone-folder deletion guard from lexical-only to a strict-descendant-plus-realpath-symlink-escape chain using the extracted guard module, and add an audit-log trail to both `removeRepositoryFromProject()` and `deleteRepositoryGlobally()` — the system's most destructive operation, which today emits no audit entry at all. Both changes land in this single work package because they mutate the same two methods in the same file, and working them in parallel WPs would create a merge-conflict risk.\n\n**Scope:**\n- `src/orchestration/repository-orchestrator.ts` (`removeRepositoryFromProject()` L203–L237, `deleteRepositoryGlobally()` L249–L266)\n- `src/tests/repository-orchestrator.test.ts` (new regression tests for the guard and the audit entries; distinct from the coverage-conversion tests added by WP-005 in the same file)\n\n**Deliverables:**\n- `removeRepositoryFromProject()` resolving the root once via `resolveRootRealPath(this.config.projectsFolder)`, retaining the existing strict-descendant lexical guard, and additionally running `escapesRootViaRealpath(clonePath, resolvedRootRealPath)` before `fs.rmSync()`, throwing on either violation with the existing plain-`Error` contract and message style preserved.\n- `this.errorLogManager?.append(...)` calls emitting `Severity: 'audit'`, `Source: 'repository-audit'`, `Operation: 'unlink-repository'` inside `removeRepositoryFromProject()` only after `projectManager.removeRepository()` and `workspaceArtifacts.regenerateProject()` both succeed, and `Operation: 'delete-repository-global'` inside `deleteRepositoryGlobally()` only after `repositoryManager.remove()` succeeds, with `Details` carrying the JSON-serialized affected-project-ID list.\n- New regression tests: a broken leaf symlink resolving outside `projectsFolder` causes a throw with no deletion; malformed persisted IDs that resolve the clone path to `projectsFolder` itself cause a throw before `fs.rmSync()`; legitimate deletion still succeeds when `projectsFolder` itself sits behind a symlink; per-project `unlink-repository` entries are emitted only on full success and suppressed on guard/regeneration failure; the `delete-repository-global` summary entry is emitted only after `repositoryManager.remove()` succeeds and is suppressed (while completed per-project entries persist) when that call throws; both audit paths are no-ops when `errorLogManager` is not injected (via the unmodified `makeFixture()`).\n\n**Estimated Complexity:** High\n\n**Rationale (guard hardening):** The lexical guard is the only containment check on a recursive `fs.rmSync()`; the codebase's own established pattern (allowlist → realpath symlink-escape → shape, in that order, before any I/O) shows a lexical check alone cannot see through a planted symlink. The equality-permitting `isLexicallyContained()` contract is correct for writer file paths but wrong for this delete path, which must additionally reject equality with `projectsFolder` so malformed persisted IDs can never authorize removal of the projects root. **Rationale (audit trail):** `deleteRepositoryGlobally()` recursively removes clone folders across every referencing project and drops the global store entry, yet a credential label edit is audited and this is not — an OWASP A09 asymmetry the Security Auditor flagged. The audit entries are emitted inside the orchestrator methods rather than at the route, because the per-project cascade detail (which projects were affected) exists solely inside the orchestrator and route-level logging could not populate `Context.ProjectId`.\n\n**Rejected Approaches:** Guard failure behaviour — skip the offending workspace and continue the deletion was rejected because the method has no `skipped` return channel (unlike the writer), and silently skipping during a delete would leave project data and the filesystem disagreeing; throwing preserves the existing route-handled contract. Audit emission location — logging at the `DELETE /api/repositories/:id` route handler was rejected because the route sees only \"delete repo X\" and cannot populate `Context.ProjectId`, and a second orchestrator caller would go unaudited. Audit scope — a single summary entry only was rejected because it cannot name which projects lost clones without stuffing a list into a string; delegating the separate project-level unlink route through this orchestrator, or separately auditing that route, was rejected because it is a distinct mutation path with its own artefact-error handling and changing its ownership is a separate route-behaviour change outside this plan.\n\n**Notes:** Depends on WP-002 (consumes `escapesRootViaRealpath` and `resolveRootRealPath` from the extracted module). Keep the two root values distinct — lexical check against `path.resolve()`, realpath check against `resolveRootRealPath()` — unifying them would falsely reject legitimate paths where the root itself sits behind a symlink (e.g. macOS `/tmp` → `/private/tmp`). Do not apply `isDirectoryShaped()` here — the target of a delete is expected to be a directory, unlike the writer path. `deleteRepositoryGlobally()`'s plain-`Error` throw contract must not change — the route compensates with its own existence check that depends on it. **File-overlap note:** WP-005 also adds tests to `src/tests/repository-orchestrator.test.ts` (different, pre-existing test cases being extended for multi-workspace coverage) — the two WPs touch the same file but different test blocks; sequence to avoid simultaneous edits. Construct the new audit-entry tests inline with a real `new ErrorLogManager(config)` per the file's own existing precedent — do not extend the shared `makeFixture()` helper, which deliberately wires no `errorLogManager`.\n\n**Code Observations:** [brief] `src/orchestration/repository-orchestrator.ts` (L203–L237): current lexical-only guard is `resolvedClonePath.startsWith(resolvedProjectsFolder + path.sep)`, throwing on violation; `fs.rmSync(clonePath, { recursive: true, force: true })` follows when `fs.existsSync(clonePath)`. [brief] (L249–L266): `deleteRepositoryGlobally()` iterates `projectManager.list()`, calls `removeRepositoryFromProject()` per referencing project, then `repositoryManager.remove(repositoryId)` — no `errorLogManager` call anywhere in either method today. [brief] (L33–L40, L130/155/172): constructor already accepts optional `errorLogManager`; three existing call sites in `addRepositoryToProject()` are the shape precedent (`Severity`, `Source`, `Operation`, populated `Context`). [brief] `src/error-log/error-log.types.ts` (L6, L12–21, L48): `ErrorSeverity` includes `'audit'`; `ErrorLogContext` has only `ProjectId`/`WorkspaceId`/`RepositoryId` — the affected-project list must go in `Details` as JSON. [brief] `src/server/routes/repositories.ts` (L523–534): reference audit-entry shape (`Severity: 'audit'`, subsystem `Source`, verb `Operation`, populated `Context`, human message). [brief] `src/tests/repository-orchestrator.test.ts` (L606–637, L672–691, L719–738): the file's own working precedent for inline `ErrorLogManager` construction and `.list({...})` assertion, in preference to the server-layer mock helper.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`removeRepositoryFromProject()` rejects a clone path whose leaf is a symlink (including a broken one) resolving outside `projectsFolder`, and rejects malformed persisted IDs that resolve the clone path to `projectsFolder` itself, throwing before any `fs.rmSync()` call — while still deleting legitimate clone folders when `projectsFolder` itself sits behind a symlink.",
+      "met": true
+    },
+    {
+      "criterion": "During a `deleteRepositoryGlobally()` cascade, `removeRepositoryFromProject()` emits exactly one `Severity: 'audit'`, `Source: 'repository-audit'`, `Operation: 'unlink-repository'` entry per successfully completed affected-project removal, with `Context.ProjectId` and `Context.RepositoryId` both populated; guard failures and a throwing artefact regenerator emit no entry for the incomplete project.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteRepositoryGlobally()` emits one `Severity: 'audit'`, `Operation: 'delete-repository-global'` summary entry after a successful global removal, with `Details` naming every affected project ID; if `repositoryManager.remove()` throws after the per-project unlinks, the method throws, writes no summary entry, and the completed per-project entries remain.",
+      "met": true
+    },
+    {
+      "criterion": "Both new audit paths are no-ops (no throw, no behaviour change) when `errorLogManager` is not injected, verified via the unmodified `makeFixture()` helper.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T10:10:55Z",
+      "completed_at": "2026-09-28T10:17:16Z",
+      "duration_ms": 381000,
+      "summary": [
+        "Hardened removeRepositoryFromProject()'s clone-folder deletion guard with a second layer (realpath symlink-escape check via the extracted path-guard module) on top of the existing strict-descendant lexical check, and added an audit-log trail to both removeRepositoryFromProject() (per-project unlink-repository entries) and deleteRepositoryGlobally() (a delete-repository-global summary entry naming every affected project). Added regression tests covering the broken-symlink escape, the malformed-ID-resolves-to-root case, the symlinked-root-still-works case, and audit-entry emission/suppression on success and failure paths for both methods, including the no-op-without-errorLogManager case."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 40,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T10:17:16Z",
+          "note": "### Implementation Summary\nHardened the delete-path guard on removeRepositoryFromProject() with a second layer (realpath symlink-escape check, via the extracted src/utils/path-guard.js module) on top of the existing strict-descendant lexical check, which was already equality-rejecting so it needed no change to satisfy the anti-projectsFolder-equality requirement. Added an audit trail: removeRepositoryFromProject() emits a Severity:'audit', Source:'repository-audit', Operation:'unlink-repository' entry only after both the project-data update and the artefact regeneration succeed; deleteRepositoryGlobally() collects the affected project IDs during its cascade loop and emits a single Operation:'delete-repository-global' summary entry (Details carrying the JSON-serialized project-ID list) only after repositoryManager.remove() succeeds.\n\n### Verification Summary\n- Tests run: src/tests/repository-orchestrator.test.js (full file), full suite via npm test\n- Static analysis run: npx tsc --noEmit (no linter configured in this repo)\n- Result: PASS — all tests in the target file plus the full test suite pass with no regressions\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) src/orchestration/repository-orchestrator.ts: Imported only resolveRootRealPath and escapesRootViaRealpath from utils/path-guard.js, not isLexicallyContained — its equality-permitting contract is wrong for this delete path, so the existing bespoke strict lexical check was retained instead of being replaced.\n- [medium] (decision) src/orchestration/repository-orchestrator.ts: realProjectsFolder is resolved once via resolveRootRealPath() outside the per-workspace loop; both guard layers throw the same pre-existing \"Security check failed\" message format to preserve the plain-Error contract.\n- [medium] (decision) src/orchestration/repository-orchestrator.ts: deleteRepositoryGlobally() serializes affectedProjectIds into the summary entry's Details field since ErrorLogContext has no array-of-projects slot.\n- [low] (decision) src/tests/repository-orchestrator.test.ts: New regression tests construct fixtures inline (per the WP's explicit instruction not to touch the shared makeFixture() helper) and use instance-property monkey-patches (workspaceArtifacts.regenerateProject, repoManager.remove) to simulate collaborator failures without adding test-only seams to production code.\n\n#### Follow-Up Items\nNone recorded beyond the decisions above — the touched files were otherwise clean and consistent with existing conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-28T12:45:41Z",
+      "completed_at": "2026-09-28T12:47:37Z",
+      "duration_ms": 116000,
+      "summary": [
+        "All four acceptance criteria verified as implemented and covered by passing regression tests. Build (tsc --noEmit) is clean, full suite (npm test) passes 1110/1110, and the target file's 40 tests (including 3 new symlink-guard tests and 6 new audit-trail tests) all pass. No regressions, no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 1110,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T12:47:36Z",
+          "note": "No defects found. Implementation matches spec precisely: two-layer guard (lexical strict-descendant + realpath symlink-escape), audit entries emitted only post-success with correct Severity/Source/Operation/Context/Details shape, and no-op behavior confirmed when errorLogManager is not injected. Test coverage is thorough and directly maps to every AC clause."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-28T12:48:44Z",
+      "completed_at": "2026-09-28T12:52:04Z",
+      "duration_ms": 200000,
+      "summary": [
+        "Audited src/orchestration/repository-orchestrator.ts (removeRepositoryFromProject, deleteRepositoryGlobally), src/utils/path-guard.ts, src/error-log/error-log.manager.ts, and the new/extended regression tests in src/tests/repository-orchestrator.test.ts across all 14 audit areas. No Critical/High/Medium findings. Experimentally verified Node's fs.rmSync(recursive:true) does not follow a symlink at the removal target's own leaf, confirming the guard's realpath layer closes the genuinely destructive case (an intermediate path component — e.g. workspaceId — being a symlink, or a malformed ID lexically resolving to projectsFolder itself) rather than a lower-impact leaf-symlink case. Traced repositoryId provenance to repository.manager.ts's kebab-case ID validation and confirmed the only production caller of removeRepositoryFromProject() (deleteRepositoryGlobally()) pre-filters to associated projects, so the malformed-ID guard is sound defense-in-depth rather than a currently-reachable gap. Audit-entry emission ordering (post-success only, suppressed on guard/regenerator/remove failure) matches all three AC clauses and is backed by passing regression tests. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/utils/path-guard.ts",
+          "src/error-log/error-log.manager.ts",
+          "src/error-log/error-log.types.ts",
+          "src/models/repository/repository.manager.ts",
+          "src/server/routes/repositories.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T12:52:04Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three Low-severity hardening/posture observations were recorded separately via ledger_add_observation: (1) a TOCTOU window between the realpath guard check and fs.rmSync(), mitigated in practice by Node not following leaf symlinks recursively; (2) removeRepositoryFromProject() validates path-guard/deletes before confirming repositoryId association with projectId, safe today only because of current call-site discipline; (3) audit-severity error-log entries share the same rolling-window trim as routine entries, with no durability guarantee."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-28T13:02:20Z",
+      "completed_at": "2026-09-28T13:03:26Z",
+      "duration_ms": 66000,
+      "summary": [
+        "Reviewed src/orchestration/repository-orchestrator.ts (removeRepositoryFromProject, deleteRepositoryGlobally), src/utils/path-guard.ts, and the new regression tests in src/tests/repository-orchestrator.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/utils/path-guard.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:03:26Z",
+          "note": "Two-layer guard (strict-descendant lexical + realpath symlink-escape via the extracted path-guard module) correctly distinguishes the lexical root (path.resolve) from the realpath root (resolveRootRealPath), preserving the symlinked-projectsFolder-still-works case while closing the planted-symlink escape and the malformed-ID-resolves-to-root case. Audit entries in both methods are emitted strictly after all mutating side effects succeed, verified by dedicated suppression tests for guard failure, regenerator throw, and repositoryManager.remove() throw, plus the no-errorLogManager no-op case. Code is readable, well-commented (including class-level JSDoc explaining the guard rationale), and follows the existing plain-Error throw contract and message style. No maintainability, best-practice, performance, or future-context concerns found."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-28T13:04:12Z",
+      "completed_at": "2026-09-28T13:06:02Z",
+      "duration_ms": 110000,
+      "summary": [
+        "Updated docs/agents/project-manifest/constraints.md's \"Known Input Validation Gaps\" section: removed the two now-resolved bullets (lexical-only delete guard, missing cascade audit trail) and replaced them with a resolved-note describing the new two-layer guard (strict-descendant lexical + realpath symlink-escape via src/utils/path-guard.ts) and the new audit entries (unlink-repository, delete-repository-global) on RepositoryOrchestrator. No code-review comments were tagged documentation-forward for this WP. Deferred the broader manifest sweep (api-surface.md path-guard.ts module block, rest-api.md DELETE endpoint audit-trail mention) to WP-006, which is explicitly scoped to that full update and depends on this WP — avoiding overlapping edits."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:06:02Z",
+          "note": "constraints.md now reflects the resolved guard-hardening and audit-trail state; remaining manifest gaps (path-guard.ts module docs in api-surface.md, DELETE endpoint audit mention in rest-api.md) recorded as observations for WP-006's dedicated documentation sweep."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-28T13:06:02Z",
+  "last_updated": "2026-09-28T13:06:02Z"
+}
