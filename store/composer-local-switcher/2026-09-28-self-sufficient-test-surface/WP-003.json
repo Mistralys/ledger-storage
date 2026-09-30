@@ -1,0 +1,255 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Two-Tier Test Runner Wiring",
+  "description": "**Plan Context:** Establish a real, in-repository test project as the validation surface for this library, and close out the script-key namespacing and PHP-floor work already committed to the repository.\n\n**Description:** Register a second, network-bound PHPUnit testsuite for Tier 2 and split the default `composer test` from a new `composer test-integration`, keeping the default run offline.\n\n**Scope:**\n- `phpunit.xml`\n- `composer.json` (`scripts.test`, new `scripts.test-integration` — disjoint from the `require-dev` block WP-007 edits)\n- `.gitignore`\n\n**Deliverables:**\n- `phpunit.xml` keeps `<testsuite name=\"Test suites\">` over `./tests/TestSuites` and adds a second `<testsuite name=\"Integration\">` over `./tests/IntegrationSuites`.\n- `composer.json` `scripts.test` changed to `php vendor/bin/phpunit --testsuite \"Test suites\"`, and a new `scripts.test-integration` added as `php vendor/bin/phpunit --testsuite Integration`.\n- `.gitignore` gains `/tests/assets/local-clones/`.\n\n**Estimated Complexity:** Low\n\n**Rationale:** A bare `php vendor/bin/phpunit` runs every registered testsuite, so adding an `Integration` testsuite without this change would silently make the default run network-bound — the plan names this as a deliberate departure from the project's current single-directory test layout, justified because the separation is what keeps the default run offline and fast.\n\n**Rejected Approaches:** Folding Tier 2 into the default `composer test`, or marking it with a PHPUnit `@group` annotation, were both rejected — network-bound `composer update` calls in the default run would discourage running tests at all, and a testsuite (declared once in `phpunit.xml`) cannot be forgotten on a new file the way a per-method group annotation can.\n\n**Notes:** Must precede WP-009 through WP-014 (the `Integration` testsuite must exist before any suite is placed in it). `composer.json` is also edited by WP-007 (a `require-dev` addition) — the two WPs touch disjoint blocks (`scripts` vs `require-dev`) and may proceed in either order, but the overlap on the same file is recorded here and in WP-007's Notes for the Sequencer.\n\n**Code Observations:** `composer.json` L41–L45 exposes `test`, `test-file`, `test-suite`, `test-filter`, `test-group`; `test` is currently a bare `php vendor/bin/phpunit` [brief]. `.gitignore` already excludes `/tests/assets/work-projects/`, establishing the precedent this WP follows for the new clone-cache directory [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "composer test runs only tests/TestSuites/ and completes with no network access and no Composer binary invocation.",
+      "met": true
+    },
+    {
+      "criterion": "composer test-integration runs only tests/IntegrationSuites/.",
+      "met": true
+    },
+    {
+      "criterion": "git status on a work copy after a Tier 2 run does not show tests/assets/local-clones/ as untracked.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T13:43:36Z",
+      "completed_at": "2026-09-28T13:44:54Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Split the default composer test from a new composer test-integration by adding a second Integration testsuite in phpunit.xml scoped to tests/IntegrationSuites, scoping the default script to only the existing Test suites, and ignoring the future Tier 2 clone cache directory."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "phpunit.xml",
+          "composer.json",
+          ".gitignore",
+          "tests/IntegrationSuites/.gitkeep (new placeholder directory)"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 16,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-28T13:44:54Z",
+          "note": "Added <testsuite name=\"Integration\"> over ./tests/IntegrationSuites to phpunit.xml, rescoped composer.json's scripts.test to --testsuite \"Test suites\" so a bare run no longer picks up the new suite, added scripts.test-integration, and added /tests/assets/local-clones/ to .gitignore following the existing /tests/assets/work-projects/ precedent.",
+          "loc": "phpunit.xml, composer.json, .gitignore"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:44:54Z",
+          "note": "Created tests/IntegrationSuites/ with only a .gitkeep placeholder (no suite classes) so the directory exists and is git-tracked ahead of WP-009 through WP-014 populating it. composer test-integration currently reports \"No tests executed!\" against this empty directory, which is expected pre-population and does not affect the AC (scoping, not suite content).",
+          "loc": "tests/IntegrationSuites/.gitkeep"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:44:54Z",
+          "note": "No further code-smell or convention observations beyond the decisions above -- the touched files (phpunit.xml, composer.json, .gitignore) are small, config-only edits with no ambiguity.",
+          "loc": "phpunit.xml, composer.json, .gitignore"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-09-28T13:56:30Z",
+      "completed_at": "2026-09-28T13:58:58Z",
+      "duration_ms": 148000,
+      "summary": [
+        "Bug Report — AC1 is unmet in the current repository state. AC2 and AC3 verified and pass. phpunit.xml, composer.json, and .gitignore changes made by this WP are all correct in isolation and satisfy their scope, but the default `composer test` run is currently NOT offline/binary-free as AC1 requires, because tests/TestSuites/TestComposerRunner.php (a file delivered under WP-006, sitting inside the Tier 1 directory this WP's phpunit.xml scopes into the default 'Test suites' testsuite) contains two tests that invoke the real Composer binary: test_isAvailableReturnsTrueForRealBinary() (runs `composer --version`) and test_runCompletesForLargeOutputCommandWithoutBlocking() (runs `composer update --dry-run`). Confirmed via `vendor/bin/phpunit --testsuite \"Test suites\" --testdox`: both execute and pass as part of the default suite, not the 'Integration' suite. This is a real, observable Composer-binary invocation in the exact run AC1 says must have none — the wiring this WP built is technically correct, but the system it now gates does not satisfy its own gate given WP-006's current file placement. Recommend routing this back to either: (a) move the binary-invoking test methods in TestComposerRunner.php to a Tier 2 integration suite once tests/IntegrationSuites is populated (per WP-008/009), or (b) reconsider whether ComposerRunner's own self-test belongs in Tier 1 at all, per the plan's Rationale for this WP (no Composer binary invocation in the default run). AC2 (Integration testsuite correctly scoped to tests/IntegrationSuites, currently empty as expected pre-population) and AC3 (tests/assets/local-clones/ correctly gitignored, confirmed empirically) both pass cleanly."
+      ],
+      "metrics": {
+        "tests_passed": 24,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-09-28T13:58:58Z",
+          "note": "composer test currently invokes the real composer binary via tests/TestSuites/TestComposerRunner.php (composer --version and composer update --dry-run), violating AC1's 'no Composer binary invocation' requirement. This test file was delivered under WP-006, not this WP, but the violation is observable in the exact command (composer test) this WP's AC governs."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:58:58Z",
+          "note": "AC2 and AC3 verified and pass cleanly with no issues."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:01:28Z",
+      "completed_at": "2026-09-28T14:03:24Z",
+      "duration_ms": 116000,
+      "summary": [
+        "Rework: resolved the QA-flagged AC1 violation by relocating every Composer-binary-invoking test out of tests/TestSuites/TestComposerRunner.php (Tier 1) into a new tests/IntegrationSuites/TestComposerRunner.php (Tier 2). WP-003's own phpunit.xml/composer.json/.gitignore deliverables were already correct from the prior pass and are unchanged; this cycle closes the cross-WP gap QA identified between this WP's wiring and WP-006's test placement."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestSuites/TestComposerRunner.php",
+          "tests/IntegrationSuites/TestComposerRunner.php (new)",
+          "tests/IntegrationSuites/.gitkeep (removed, superseded by the new test class)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-28T14:03:24Z",
+          "note": "Relocated the four Composer-binary-invoking tests from tests/TestSuites/TestComposerRunner.php to a new tests/IntegrationSuites/TestComposerRunner.php, following QA's recommended option (a). QA had flagged two by name but all four (isAvailable-real-binary, run-success `composer --version`, run-failure `composer this-is-not-a-real-composer-command`, run-large-output `composer update --dry-run`) invoke a real composer binary and needed to move; only the unresolvable-binary negative test (which never shells out to a real binary) stays in Tier 1.",
+          "loc": "tests/TestSuites/TestComposerRunner.php, tests/IntegrationSuites/TestComposerRunner.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:03:24Z",
+          "note": "Removed tests/IntegrationSuites/.gitkeep now that the directory holds a real test class; the placeholder was only needed to keep the empty directory git-tracked.",
+          "loc": "tests/IntegrationSuites/.gitkeep"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:03:24Z",
+          "note": "docs/agents/project-manifest/file-tree.md and constraints.md do not yet mention the new tests/IntegrationSuites/ directory or its namespace convention (Mistralys\\ComposerSwitcher\\IntegrationSuites). Out of scope for this rework (manifest maintenance is normally handled by the Documentation pipeline stage on this plan), but flagged so it isn't missed once the Integration suite is populated by WP-009 through WP-014.",
+          "loc": "docs/agents/project-manifest/file-tree.md, docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:04:05Z",
+      "completed_at": "2026-09-28T14:06:50Z",
+      "duration_ms": 165000,
+      "summary": [
+        "Rework verified. Previously-failed AC1 now passes: the four Composer-binary-invoking tests were relocated from tests/TestSuites/TestComposerRunner.php (Tier 1) to tests/IntegrationSuites/TestComposerRunner.php (Tier 2), leaving only the unresolvable-binary negative test (which never resolves or shells out to a real binary) in Tier 1. Re-ran `composer test` (20 tests, 91 assertions, no Composer process observed — confirmed via file diffing that the ConfigSwitcher output seen mid-run operates purely on an in-repo test fixture, not the real project's composer.json/lock, and via grep that TestComposerRunner.php/TestLocalPackageClone.php in Tier 1 contain no reachable network or Composer-binary code paths) and `composer test-integration` (4 tests, 12 assertions, real composer binary genuinely invoked). AC2 (Integration testsuite scoped to tests/IntegrationSuites) and AC3 (tests/assets/local-clones/ gitignored, confirmed via git status after a Tier 2 run) remain verified and pass."
+      ],
+      "metrics": {
+        "tests_passed": 24,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:06:50Z",
+          "note": "Rework fully resolves the prior cross-WP AC1 violation between this WP and WP-006. See prior observation for verification details."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:06:50Z",
+          "note": "LocalPackageClone.php's real git-clone-over-network branch remains untested by any current suite; flag for WP-008/009 to cover in Tier 2 once populated further."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:13:09Z",
+      "completed_at": "2026-09-28T14:13:58Z",
+      "duration_ms": 49000,
+      "summary": [
+        "Reviewed WP-003's own scope (phpunit.xml, composer.json scripts block, .gitignore) plus the cross-WP rework files QA's prior FAIL required (tests/TestSuites/TestComposerRunner.php and the new tests/IntegrationSuites/TestComposerRunner.php). 0 Blocking, 0 Fix-Forward applied, 1 Documentation-Forward tagged. Confirmed the prior QA-flagged AC1 violation is genuinely resolved: re-ran `composer test` (20 tests, 91 assertions, no Composer process invoked) and `composer test-integration` (4 tests, 12 assertions, real binary confirmed invoked, ~2.8s). Verified `.gitignore` carries `/tests/assets/local-clones/` and phpunit.xml/composer.json diffs are scoped exactly to the WP's declared deliverables, with the untouched require-dev addition correctly left to WP-007 as noted in this WP's own cross-WP coordination notes. The Tier1/Tier2 test-class split is well-documented with reciprocal inline comments naming the counterpart file and rationale in each half. All 3 ACs verified directly. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "phpunit.xml (reviewed, no edits)",
+          "composer.json (reviewed, no edits)",
+          ".gitignore (reviewed, no edits)",
+          "tests/TestSuites/TestComposerRunner.php (reviewed, no edits)",
+          "tests/IntegrationSuites/TestComposerRunner.php (reviewed, no edits)"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-09-28T14:13:58Z",
+          "note": "[documentation-forward] docs/agents/project-manifest/file-tree.md and constraints.md do not yet mention the new tests/IntegrationSuites/ directory, its Mistralys\\ComposerSwitcher\\IntegrationSuites namespace convention, or the new composer test-integration script. Add entries for both so a contributor consulting the manifest (per this project's AGENTS.md Quick Start Workflow) can discover the Tier 1/Tier 2 split without reading phpunit.xml and composer.json directly."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:17:57Z",
+      "completed_at": "2026-09-28T14:18:22Z",
+      "duration_ms": 25000,
+      "summary": [
+        "No manifest edits made for this WP. Both the implementation and code-review pipelines forwarded the same item — file-tree.md and constraints.md do not yet describe tests/IntegrationSuites/, its namespace, or the composer test-integration script — but this is exactly the content plan.md step 17 assigns to WP-015 (Manifest Documentation for New Test Structure), which explicitly depends on WP-002 through WP-014 completing first because the Integration suite is still being populated across those WPs. Documenting it piecemeal now would describe an incomplete Tier 2 suite and require re-editing once WP-009 through WP-014 land. Verified the current state of file-tree.md and constraints.md directly to confirm no other WP-003-caused drift exists in either file."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:18:22Z",
+          "note": "Deferred both documentation-forwards (implementation debt comment + code-review documentation-forward, both about tests/IntegrationSuites/ and composer test-integration) to WP-015 per plan.md step 17. No independent doc-gap found beyond what's already tracked there."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-09-28T14:18:22Z",
+  "last_updated": "2026-09-28T14:18:22Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-09-28T13:58:58Z",
+      "notes": [
+        "WP-003's own deliverables (phpunit.xml, composer.json scripts, .gitignore) are correctly implemented and AC2/AC3 pass. AC1 fails only because of a cross-WP interaction: WP-006's tests/TestSuites/TestComposerRunner.php invokes the real Composer binary from inside the default Tier 1 suite. This needs resolution — likely by relocating the binary-invoking test methods to Tier 2 once available, or by a plan-level decision — before this WP's AC1 can be marked met. Developer/TPM should decide whether the fix belongs to this WP or to WP-006."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-28T14:03:24Z",
+      "notes": [
+        "AC1 rework complete: TestComposerRunner.php's four binary-invoking tests (isAvailable-real-binary, run-success, run-failure, run-large-output) moved verbatim into tests/IntegrationSuites/TestComposerRunner.php under namespace Mistralys\\ComposerSwitcher\\IntegrationSuites. Only the unresolvable-binary negative test stays in Tier 1. Verified `composer test` (20 tests, 91 assertions, ~41ms, no Composer binary invoked) and `composer test-integration` (4 tests, 12 assertions, real composer binary invoked, ~2.7s). phpstan (`composer analyze`) is clean on the new file. Removed the now-redundant tests/IntegrationSuites/.gitkeep placeholder since the directory has real content. Please re-verify AC1 by re-running `composer test` and confirming no Composer process appears in the run."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-28T14:06:50Z",
+      "notes": [
+        "AC1 rework confirmed resolved by re-running both composer test and composer test-integration and cross-checking that no reachable code path in Tier 1 invokes a real Composer binary or performs network I/O. Ready for code-review."
+      ]
+    }
+  ]
+}

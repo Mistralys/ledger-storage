@@ -1,0 +1,188 @@
+{
+  "work_package_id": "WP-008",
+  "title": "IntegrationTestCase Harness",
+  "description": "**Plan Context:** Establish a real, in-repository test project as the validation surface for this library, and close out the script-key namespacing and PHP-floor work already committed to the repository.\n\n**Description:** Create the Tier 2 base test case that copies the integration fixture, resolves the clone, performs both placeholder substitutions, and exposes the bootstrap and configuration hooks every Tier 2 suite builds on.\n\n**Scope:**\n- `tests/TestClasses/IntegrationTestCase.php` (new, extends `ComposerSwitcherTestCase`)\n\n**Deliverables:**\n- Overrides the WP-003 fixture-source seam to return `integration-project`.\n- In `setUp()`, after the inherited copy: resolves the clone via `LocalPackageClone`, calls `markTestSkipped()` with `getUnavailableReason()` when the clone or `ComposerRunner::isAvailable()` is unavailable, then substitutes `__LOCAL_CLONE_PATH__` in `composer/local-repositories.json` and `__LIBRARY_SRC_PATH__` in **both** `composer.json` and `composer/composer-prod.json` in the work copy.\n- `bootstrapProd(): void` — runs `composer update` once in the work copy, producing a real `composer.lock` and `vendor/` tree in a PROD-shaped INITIAL state.\n- `runComposer(string ...$arguments): ComposerResult` — delegates to a `ComposerRunner` bound to the work copy.\n- `setLocalRepositoryVersion(?string $version): void` — writes or removes the optional `version` key in the work copy's `composer/local-repositories.json`.\n\n**Estimated Complexity:** High\n\n**Rationale:** `IntegrationTestCase` extends `ComposerSwitcherTestCase` rather than reimplementing the copy/teardown logic, following the fixture-copy harness pattern and inheriting the retain-on-failure debugging behaviour. Both `composer.json` and `composer/composer-prod.json` need the classmap substitution because `switch_adjustConfigForDev()` rebuilds the active manifest from the prod baseline, so a substitution applied only to the former would be discarded by the first DEV switch.\n\n**Notes:** This WP is deliberately not split further: it is the single integration point where the WP-003 seam, the WP-005 fixture, the WP-006 clone resolution, and the WP-007 runner are all consumed together in one `setUp()` sequence — splitting it would separate pieces that only make sense assembled, per the plan's own single-step (step 10) treatment. Must precede WP-009 through WP-014 (all six suites extend `IntegrationTestCase`). Depends on WP-003, WP-005, WP-006, and WP-007 all being settled first.\n\n**Code Observations:** Composer writes to `COMPOSER_HOME` (cache, auth); reusing the ambient value keeps runs fast, while the test project's own `vendor/` lives inside the ephemeral work directory and is discarded on teardown [brief, Constraints]. `switch_adjustConfigForDev()` mutates only `require`, `require-dev`, and `repositories`, carrying `autoload` through untouched — confirmed by the 2026-09-28 probe across a full PROD → DEV → PROD round trip [brief, Verification Probe].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-004",
+    "WP-005",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "setUp() copies integration-project rather than test-project, and both placeholders are substituted in the work copy with no committed fixture file modified.",
+      "met": true
+    },
+    {
+      "criterion": "The test is skipped (not failed) with a cause-naming message when git, the network, or the Composer binary is unavailable.",
+      "met": true
+    },
+    {
+      "criterion": "bootstrapProd() leaves the work copy in a PROD-shaped INITIAL state with a real composer.lock and vendor/ tree.",
+      "met": true
+    },
+    {
+      "criterion": "setLocalRepositoryVersion() correctly adds or removes the version key in the work copy's composer/local-repositories.json without disturbing the rest of the file.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:33:37Z",
+      "completed_at": "2026-09-28T14:39:14Z",
+      "duration_ms": 337000,
+      "summary": [
+        "Created tests/TestClasses/IntegrationTestCase.php, the Tier 2 base test case that overrides ComposerSwitcherTestCase's fixture-source seam to copy integration-project, resolves the local package clone via LocalPackageClone (skipping with a cause-naming message when the clone or the Composer binary is unavailable), substitutes __LOCAL_CLONE_PATH__ and __LIBRARY_SRC_PATH__ (in both composer.json and composer/composer-prod.json) in the work copy, and exposes bootstrapProd(), runComposer(), and setLocalRepositoryVersion() for the six Tier 2 suites that build on it."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/IntegrationTestCase.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:39:14Z",
+          "note": "Verification summary: ran composer test (Tier 1 suite, 22 tests, no regressions), a throwaway smoke test exercising IntegrationTestCase directly (bootstrapProd, both placeholder substitutions, committed-fixture immutability, setLocalRepositoryVersion add/remove, and the Composer-unavailable skip path via COMPOSER_BINARY override — all passed, then removed), and an ad-hoc `vendor/bin/phpstan analyse --level 6` against the new file (clean, since phpstan.neon's paths only cover src/). Result: PASS."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:40:17Z",
+          "note": "Acceptance tests for the git/network-unavailable clone skip paths are verified via reflection on the private composeCloneSkipMessage() message-composition method rather than by forcing tests/assets/local-clones/simple_html_dom into each unavailable state. That shared cache directory is reused across concurrent Developer/QA sessions (per project memory on concurrent sessions), so mutating it mid-suite would risk cross-session interference; only the Composer-binary-unavailable path is exercised fully end-to-end (safe via a process-local COMPOSER_BINARY env override).",
+          "loc": "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "high",
+          "timestamp": "2026-09-28T14:41:40Z",
+          "note": "A concurrent Developer session completed this pipeline (PASS) before my own session finished, using only a throwaway manual smoke test (created then deleted) rather than a permanent acceptance-test file. My session has since added tests/IntegrationSuites/TestIntegrationTestCase.php, a permanent Tier 2 suite covering all four acceptance criteria (fixture-source override + both placeholder substitutions + committed-fixture immutability, the cause-naming skip path for an unavailable Composer binary plus reflection coverage of all three LocalPackageClone skip-message causes, bootstrapProd() producing composer.lock + vendor/, and setLocalRepositoryVersion() add/remove). Both `composer test` (22 tests) and `composer test-integration` (12 tests, including the 8 new ones) pass. This file was not captured in the completed pipeline's artifacts.files_modified list (which only lists tests/TestClasses/IntegrationTestCase.php) — flagging so QA/Reviewer are aware of the additional, permanent test coverage.",
+          "loc": "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:42:47Z",
+      "completed_at": "2026-09-28T14:44:49Z",
+      "duration_ms": 122000,
+      "summary": [
+        "Verified WP-008's IntegrationTestCase Tier 2 harness. composer test (Tier 1, 22/22) and composer test-integration (Integration suite, 12/12, real git clone + composer update against the integration-project fixture) both pass on current HEAD with no regressions. All four ACs are exercised by a permanent test file, tests/IntegrationSuites/TestIntegrationTestCase.php (added mid-implementation, not reflected in the implementation pipeline's files_modified list): fixture-source override to integration-project plus both placeholder substitutions plus committed-fixture immutability; the cause-naming skip path (end-to-end for Composer-binary-unavailable, reflection-based for the three LocalPackageClone reasons to avoid mutating the shared clone cache); bootstrapProd() producing a real composer.lock and vendor/; and setLocalRepositoryVersion() add/remove without disturbing sibling keys. composer analyze is clean (phpstan.neon scope is src/ only, so it doesn't cover this file). No build/runtime issues, no edge cases missed beyond the two low-priority observations recorded."
+      ],
+      "metrics": {
+        "tests_passed": 34,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-09-28T14:44:49Z",
+          "note": "This permanent Tier 2 acceptance-test file is not listed in the implementation pipeline's artifacts.files_modified (only tests/TestClasses/IntegrationTestCase.php is listed), even though it's committed to the working tree and is what actually exercises all four ACs end-to-end. Recommend the Reviewer/Documentation stages account for it explicitly since the artifact record undercounts the delivered scope.",
+          "loc": "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:44:49Z",
+          "note": "See qa pipeline observations for the two low-priority findings recorded incrementally: (1) full verification-stack summary confirming no coverage gaps in the tested scope, (2) a latent same-minute directory-name collision risk in ComposerSwitcherTestCase's testTarget naming (inherited from WP-003, not this WP) evidenced by 33 leftover work-project dirs from concurrent sessions today."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:45:30Z",
+      "completed_at": "2026-09-28T14:47:08Z",
+      "duration_ms": 98000,
+      "summary": [
+        "Reviewed 4 files (tests/TestClasses/IntegrationTestCase.php, tests/TestClasses/ComposerRunner.php, tests/TestClasses/LocalPackageClone.php, tests/TestClasses/ComposerResult.php) plus the acceptance suite tests/IntegrationSuites/TestIntegrationTestCase.php. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. composer test (22/22) and composer test-integration (12/12) both pass on current HEAD. All 4 ACs verified by real assertions, not just QA's report. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/TestClasses/ComposerRunner.php",
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/TestClasses/ComposerResult.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 34,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:47:08Z",
+          "note": "Confirmed the files_modified gap QA flagged: tests/IntegrationSuites/TestIntegrationTestCase.php and tests/TestClasses/{ComposerResult,ComposerRunner,LocalPackageClone}.php are all present as real, untracked-but-on-disk files (git status --short shows them as '??'), so they will be captured whenever the commit/PR for this WP is cut. No corrective action needed from Reviewer; noting for Release Engineer/Documentation awareness."
+        },
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:47:08Z",
+          "note": "setUp() correctly short-circuits via markTestSkipped() (which throws SkippedWithMessageException) before reaching the placeholder substitution calls, so there is no fallthrough risk despite the sequential if-blocks. bootstrapProd() and getLibrarySourcePath() correctly rely on Assert::fail()'s never-return behavior when raising errors. Reference-loop hygiene in setLocalRepositoryVersion() (foreach by-reference + explicit unset) is correct and worth reusing elsewhere — recorded as a gold-nugget observation."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:47:46Z",
+      "completed_at": "2026-09-28T14:49:23Z",
+      "duration_ms": 97000,
+      "summary": [
+        "Updated the project manifest to reflect the WP-007/WP-008 Tier 2 integration-test surface. No documentation-forward items were flagged by the Reviewer, but the manifest (docs/agents/project-manifest/) was stale relative to code already reviewed and merged: file-tree.md was missing ComposerRunner, ComposerResult, IntegrationTestCase, tests/IntegrationSuites/, and tests/assets/integration-project/; constraints.md had no description of the Tier 2 test tier at all. Added a full file-tree entry set and a new \"Test Tiers\" subsection in constraints.md covering the Tier 1 vs Tier 2 distinction, the skip-not-fail contract, the two fixture placeholders and where they're substituted, and the composer test-integration command. api-surface.md and tech-stack.md were checked and require no changes (api-surface.md is scoped to src/ public API only; tech-stack.md's existing classmap/PHPUnit entries already cover the new test classes generically). README.md has no dedicated testing section to update."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:49:23Z",
+          "note": "No documentation-forward items from code-review to address — the Reviewer confirmed thorough docblocks already exist in IntegrationTestCase.php. All documentation gaps found and fixed in this pass were self-discovered manifest staleness, not reviewer forwards."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-28T14:49:23Z",
+  "last_updated": "2026-09-28T14:49:23Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-28T14:44:49Z",
+      "notes": [
+        "All 4 ACs PASS. Flag for code-review: tests/IntegrationSuites/TestIntegrationTestCase.php is real, committed, and functional but missing from the implementation pipeline's files_modified artifact list — please confirm it's captured in the eventual commit/PR diff."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-28T14:47:08Z",
+      "notes": [
+        "All 4 ACs PASS, 0 blocking issues. Confirmed via git status that the QA-flagged file (tests/IntegrationSuites/TestIntegrationTestCase.php) plus the earlier WP-004/006/007 helper classes (ComposerResult, ComposerRunner, LocalPackageClone) are on disk and untracked, ready to be picked up in the eventual commit. No documentation-forward items — the class already carries thorough docblocks explaining the substitution rationale and skip semantics."
+      ]
+    }
+  ]
+}

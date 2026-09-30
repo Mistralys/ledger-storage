@@ -1,0 +1,210 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Atomic, injectable LocalPackageClone",
+  "description": "Plan Context: Synthesis Rework of the predecessor test-harness project — see WP-001 for full plan context.\n\nDescription: Rewrite LocalPackageClone so cache acquisition is atomic (clone into a temporary sibling, then rename()) and the cache directory and repository URL are constructor-injectable, fixing the partial-clone misreport and the live bug where Tier 1 deletes the shared Tier 2 clone cache. Rewrite its Tier 1 and add its Tier 2 test coverage accordingly.\n\nScope: tests/TestClasses/LocalPackageClone.php; tests/TestSuites/TestLocalPackageClone.php; tests/IntegrationSuites/TestLocalPackageClone.php (new); tests/TestClasses/IntegrationTestCase.php (composeCloneSkipMessage() only, L166–L182, and its sole caller at L47); tests/IntegrationSuites/TestIntegrationTestCase.php (test_composeCloneSkipMessageNamesEachUnavailabilityCause() only, L169–L171).\n\nDeliverables:\n- LocalPackageClone rewritten: __construct(?string $cacheDirectory = null, private readonly string $repositoryUrl = self::REPOSITORY_URL), promoted/typed state, private string $unavailableReason = self::REASON_NONE, a GitRunner constructed internally (new GitRunner(), no working directory); getCacheDirectory() returns the injected path or the current default; ensureAvailable() purges .partial-* siblings older than PARTIAL_STALE_AFTER_SECONDS = 600, clones --depth 1 into a unique .partial- sibling via GitRunner, verifies composer.json, rename()s onto the cache path with concurrent-winner handling (discard-and-adopt on rename failure against a now-valid cache), and cleans up on every failure path; the three REASON_* constants and semantics kept; the class docblock updated to state the atomicity guarantee.\n- tests/TestSuites/TestLocalPackageClone.php rewritten so every test injects a cache directory under a fresh WorkCopy::allocate() path (removed in finally), uses FixtureFileSystem, and never references or reaches a code path invoking git: test_getCacheDirectoryReturnsInjectedPath, test_getCacheDirectoryDefaultsToSharedCache (path string assertion only), test_ensureAvailableReportsInvalidDirectoryForInjectedCacheWithoutComposerJson, test_ensureAvailableReturnsInjectedValidCache, test_ensureAvailablePurgesStalePartialSiblings, test_getUnavailableReasonIsEmptyBeforeAnyCall.\n- tests/IntegrationSuites/TestLocalPackageClone.php (new, namespace Mistralys\\\\ComposerSwitcher\\\\IntegrationSuites, extends plain PHPUnit\\\\Framework\\\\TestCase, using injected directories under WorkCopy::allocate() paths): test_failedCloneReportsCloneFailedAndLeavesNothingBehind (nonexistent local repository URL, called twice, both report REASON_CLONE_FAILED, neither cache directory nor any .partial-* sibling exists afterward) and test_successfulCloneIsAtomic (a local repository created with GitRunner — init, add, a commit with explicit -c user.name=… -c user.email=… identity — returns the cache path with composer.json present and no .partial-* sibling remaining).\n- IntegrationTestCase::composeCloneSkipMessage(string $reason, string $cacheDirectory): string converted to a match, with the REASON_INVALID_DIRECTORY message naming $cacheDirectory and saying \"delete it to re-clone\"; its sole caller in setUp() updated to pass $clone->getCacheDirectory().\n- TestIntegrationTestCase::test_composeCloneSkipMessageNamesEachUnavailabilityCause() updated: its three reflective invoke() calls pass a second argument (a fixed sample path), which the invalid-directory assertion expects to find in the message.\n\nRationale: Detecting a partial clone after the fact means guessing what \"complete\" looks like; clone-then-rename makes an incomplete cache unrepresentable, so the reason codes become accurate by construction. Constructor-injecting the cache directory is the only way to test LocalPackageClone without mutating state that TestIntegrationTestCase's docblock already documents as shared across sessions — it also removes the live cache-deletion bug (verified live on 2026-09-29: an offline composer test run empties tests/assets/local-clones/).\n\nRejected Approaches: Checking .git/HEAD / composer.json completeness after the fact rejected — guesses at completeness, auto-deleting an \"invalid\" directory could destroy a hand-edited clone. Keeping the hard-coded path and mocking the filesystem rejected as heavier than one optional constructor parameter; moving all clone tests to Tier 2 against the real cache rejected — that is what causes the current deletion bug; injecting a ?GitRunner rejected — no test needs a substitute runner, and GitRunner's constructor-bound working directory makes a shared instance awkward. Pinning the clone to a tag/commit deferred, not rejected outright — see Notes.\n\nNotes: Depends on WP-006 (GitRunner, ProcessResult) and on WP-003 (WorkCopy::allocate(), FixtureFileSystem). High complexity is justified: the atomic-rename algorithm (temp-clone, verify, rename-with-concurrent-winner-handling, cleanup-on-every-failure-path) is a single indivisible design unit spanning the production class, its Tier 1 rewrite and its new Tier 2 suite. Deferred Item #1 (not this WP's concern): pinning the clone to a tag/commit was rejected for now because a detached checkout changes Composer's inferred version from dev-master, which TestVersionOverride.php L41–L78 depends on. IntegrationTestCase.php's composeCloneSkipMessage() region is disjoint from WP-006's ComposerResult-rename pass and WP-008's new protected-helper additions in the same file. TestIntegrationTestCase.php's composeCloneSkipMessage caller-test update is disjoint from WP-002's L30 placeholder, WP-004's reflection call site, and WP-008's getFirstLocalRepositoryEntry/new-test additions.\n\nCode Observations: LocalPackageClone.php L40–L43 hard-codes tests/assets/local-clones/simple_html_dom; L53–L79 ensureAvailable() clones only when the directory is absent and a failure after directory creation leaves every later call reporting REASON_INVALID_DIRECTORY. TestSuites/TestLocalPackageClone.php L34–L48 currently calls removeDirectory() on the real, shared cache directory before and after a test; verified live on 2026-09-29 that this empties tests/assets/local-clones/ after one composer test run. TestIntegrationTestCase.php L160–L165 documents the cache as reused across concurrent sessions and must-not-mutate. IntegrationTestCase.php L166–L182 composeCloneSkipMessage() currently takes one argument via a switch; its sole caller is setUp() L47; TestIntegrationTestCase.php L169–L171 invokes it by reflection three times with one argument today. TestVersionOverride.php L41–L78 asserts dev-master appears/disappears based on the clone's branch state, which is why the clone must stay unpinned.\n\nSecurity Audit Rationale: LocalPackageClone performs a network git clone of a third-party repository (REPOSITORY_URL) and constructs its own GitRunner internally, plus the atomic clone-then-rename acquisition algorithm — acquiring and trusting externally sourced code over the network is a supply-chain-adjacent operation, and the plan's own Rationale names this as one of the \"two new choke-point classes\" warranting the audit stage.\n\nEstimated Complexity: High",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A failed clone reports REASON_CLONE_FAILED on every subsequent call and leaves neither the cache directory nor a .partial-* sibling on disk.",
+      "met": true
+    },
+    {
+      "criterion": "A successful clone appears at the cache path only after it is complete (verified via the atomic-rename test), and no .partial-* sibling remains afterward.",
+      "met": true
+    },
+    {
+      "criterion": ".partial-* siblings older than PARTIAL_STALE_AFTER_SECONDS are purged on ensureAvailable(), while a fresh sibling is kept.",
+      "met": true
+    },
+    {
+      "criterion": "A composer test run leaves tests/assets/local-clones/simple_html_dom present and unmodified; no test in tests/TestSuites/TestLocalPackageClone.php references or reaches a code path invoking git.",
+      "met": true
+    },
+    {
+      "criterion": "test_composeCloneSkipMessageNamesEachUnavailabilityCause() passes with the updated two-argument signature, and the invalid-directory message contains the sample cache path and the word \"delete\".",
+      "met": true
+    },
+    {
+      "criterion": "TestGitRunner/GitRunner and LocalPackageClone acquisition (success and failure) are covered in Tier 2 without network access and without touching the shared clone cache.",
+      "met": true
+    },
+    {
+      "criterion": "composer analyze reports zero errors for the touched and new files.",
+      "met": true
+    },
+    {
+      "criterion": "No exec(, shell_exec, proc_open, passthru or system( call remains in tests/TestClasses/LocalPackageClone.php; every git invocation in the class goes through GitRunner.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:14:35Z",
+      "completed_at": "2026-09-29T15:20:24Z",
+      "duration_ms": 349000,
+      "summary": [
+        "Rewrote LocalPackageClone with atomic clone-then-rename acquisition and constructor-injectable cache directory/repository URL, fixing both the partial-clone misreport and the live bug where Tier 1 deleted the shared Tier 2 clone cache. Rewrote its Tier 1 suite to inject throwaway cache directories under WorkCopy::allocate() paths and never invoke git, and added a new Tier 2 suite covering the real clone-failure and successful-atomic-clone paths. Updated IntegrationTestCase::composeCloneSkipMessage() to a match expression that names the offending cache directory and tells the reader to delete it to re-clone, updating its setUp() caller and the reflective Tier 2 test accordingly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/TestSuites/TestLocalPackageClone.php",
+          "tests/IntegrationSuites/TestLocalPackageClone.php",
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 84,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:20:24Z",
+          "note": "### Implementation Summary\nRewrote LocalPackageClone.php's acquisition algorithm: ensureAvailable() now always purges stale `.partial-*` siblings first, returns immediately for an already-present cache directory (validating composer.json), and otherwise clones via the internally-constructed GitRunner into a unique `.partial-*` sibling, verifies composer.json inside it, then rename()s onto the cache path with discard-and-adopt handling for a concurrent-winner race. Both the cache directory and repository URL are now constructor-injected (nullable cache directory defaulting to the existing shared path). Rewrote the Tier 1 suite so every test injects a throwaway cache directory under WorkCopy::allocate() and never reaches a git-invoking path, and added a new Tier 2 suite exercising real clone failure and success against local git repositories. Converted IntegrationTestCase::composeCloneSkipMessage() to a two-argument match expression naming the cache directory in the invalid-directory message, updating its setUp() caller and the corresponding reflective Tier 2 test.\n\n### Verification Summary\n- Tests run: composer test-file -- tests/TestSuites/TestLocalPackageClone.php; composer test-file -- tests/IntegrationSuites/TestLocalPackageClone.php; composer test-file -- tests/IntegrationSuites/TestIntegrationTestCase.php; composer test; composer test-integration\n- Static analysis run: composer analyze\n- Result: PASS across all of the above; the shared tests/assets/local-clones/simple_html_dom cache remained present and untouched by the Tier 1 run.\n\n### Code Insights\nRecorded via ledger_add_observation during implementation; summarised below.\n\n#### Implementation Decisions\n- [medium] (decision) tests/TestClasses/LocalPackageClone.php: A rename() failure whose destination still lacks composer.json is reported as REASON_CLONE_FAILED rather than REASON_INVALID_DIRECTORY, since REASON_INVALID_DIRECTORY is now reserved exclusively for a cache directory that pre-existed before ensureAvailable() ever attempted to clone into it.\n- [low] (decision) tests/TestSuites/TestLocalPackageClone.php: test_ensureAvailableReturnsInjectedValidCache asserts the realpath()-resolved result with assertStringEndsWith rather than assertSame, since realpath() can normalize the path on some filesystems even for an already-valid, pre-existing directory.\n\n#### Follow-Up Items\nNone recorded beyond the decisions above — the touched and newly-created files were otherwise clean and consistent with existing harness patterns (WorkCopy, FixtureFileSystem, GitRunner, TestGitRunner.php)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:25:53Z",
+      "completed_at": "2026-09-29T15:28:55Z",
+      "duration_ms": 182000,
+      "summary": [
+        "All 8 acceptance criteria verified against the actual repo state. composer test 38/38, composer test-integration 48/48, composer analyze zero errors. Confirmed the atomic clone-then-rename algorithm, constructor injection, and stale-partial purge all work as specified; confirmed the live Tier-1-deletes-Tier-2-cache bug is fixed via MD5 checks on tests/assets/local-clones/simple_html_dom and the real repo composer.json/composer.lock before/after both test runs. No exec/shell_exec/proc_open/passthru/system calls found; all git calls route through GitRunner. Repeated targeted test runs twice with no flakiness. Verified the two other LocalPackageClone call sites (TestDevSwitch.php, IntegrationTestCase.php) are unaffected by the new constructor signature."
+      ],
+      "metrics": {
+        "tests_passed": 86,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:28:55Z",
+          "note": "No test exercises the 'concurrent-winner' rename-failure/adopt branch (LocalPackageClone.php L139-150) — genuine race condition, would need an injectable rename hook to test deterministically. Not a defect, worth a future hardening WP."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:28:55Z",
+          "note": "No blocking test observations beyond the coverage-gap noted above — test infrastructure and coverage are otherwise adequate for the verified scope."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:33:40Z",
+      "completed_at": "2026-09-29T15:35:01Z",
+      "duration_ms": 81000,
+      "summary": [
+        "Audited 5 files (LocalPackageClone.php, GitRunner.php, TestSuites/TestLocalPackageClone.php, IntegrationSuites/TestLocalPackageClone.php, IntegrationTestCase.php + TestIntegrationTestCase.php's related test) across all 14 audit areas. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/TestClasses/GitRunner.php",
+          "tests/TestSuites/TestLocalPackageClone.php",
+          "tests/IntegrationSuites/TestLocalPackageClone.php",
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php",
+          "tests/TestClasses/FixtureFileSystem.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:35:01Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. A03 Injection: GitRunner always uses Symfony Process's array-argument constructor (never a shell string), so neither the constructor-injected repositoryUrl nor any git argument can reach a shell interpreter — command injection is not possible. A08/A10: repositoryUrl and cacheDirectory are only ever supplied by trusted internal test code (never external/user input), so the unpinned upstream clone and the local-path repository URL do not constitute an SSRF or untrusted-supply-chain path in this context. A01: FixtureFileSystem::removeDirectory() has no path-containment guard, but cacheDirectory is only test-author-controlled, not attacker-reachable. Three Low/Info hardening observations were recorded via ledger_add_observation (unpinned clone URL, error-suppressed rename() masking non-race failures, glob() metacharacter sensitivity in stale-partial purge) — none block approval."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:35:54Z",
+      "completed_at": "2026-09-29T15:37:10Z",
+      "duration_ms": 76000,
+      "summary": [
+        "Reviewed all 5 touched/created files (LocalPackageClone.php, TestSuites/TestLocalPackageClone.php, IntegrationSuites/TestLocalPackageClone.php, IntegrationTestCase.php, IntegrationSuites/TestIntegrationTestCase.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The atomic clone-then-verify-then-rename() algorithm correctly makes an incomplete cache directory unrepresentable by construction, closing the exact misreport bug (a35e83b2) this WP was created to fix, along with the live Tier-1-deletes-Tier-2-cache bug via full constructor injection of both cache directory and repository URL. Every failure path (mkdir failure, clone failure, missing composer.json, rename failure with concurrent-winner discard-and-adopt) cleans up its partial directory and sets the correct REASON_* constant. Tier 1 suite never reaches a git-invoking path; Tier 2 suite exercises real clone success/failure against local git repos without network access or shared-cache mutation. composeCloneSkipMessage() conversion to a two-argument match expression is clean and its reflective test was updated correctly with an added distinctness assertion. Verified independently: composer analyze (zero errors), composer test-file for both TestLocalPackageClone.php files (6/6, 2/2 passing). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/TestSuites/TestLocalPackageClone.php",
+          "tests/IntegrationSuites/TestLocalPackageClone.php",
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:37:10Z",
+          "note": "All 8 acceptance criteria independently re-verified against current repo state (composer analyze zero errors; TestLocalPackageClone.php Tier 1 6/6 and Tier 2 2/2 passing). No blocking issues."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:38:48Z",
+      "completed_at": "2026-09-29T15:40:06Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Updated docs/agents/project-manifest/file-tree.md and constraints.md to reflect the atomic clone-then-rename acquisition algorithm and constructor-injectable cache directory/repository URL in LocalPackageClone, and added the previously-missing tests/IntegrationSuites/TestLocalPackageClone.php row to file-tree.md. Code-review forwarded zero documentation-forward items for this WP; the gaps found were surfaced independently by diffing the manifest against the rewritten class per project convention (README/AGENTS.md required no changes — neither mentions LocalPackageClone, and api-surface.md is scoped to src/ only, excluding test harness classes)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-29T15:40:06Z",
+          "note": "file-tree.md's LocalPackageClone.php entry described a plain shallow-clone and omitted the new Tier 2 suite; updated and added the missing row.",
+          "loc": "docs/agents/project-manifest/file-tree.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-29T15:40:06Z",
+          "note": "constraints.md's Tier 2 section did not document the atomic clone-then-rename guarantee, constructor injection, or PARTIAL_STALE_AFTER_SECONDS purging; added a bullet covering the design.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T15:40:06Z",
+  "last_updated": "2026-09-29T15:40:06Z"
+}

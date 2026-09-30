@@ -1,0 +1,249 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Process choke-points: ProcessResult rename and GitRunner",
+  "description": "Plan Context: Synthesis Rework of the predecessor test-harness project — see WP-001 for full plan context.\n\nDescription: Generalise the Composer result value object into ProcessResult, modernise ComposerRunner, and introduce GitRunner as the single choke-point for every git invocation, migrating TestGitHooks onto it and onto ExecutableFinder.\n\nScope: tests/TestClasses/ComposerResult.php → tests/TestClasses/ProcessResult.php (rename); tests/TestClasses/ComposerRunner.php; tests/TestClasses/GitRunner.php (new); tests/IntegrationSuites/TestGitRunner.php (new); tests/IntegrationSuites/TestGitHooks.php (git-invocation portions only: isGitAvailable()/runGit(), stageComposerJson(), runHookScript(), resolveComposerBinaryPath()/createPhpOnlyPathDirectory(), test_skipsWhenGitUnavailable()'s rm -rf call); every other reference to ComposerResult (IntegrationTestCase.php, TestDevSwitch.php, TestEntryPoints.php, TestRoundTrip.php, TestProdBootstrap.php) — rename only, no behaviour change.\n\nDeliverables:\n- ProcessResult (renamed from ComposerResult): exit-code/stdout/stderr value object with constructor-promoted readonly properties and a generalised docblock; every reference updated across the five listed consumer files.\n- Modernised ComposerRunner with promoted private readonly string $workingDirectory.\n- GitRunner (new): __construct(private readonly ?string $workingDirectory = null), run(string ...$arguments): ProcessResult via new Process(array_merge(['git'], $arguments), $this->workingDirectory), isAvailable(): bool (git --version, catching Throwable), always resolving git through PATH.\n- TestGitHooks.php migrated: isGitAvailable()/runGit() replaced by GitRunner, stageComposerJson() adapted to ProcessResult, runHookScript() returning a ProcessResult, both shell_exec('command -v …') calls replaced with (new ExecutableFinder())->find(...), and the rm -rf Process call in test_skipsWhenGitUnavailable() replaced with FixtureFileSystem::removeDirectory().\n- tests/IntegrationSuites/TestGitRunner.php (new, extends PHPUnit\\\\Framework\\\\TestCase, mirroring TestComposerRunner.php): test_isAvailableReturnsTrueForRealBinary, test_runReturnsStdoutForSuccessfulCommand, test_runReturnsNonZeroAndStderrForFailingCommand (a failing run('rev-parse', '--verify', 'no-such-ref') inside an empty git init-ed work copy).\n- composer dump-autoload run after the rename and the new class.\n\nRationale: Two runners (ComposerRunner, the new GitRunner) now return the same shape; naming it after one of them would make every git call site read wrong, hence the generic ProcessResult. GitRunner follows the established single-choke-point-per-binary pattern of ComposerRunner and the array-form Process house style confirmed by the WP-013 security audit in the predecessor project.\n\nRejected Approaches: A separate GitResult alongside ComposerResult rejected — duplicate value objects. ComposerResult extends ProcessResult rejected — a subclass with no added behaviour is ceremony. A rename was chosen because it only touches files this plan edits anyway.\n\nNotes: Depends on WP-004 (FixtureFileSystem::removeDirectory() must exist for the test_skipsWhenGitUnavailable() update). GitRunner must always resolve git through PATH rather than accepting a new environment variable — Symfony Process only forwards putenv() changes for variables that existed at process start (insight 12cc032f-1017-4b84-9190-755840481d8d), and test_skipsWhenGitUnavailable() depends on this by substituting PATH with a php-only directory. No runner injection point is added to GitRunner consumers at this stage — LocalPackageClone (WP-007) constructs its own internally. TestGitHooks.php's git-invocation portions are disjoint from WP-004's reflection call site and WP-011's new characterisation tests in the same file. The ComposerResult-rename-only edits to IntegrationTestCase.php, TestDevSwitch.php, TestEntryPoints.php, TestRoundTrip.php and TestProdBootstrap.php are disjoint from WP-007's composeCloneSkipMessage change and WP-008's hoisted-helper edits in IntegrationTestCase.php, and from WP-008's duplicate-removal edits in the four suite files (rename precedes hoist).\n\nCode Observations: ComposerRunner.php L18–L88 assigns $workingDirectory without promotion and appends --no-interaction. ComposerResult.php L12–L55 is already generic in shape, referenced from the five files listed in Scope. git invocation is scattered: LocalPackageClone.php L94–L99/L101–L118 (exec() + escapeshellarg()), and TestGitHooks.php L242–L247 (a second isGitAvailable() via exec) and L279–L291 (runGit() via Process array form returning an ad-hoc shape). TestComposerRunner.php (L8, L19) is the base-class precedent for a plain PHPUnit\\\\Framework\\\\TestCase suite with no clone/skip dependency. Grep matches for shell-invocation calls outside comments are LocalPackageClone.php L96/L115 and TestGitHooks.php L207/L223/L244 — the LocalPackageClone.php matches are out of this WP's scope and retired by WP-007.\n\nSecurity Audit Rationale: This WP introduces GitRunner, the harness's single git choke-point (isAvailable(), run() via array-form Process), and migrates TestGitHooks off shell_exec/ad-hoc exec() onto it and onto ExecutableFinder — exactly the \"process-invocation convention\" the plan's top-level Rationale names as worth a security audit. Widening gives an independent check that array-form construction and PATH-only binary resolution hold across every migrated call site.\n\nEstimated Complexity: Medium",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "ComposerResult no longer exists; ProcessResult is used by every former consumer, and ComposerRunner::run() returns it.",
+      "met": true
+    },
+    {
+      "criterion": "Every git invocation in tests/ goes through GitRunner; no exec(, shell_exec, proc_open, passthru or system( call remains in the files touched by this WP (mentions in comments/docblocks excluded).",
+      "met": true
+    },
+    {
+      "criterion": "TestGitHooks::test_skipsWhenGitUnavailable() still passes after the GitRunner/ExecutableFinder migration, confirming the PATH-only resolution insight still holds.",
+      "met": true
+    },
+    {
+      "criterion": "TestGitRunner.php's three tests pass without network access: isAvailable() is true for the real binary, a successful command returns stdout, and a failing command returns non-zero with stderr populated.",
+      "met": true
+    },
+    {
+      "criterion": "composer analyze reports zero errors for the touched and new files.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:58:23Z",
+      "completed_at": "2026-09-29T15:03:31Z",
+      "duration_ms": 308000,
+      "summary": [
+        "Renamed ComposerResult to ProcessResult across all consumers, modernised ComposerRunner with constructor promotion, introduced GitRunner as the single git choke-point, migrated TestGitHooks onto GitRunner and ExecutableFinder, and added TestGitRunner.php's characterisation tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ProcessResult.php",
+          "tests/TestClasses/ComposerResult.php",
+          "tests/TestClasses/ComposerRunner.php",
+          "tests/TestClasses/GitRunner.php",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "tests/IntegrationSuites/TestGitRunner.php",
+          "tests/IntegrationSuites/TestDevSwitch.php",
+          "tests/IntegrationSuites/TestEntryPoints.php",
+          "tests/IntegrationSuites/TestProdBootstrap.php",
+          "tests/IntegrationSuites/TestRoundTrip.php",
+          "tests/TestClasses/IntegrationTestCase.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 44,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:03:31Z",
+          "note": "Renamed ComposerResult.php to ProcessResult.php and promoted ComposerRunner's constructor parameter to private readonly, per the WP spec's modernization deliverable. No behaviour change.",
+          "loc": "tests/TestClasses/ProcessResult.php, tests/TestClasses/ComposerRunner.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:03:31Z",
+          "note": "No issues found; renamed ComposerResult references to ProcessResult across the five consumer files via a scoped sed replace (type hints, return types, use-imports, docblocks). IntegrationTestCase.php shares the TestClasses namespace with ProcessResult so no use-import was needed there.",
+          "loc": "tests/IntegrationSuites/TestDevSwitch.php, tests/IntegrationSuites/TestEntryPoints.php, tests/IntegrationSuites/TestProdBootstrap.php, tests/IntegrationSuites/TestRoundTrip.php, tests/TestClasses/IntegrationTestCase.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-29T15:03:31Z",
+          "note": "runHookScript()'s ProcessResult preserves the original array shape's semantics exactly: getOutput() combines stdout+stderr (as the original 'output' key did) while getErrorOutput() holds stderr alone -- needed because Guard 1's assertion checks the combined stream for 'composer.json', which could appear on either stream depending on how the hook script writes it.",
+          "loc": "tests/IntegrationSuites/TestGitHooks.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:03:31Z",
+          "note": "No issues found; new GitRunner.php and TestGitRunner.php mirror the existing ComposerRunner/TestComposerRunner single-choke-point pattern (array-form Process, PATH-only resolution, isAvailable() catching Throwable). TestGitRunner.php's failing-command test creates its own throwaway git-init-ed work copy via FixtureFileSystem::removeDirectory() for teardown.",
+          "loc": "tests/TestClasses/GitRunner.php, tests/IntegrationSuites/TestGitRunner.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:04:09Z",
+      "completed_at": "2026-09-29T15:07:54Z",
+      "duration_ms": 225000,
+      "summary": [
+        "All 5 acceptance criteria verified. ComposerResult.php is gone (no references anywhere in tests/ or src/); ProcessResult is used by every former consumer; ComposerRunner::run() returns ProcessResult. Every git call in tests/ now goes through GitRunner (grep across all touched/consumer files found zero exec/shell_exec/proc_open/passthru/system calls outside comments). test_skipsWhenGitUnavailable() passes, exercised twice with no flakiness. TestGitRunner.php's 3 tests pass with no network access. composer analyze reports zero errors. Full regression: composer test 35/35, composer test-integration 44/44 (matches implementation's reported metrics), real repo composer.json/composer.lock MD5-unchanged before/after. One non-blocking spec deviation found and flagged for code-review: ProcessResult wasn't given constructor-promoted readonly properties as the Deliverables section specified (purely cosmetic, no functional impact)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ProcessResult.php",
+          "tests/TestClasses/ComposerRunner.php",
+          "tests/TestClasses/GitRunner.php",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "tests/IntegrationSuites/TestGitRunner.php",
+          "tests/IntegrationSuites/TestDevSwitch.php",
+          "tests/IntegrationSuites/TestEntryPoints.php",
+          "tests/IntegrationSuites/TestProdBootstrap.php",
+          "tests/IntegrationSuites/TestRoundTrip.php",
+          "tests/TestClasses/IntegrationTestCase.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 44,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-09-29T15:07:54Z",
+          "note": "ProcessResult.php (renamed from ComposerResult) was not given constructor-promoted readonly properties as the WP's Deliverables section explicitly specified (mirrors ComposerRunner's promoted $workingDirectory). Still old-style manual property declarations + constructor assignment. Purely non-functional (no setters exist so immutability is preserved in practice), so not a QA blocker, but should be picked up during code review as an unmet deliverable.",
+          "loc": "tests/TestClasses/ProcessResult.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:07:54Z",
+          "note": "GitRunner::run() has no test for a zero-argument call or a non-existent/unwritable workingDirectory. Low priority since current call sites always pass valid inputs.",
+          "loc": "tests/TestClasses/GitRunner.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:08:43Z",
+      "completed_at": "2026-09-29T15:09:51Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Audited all 11 touched/consumer files (ProcessResult.php, ComposerRunner.php, GitRunner.php, TestGitRunner.php, TestGitHooks.php, IntegrationTestCase.php, TestDevSwitch.php, TestEntryPoints.php, TestProdBootstrap.php, TestRoundTrip.php) across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ProcessResult.php",
+          "tests/TestClasses/ComposerRunner.php",
+          "tests/TestClasses/GitRunner.php",
+          "tests/IntegrationSuites/TestGitRunner.php",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/IntegrationSuites/TestDevSwitch.php",
+          "tests/IntegrationSuites/TestEntryPoints.php",
+          "tests/IntegrationSuites/TestProdBootstrap.php",
+          "tests/IntegrationSuites/TestRoundTrip.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:09:51Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. GitRunner and ComposerRunner both construct Symfony Process exclusively via the array-argument form (no shell string interpolation), so A03 injection is structurally closed. Both binaries resolve via PATH or a validated ExecutableFinder lookup rather than any user/environment-controllable path override, and TestGitHooks.php's migration off shell_exec('command -v ...') onto ExecutableFinder removes the last shell invocation in the file's git-related portions. Every Process argument across the audited files originates from hardcoded test code — no external, network, or user-supplied input reaches a process invocation anywhere in this WP's scope. No new third-party dependencies were introduced (Symfony Process/ExecutableFinder were already project dependencies), and no secrets, credentials, or PII are handled by any of the touched files."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:10:23Z",
+      "completed_at": "2026-09-29T15:12:59Z",
+      "duration_ms": 156000,
+      "summary": [
+        "Reviewed all 11 touched/consumer files (ProcessResult.php, ComposerRunner.php, GitRunner.php, TestGitRunner.php, TestGitHooks.php, IntegrationTestCase.php, TestDevSwitch.php, TestEntryPoints.php, TestProdBootstrap.php, TestRoundTrip.php). 0 Blocking, 1 Fix-Forward applied, 0 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ProcessResult.php",
+          "tests/TestClasses/ComposerRunner.php",
+          "tests/TestClasses/GitRunner.php",
+          "tests/IntegrationSuites/TestGitRunner.php",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "tests/TestClasses/IntegrationTestCase.php",
+          "tests/IntegrationSuites/TestDevSwitch.php",
+          "tests/IntegrationSuites/TestEntryPoints.php",
+          "tests/IntegrationSuites/TestProdBootstrap.php",
+          "tests/IntegrationSuites/TestRoundTrip.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-09-29T15:12:59Z",
+          "note": "ProcessResult.php was missing the constructor-promoted readonly properties the WP's Deliverables section explicitly specified (flagged non-blocking by QA). Converted the three manual property declarations + constructor-assignment body into promoted `private readonly` constructor parameters, matching ComposerRunner's style. Purely non-behavioral: same public getters, same immutability guarantee. Verified with composer test (35/35), composer test-integration (44/44), and composer analyze (0 errors) after the change.",
+          "loc": "tests/TestClasses/ProcessResult.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T15:13:21Z",
+      "completed_at": "2026-09-29T15:14:15Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Updated docs/agents/project-manifest/file-tree.md, constraints.md, and tech-stack.md to reflect the ComposerResult→ProcessResult rename and the new GitRunner/TestGitRunner.php harness classes. No documentation-forward items were raised by code-review; both gaps (stale ComposerResult references and missing GitRunner coverage) were found independently by diffing the WP's touched/new files against the manifest."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/tech-stack.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-29T15:14:15Z",
+          "note": "file-tree.md and constraints.md still referenced the removed ComposerResult class; renamed all occurrences to ProcessResult."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-29T15:14:15Z",
+          "note": "Added file-tree.md entries for GitRunner.php and TestGitRunner.php, a constraints.md bullet on GitRunner's contract, and updated tech-stack.md's symfony/process row."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T15:14:15Z",
+  "last_updated": "2026-09-29T15:14:15Z"
+}

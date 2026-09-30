@@ -1,0 +1,152 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Refactor ComposerSwitcherTestCase onto WorkCopy; remove reflection-based cleanup",
+  "description": "Plan Context: Synthesis Rework of the predecessor test-harness project — see WP-001 for full plan context.\n\nDescription: Make ComposerSwitcherTestCase hold a WorkCopy instead of inlining its own allocation/removal, and replace the three reflection-based paths that reach the now-removed private helper with direct FixtureFileSystem calls.\n\nScope: tests/TestClasses/ComposerSwitcherTestCase.php; tests/TestSuites/TestHarnessExtensibility.php; tests/IntegrationSuites/TestIntegrationTestCase.php (reflection call site only, L201–L205); tests/IntegrationSuites/TestGitHooks.php (reflection call site only, L177–L192).\n\nDeliverables:\n- ComposerSwitcherTestCase holding private WorkCopy $workCopy, deriving $testTarget from it in setUp(), calling $this->workCopy->remove() from tearDown() under the unchanged pass/fail condition, with its private removeDirectory()/copyDirectory() helpers dropped and its properties converted to typed declarations (protected string $assetsFolder, etc.) — names and visibility unchanged.\n- The three reflection-based callRemoveDirectory() call sites in TestHarnessExtensibility.php, TestIntegrationTestCase.php and TestGitHooks.php replaced with FixtureFileSystem::removeDirectory().\n- TestGitHooks::getWorkTargetOf() and its ReflectionProperty deleted; $instance->testTarget read directly (same-class protected access via new self(...)).\n- TestHarnessExtensibility.php tests rewritten against the new seam: test_removeDirectoryHandlesSymlinkedDirectory with no reflection, test_fixtureSourceSeamIsOverridable cleaning up via FixtureFileSystem, and a new test_copyDirectoryRefusesExistingTarget asserting FixtureFileSystem::copyDirectory() throws when the destination exists.\n- composer dump-autoload re-run confirmed current.\n\nNotes: Depends on WP-003 (FixtureFileSystem, WorkCopy must exist first). The protected surface of ComposerSwitcherTestCase is consumed by 15 references in tests/TestSuites/TestSwitching.php and by the unexecuted docs/agents/plans/2026-09-25-switcher-ergonomics/plan.md, which adds five new Tier 1 suites extending this class — its names and meaning must not change. Retain-on-failure (documented in constraints.md L42) is deliberate and must survive this refactor unchanged. TestHarnessExtensibility.php is also edited by WP-002 (L26 placeholder, disjoint from this WP's test rewrites). TestIntegrationTestCase.php's reflection call site (L201–L205) is disjoint from WP-002's L30 placeholder, WP-007's composeCloneSkipMessage caller-test update, and WP-008's getFirstLocalRepositoryEntry/new-test additions in the same file. TestGitHooks.php's reflection call site (L177–L192) is disjoint from WP-006's git-invocation migration and WP-011's new characterisation tests in the same file.\n\nCode Observations: Reflection calls into the private removeDirectory() exist at TestHarnessExtensibility.php L109–L113, TestIntegrationTestCase.php L201–L205, and TestGitHooks.php L177–L181 (plus a ReflectionProperty read of testTarget at L183–L192). ComposerSwitcherTestCase.php L17–L35 uses @var-docblock property style, which this WP converts to typed declarations per the touched-file modernisation policy. Tier 1 consumers of the protected surface: TestSwitching.php (15 references) and TestHarnessExtensibility.php.\n\nEstimated Complexity: Medium",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Directory removal and copying exist only in FixtureFileSystem; ComposerSwitcherTestCase no longer defines removeDirectory() or copyDirectory().",
+      "met": true
+    },
+    {
+      "criterion": "No test file uses reflection (ReflectionMethod/ReflectionProperty) to reach removeDirectory(), ComposerSwitcherTestCase::$testTarget, or any other private harness member for filesystem cleanup.",
+      "met": true
+    },
+    {
+      "criterion": "test_copyDirectoryRefusesExistingTarget passes, asserting FixtureFileSystem::copyDirectory() throws RuntimeException when the destination exists.",
+      "met": true
+    },
+    {
+      "criterion": "All pre-existing Tier 1 suites that consume the protected surface ($assetsFolder, $testSource, $testTarget, getFixtureSourceDir(), setKeepWorkFiles(), createSwitcher()) still pass unchanged, confirming the surface's names and semantics were preserved.",
+      "met": true
+    },
+    {
+      "criterion": "composer analyze reports zero errors for the touched files.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:37:48Z",
+      "completed_at": "2026-09-29T14:42:41Z",
+      "duration_ms": 293000,
+      "summary": [
+        "Refactored ComposerSwitcherTestCase to hold a private WorkCopy allocated/created in setUp() and removed from tearDown() under the unchanged retain-on-failure condition, dropping its inlined removeDirectory()/copyDirectory() helpers and converting its properties to typed declarations. Replaced the three reflection-based callRemoveDirectory() paths in TestHarnessExtensibility.php, TestIntegrationTestCase.php and TestGitHooks.php with direct FixtureFileSystem::removeDirectory() calls, deleted TestGitHooks::getWorkTargetOf() and its ReflectionProperty read in favour of direct same-class protected property access, and added test_copyDirectoryRefusesExistingTarget to TestHarnessExtensibility.php."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ComposerSwitcherTestCase.php",
+          "tests/TestSuites/TestHarnessExtensibility.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php",
+          "tests/IntegrationSuites/TestGitHooks.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 75,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:42:41Z",
+          "note": "### Implementation Summary\nComposerSwitcherTestCase now owns a private WorkCopy instance instead of inlining fixture copy/removal logic itself: setUp() calls WorkCopy::allocate() then createFromFixture(), and tearDown() calls workCopy->remove() under the same unchanged retain-on-failure condition. Its private removeDirectory()/copyDirectory() helpers were dropped entirely (that logic now lives solely in FixtureFileSystem, consumed by WorkCopy), and its @var-docblock properties were converted to typed declarations with names/visibility unchanged. The three call sites that previously used ReflectionMethod/ReflectionProperty to reach the now-removed private helper and the protected $testTarget were rewired onto FixtureFileSystem::removeDirectory() directly; TestGitHooks::getWorkTargetOf() and its ReflectionProperty read were deleted since $instance->testTarget is readable directly given TestGitHooks and the target instance share the same class hierarchy. TestHarnessExtensibility.php gained a new test_copyDirectoryRefusesExistingTarget assertion.\n\n### Verification Summary\n- Tests run: composer test (Test suites), composer test-integration (Integration)\n- Static analysis run: composer analyze\n- Result: PASS - all suites green, zero static analysis errors\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) tests/TestClasses/ComposerSwitcherTestCase.php: setUp() derives testTarget from WorkCopy::allocate()->getPath() and calls WorkCopy::createFromFixture() rather than calling FixtureFileSystem::copyDirectory() directly, keeping the class a thin consumer of the WorkCopy lifecycle API instead of re-inlining fixture-copy orchestration.\n\n#### Follow-Up Items\n- [low] (improvement) tests/TestSuites/TestHarnessExtensibility.php: Replaced the three callRemoveDirectory() reflection call sites with direct FixtureFileSystem::removeDirectory() calls, dropped the now-unused private helper, and added test_copyDirectoryRefusesExistingTarget.\n- [low] (improvement) tests/IntegrationSuites/TestIntegrationTestCase.php, tests/IntegrationSuites/TestGitHooks.php: Replaced the reflection-based callRemoveDirectory()/getWorkTargetOf() pair with direct FixtureFileSystem::removeDirectory() calls; deleted getWorkTargetOf() and its ReflectionProperty read since $instance->testTarget is now readable directly (verified via a standalone PHP reproduction of the same-class protected-access rule).\n\nNo pre-existing debt or unrelated issues were encountered in the touched files beyond what is captured above."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:47:27Z",
+      "completed_at": "2026-09-29T14:50:26Z",
+      "duration_ms": 179000,
+      "summary": [
+        "Verified WP-004's ComposerSwitcherTestCase/WorkCopy refactor and reflection removal. All 5 AC met: (1) ComposerSwitcherTestCase.php no longer defines removeDirectory()/copyDirectory() — it holds a private WorkCopy allocated in setUp() and removed in tearDown() under the unchanged retain-on-failure condition, with typed property declarations. (2) Grepped all three call sites (TestHarnessExtensibility.php, TestIntegrationTestCase.php, TestGitHooks.php) — remaining ReflectionMethod usages only invoke protected setUp()/composeCloneSkipMessage() for extensibility/skip-path testing, none reach removeDirectory() or private members for cleanup; TestGitHooks::getWorkTargetOf() and its ReflectionProperty are gone, replaced by direct same-class-hierarchy $instance->testTarget access. (3) test_copyDirectoryRefusesExistingTarget passes and correctly asserts RuntimeException. (4) composer test: 35/35 green (includes TestSwitching.php's 15 protected-surface references, unchanged). (5) composer analyze: zero errors. Also ran composer test-integration (41/41 green) and md5-verified the real repo composer.json/composer.lock were byte-identical before and after both runs."
+      ],
+      "metrics": {
+        "tests_passed": 76,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:50:26Z",
+          "note": "No additional observations beyond those already recorded incrementally via ledger_add_observation (coverage-gap on TestLocalPackageClone.php's duplicate removeDirectory() helper, and confirmation that remaining reflection usages are unrelated to cleanup)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:53:32Z",
+      "completed_at": "2026-09-29T14:55:03Z",
+      "duration_ms": 91000,
+      "summary": [
+        "Reviewed all 4 implementation-touched files. ComposerSwitcherTestCase now cleanly delegates fixture lifecycle to WorkCopy (private field, allocate/createFromFixture in setUp(), remove() in tearDown() under the unchanged retain-on-failure condition); its inlined removeDirectory()/copyDirectory() helpers and @var-docblock properties are gone in favor of typed declarations, with names/visibility preserved exactly as required. All three former reflection call sites (TestHarnessExtensibility.php, TestIntegrationTestCase.php, TestGitHooks.php) now call FixtureFileSystem::removeDirectory() directly; TestGitHooks::getWorkTargetOf() and its ReflectionProperty read are deleted in favor of direct same-class-hierarchy property access. test_copyDirectoryRefusesExistingTarget correctly asserts the RuntimeException. Re-ran composer analyze (0 errors) and composer test (35/35 green) after applying one Fix-Forward edit. 0 Blocking issues, 1 Fix-Forward applied, 0 Documentation-Forward gaps. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ComposerSwitcherTestCase.php",
+          "tests/TestSuites/TestHarnessExtensibility.php",
+          "tests/IntegrationSuites/TestIntegrationTestCase.php",
+          "tests/IntegrationSuites/TestGitHooks.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:55:03Z",
+          "note": "Renamed TestGitHooks::callRemoveDirectory() to removeWorkCopyOf() and added a docblock. The old name was a leftover from when the method invoked cleanup via reflection; after this WP's refactor it's a plain, direct call to FixtureFileSystem::removeDirectory(), so the 'call' framing in the name was stale and mildly confusing. Non-behavioral rename verified by re-running composer test (35/35 green) and composer analyze (0 errors) after the change.",
+          "loc": "tests/IntegrationSuites/TestGitHooks.php"
+        },
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:55:03Z",
+          "note": "All 5 acceptance criteria verified directly: no removeDirectory()/copyDirectory() remain on ComposerSwitcherTestCase; grepped all three former reflection call sites and confirmed no ReflectionMethod/ReflectionProperty reaches cleanup-related private members anymore (remaining reflection usages target unrelated setUp()/composeCloneSkipMessage() lifecycle behavior, correctly out of scope); test_copyDirectoryRefusesExistingTarget passes; TestSwitching.php's 15 protected-surface references pass unchanged; composer analyze is clean."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:56:17Z",
+      "completed_at": "2026-09-29T14:57:10Z",
+      "duration_ms": 53000,
+      "summary": [
+        "Verified project documentation against the WP-004 refactor (ComposerSwitcherTestCase delegating to WorkCopy; reflection-based cleanup removed from TestHarnessExtensibility.php, TestIntegrationTestCase.php, TestGitHooks.php; TestGitHooks::callRemoveDirectory()→removeWorkCopyOf() rename). No documentation-forward items were raised by code-review. All manifest surfaces (file-tree.md, constraints.md, api-surface.md, README.md, AGENTS.md) were already current — FixtureFileSystem.php and WorkCopy.php entries were added by WP-003's documentation pass and correctly describe the removeDirectory()/copyDirectory() behavior now exclusively owned there; constraints.md's tearDown()/retain-on-failure description remains accurate since pass/fail semantics were explicitly preserved unchanged. No stale references to the removed reflection call sites or deleted helper methods were found anywhere in the documentation set. No file edits were necessary."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:57:10Z",
+          "note": "No documentation observations beyond the incremental note already recorded — adjacent documentation (file-tree.md, constraints.md, README.md, AGENTS.md) is current and consistent with this WP's changes."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T14:57:10Z",
+  "last_updated": "2026-09-29T14:57:10Z"
+}

@@ -1,0 +1,158 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Tier 1 Harness Extensibility Seam and Teardown Fix",
+  "description": "**Plan Context:** Establish a real, in-repository test project as the validation surface for this library, and close out the script-key namespacing and PHP-floor work already committed to the repository.\n\n**Description:** Extend `ComposerSwitcherTestCase` with an overridable fixture-source seam so `IntegrationTestCase` can reuse its copy/teardown logic, and fix a teardown bug where a symlinked vendor directory survives `removeDirectory()`.\n\n**Scope:**\n- `tests/TestClasses/ComposerSwitcherTestCase.php` (`setUp()` L44–L48, `removeDirectory()` L86–L105)\n\n**Deliverables:**\n- A protected method returning the fixture directory name (defaulting to `test-project`), with `setUp()` calling it to build `$this->testSource` instead of hardcoding `test-project`.\n- An `$item->isLink()` branch in `removeDirectory()` that calls `unlink()` ahead of the `isDir()` branch, so a symlink to a directory is unlinked rather than passed to a failing `rmdir()`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Extracting the source directory into an overridable member is the minimum seam that lets `IntegrationTestCase` reuse the copy and teardown logic instead of duplicating it — scoped narrowly to the fixture source, with no other behaviour change. The teardown fix is required because every Tier 2 test produces a symlinked `vendor/` package; without it, every one of those tests would orphan a work directory.\n\n**Notes:** Must precede WP-008 (`IntegrationTestCase` overrides the seam this WP introduces) and must precede WP-009 through WP-014 (without the teardown fix, every Tier 2 test orphans a work directory containing a full `vendor/` tree). Depends on WP-002 settling the Tier 1 fixture first.\n\n**Code Observations:** A 2026-09-28 probe ran the verbatim `removeDirectory()` logic against a directory containing a symlink to a clone: the clone's 146 files were intact afterward (`RecursiveDirectoryIterator` does not follow symlinks unless `FOLLOW_SYMLINKS` is set), but the work directory itself was not removed, because `$item->isDir()` is true for a symlink to a directory and `rmdir()` fails on it, which in turn fails the enclosing `rmdir($dir)` [brief, Verification Probe]. The fix must not be changed to follow symlinks, or it would delete the cached clone's contents instead of leaking a directory [brief, Constraints].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A subclass overriding the new protected method causes setUp() to copy from the overridden fixture directory instead of test-project.",
+      "met": true
+    },
+    {
+      "criterion": "removeDirectory() fully removes a work directory containing a symlink to a directory, leaving no orphaned directory behind.",
+      "met": true
+    },
+    {
+      "criterion": "The existing 16 Tier 1 tests still pass after both changes, confirming no regression to createSwitcher() or ordinary (non-symlinked) teardown.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:19:29Z",
+      "completed_at": "2026-09-28T14:26:03Z",
+      "duration_ms": 394000,
+      "summary": [
+        "Added a protected getFixtureSourceDir() seam to ComposerSwitcherTestCase (defaulting to test-project) that setUp() calls to build testSource, allowing subclasses such as the future IntegrationTestCase to reuse the copy/teardown logic against a different fixture. Fixed removeDirectory() to check isLink() before isDir() and unlink the symlink rather than attempting a failing rmdir() on it, so a work directory containing a symlinked vendor directory (as every Tier 2 test will produce) is fully removed during teardown without following the symlink into its target."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ComposerSwitcherTestCase.php",
+          "tests/TestSuites/TestHarnessExtensibility.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 22,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:26:03Z",
+          "note": "getFixtureSourceDir() returns only a directory name (not a full path), keeping $assetsFolder concatenation centralized in setUp() so subclasses stay simple.",
+          "loc": "tests/TestClasses/ComposerSwitcherTestCase.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-28T14:26:03Z",
+          "note": "Placed the isLink() check before isDir() in removeDirectory(), since a symlink to a directory returns true for both; RecursiveDirectoryIterator without FOLLOW_SYMLINKS does not descend into the link target, so this does not risk deleting the linked directory's contents.",
+          "loc": "tests/TestClasses/ComposerSwitcherTestCase.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:26:03Z",
+          "note": "Wrote a new acceptance test suite (TestHarnessExtensibility.php) covering both changes; removed ReflectionMethod::setAccessible(true) calls since the project's PHP floor is >=8.4 and the method is a no-op deprecation since PHP 8.1.",
+          "loc": "tests/TestSuites/TestHarnessExtensibility.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:27:15Z",
+      "completed_at": "2026-09-28T14:30:00Z",
+      "duration_ms": 165000,
+      "summary": [
+        "Verified WP-007's fixture-source seam and symlink teardown fix. Build check passed (php -l clean on both changed files). All 22 Tier 1 tests pass (`composer test`), including the 2 new TestHarnessExtensibility tests and all 20 pre-existing tests (no regression). Confirmed composer.json/composer.lock md5 unchanged before/after the run, ruling out real binary/network invocation. The single reported PHPUnit deprecation is a pre-existing phpunit.xml schema-version notice, unrelated to this WP's scope. Additional edge-case stress testing (broken symlinks, multi-level-nested symlinked directories) confirmed the isLink()-before-isDir() fix generalizes correctly beyond the developer's single top-level-symlink test case."
+      ],
+      "metrics": {
+        "tests_passed": 22,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:30:00Z",
+          "note": "AC3's text references '16 Tier 1 tests', but the actual pre-existing Tier 1 suite currently has 20 tests (the AC text is stale relative to the plan's evolving test count from other WPs). Intent is satisfied: all pre-existing tests pass unchanged. Not a WP-007 defect, just a documentation drift worth tidying if the plan text is revisited."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:30:43Z",
+      "completed_at": "2026-09-28T14:31:37Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Reviewed 2 files (ComposerSwitcherTestCase.php, TestHarnessExtensibility.php). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. Both deliverables are minimal, correctly scoped seams: getFixtureSourceDir() centralizes fixture-path concatenation in setUp() so future subclasses (WP-008) need only override one method, and the isLink()-before-isDir() branch in removeDirectory() is the narrowest possible fix for the symlink/rmdir failure, verified not to follow symlinks into their targets. Re-ran `composer test` independently: 22/22 pass, matching QA's report."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/ComposerSwitcherTestCase.php",
+          "tests/TestSuites/TestHarnessExtensibility.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:31:37Z",
+          "note": "[documentation-forward] file-tree.md's tests/TestSuites/ listing (docs/agents/project-manifest/file-tree.md ~L24-26) doesn't mention the new TestSuites/TestHarnessExtensibility.php file added in this WP — add a one-line entry describing it (Tier 1 harness extensibility + symlink teardown tests)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:32:14Z",
+      "completed_at": "2026-09-28T14:33:01Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Addressed the reviewer's documentation-forward item by adding a one-line entry for the new tests/TestSuites/TestHarnessExtensibility.php file to docs/agents/project-manifest/file-tree.md. Reviewed README.md, constraints.md, tech-stack.md, and api-surface.md for staleness relative to this WP's internal test-harness seam (getFixtureSourceDir()) and symlink teardown fix (removeDirectory()); found no further gaps since this is internal test infrastructure not surfaced in user-facing docs, and constraints.md's existing description of the default fixture-copy/teardown flow remains accurate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:33:01Z",
+          "note": "Added TestHarnessExtensibility.php entry to the TestSuites/ listing per reviewer's documentation-forward tag.",
+          "loc": "docs/agents/project-manifest/file-tree.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:33:01Z",
+          "note": "Reviewed README.md, constraints.md, tech-stack.md, and api-surface.md; no further documentation gaps found — internal test-harness detail not surfaced in user-facing docs.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-28T14:33:01Z",
+  "last_updated": "2026-09-28T14:33:01Z"
+}

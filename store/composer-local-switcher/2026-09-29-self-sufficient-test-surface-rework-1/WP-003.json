@@ -1,0 +1,172 @@
+{
+  "work_package_id": "WP-003",
+  "title": "FixtureFileSystem and WorkCopy: new harness classes",
+  "description": "Plan Context: Synthesis Rework of the predecessor test-harness project — see WP-001 for full plan context.\n\nDescription: Introduce FixtureFileSystem (symlink-safe directory removal/copy) and WorkCopy (collision-free work-copy allocation, creation, removal and age-based purge) as new, independently testable classes in tests/TestClasses/, with their own Tier 1 test suite.\n\nScope: tests/TestClasses/FixtureFileSystem.php (new); tests/TestClasses/WorkCopy.php (new); tests/TestSuites/TestWorkCopy.php (new).\n\nDeliverables:\n- FixtureFileSystem: final class with static removeDirectory(string $dir): void (symlink-safe, moved verbatim from ComposerSwitcherTestCase L99–L124) and copyDirectory(string $src, string $dst): void (moved from L126–L149, now throwing RuntimeException if $dst already exists).\n- WorkCopy: final class with public const STALE_AFTER_SECONDS = 86400; __construct(private readonly string $path); static allocate(string $workRoot): self naming the path date('YmdHis') . '-' . getmypid() . '-' . <static counter> and throwing RuntimeException if it exists, without creating the directory; createFromFixture(string $fixtureDir): void throwing RuntimeException if the path already exists; getPath(): string; remove(): void; static purgeStale(string $workRoot, int $maxAgeSeconds = self::STALE_AFTER_SECONDS): int removing top-level entries older than the threshold by filemtime(), unlinking symlink entries without following them, returning the removed count, and a no-op for a nonexistent $workRoot.\n- tests/TestSuites/TestWorkCopy.php (new, Tier 1) covering allocation distinctness/PID embedding, collision-throw on createFromFixture(), the 24-hour threshold value, selective purge (old/retained/fresh entries), symlink-safe purge, and no-op on a missing root.\n- composer dump-autoload run after adding the two new classmap classes.\n\nRejected Approaches: Adding symfony/filesystem as a dev dependency rejected — removal/copy logic already exists and is proven symlink-safe. Waiting for the ergonomics plan's src/Utils/FileSystem.php rejected — that class does not exist yet and belongs to src/. A PID-liveness check for purge rejected as heavier and POSIX-specific for no gain over the age rule; STALE_AFTER_SECONDS=86400 chosen over a 1-hour threshold because the binding requirement is next-morning inspection of a retained failure.\n\nNotes: These two classes are new and not yet wired into ComposerSwitcherTestCase or tests/bootstrap.php — that consumption happens in WP-004 (ComposerSwitcherTestCase) and WP-005 (the bootstrap purge). allocate() deliberately does not create the directory; callers either call createFromFixture() or mkdir() the path themselves (used by WP-007's clone tests).\n\nCode Observations: ComposerSwitcherTestCase.php L99–L124 removeDirectory() is already symlink-safe. L126–L149 copyDirectory() currently mkdir()s the destination only when absent, then copies into it, silently merging into an existing directory of the same name. L47's work-copy name (date('YmdHi') . '-' . self::$testCounter) has minute resolution, which is why two runs in the same minute can collide. A fourth, non-symlink-safe copy of removeDirectory() exists in tests/TestSuites/TestLocalPackageClone.php L94–L114, out of this WP's scope — retired by WP-007.\n\nEstimated Complexity: Medium",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "WorkCopy::allocate() yields distinct paths for two successive allocations in one process, and each path contains getmypid().",
+      "met": true
+    },
+    {
+      "criterion": "Neither WorkCopy::allocate(), WorkCopy::createFromFixture() nor FixtureFileSystem::copyDirectory() ever merges into an existing directory — each throws RuntimeException instead.",
+      "met": true
+    },
+    {
+      "criterion": "WorkCopy::STALE_AFTER_SECONDS equals 86400.",
+      "met": true
+    },
+    {
+      "criterion": "WorkCopy::purgeStale() removes only entries older than the threshold (an entry backdated past the threshold is removed; an hour-old entry and a fresh entry are kept), unlinks a symlinked entry inside a stale directory without touching the symlink's target, and returns 0 for a nonexistent work root.",
+      "met": true
+    },
+    {
+      "criterion": "phpstan analyse reports zero errors for the two new classes and the new suite.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-29T13:25:46Z",
+      "completed_at": "2026-09-29T13:30:15Z",
+      "duration_ms": 269000,
+      "summary": [
+        "Introduced FixtureFileSystem (hoisting the already symlink-safe removeDirectory() plus a collision-rejecting copyDirectory()) and WorkCopy (collision-free work-copy name allocation with second-resolution timestamp + PID + counter, fixture-backed creation, removal, and age-based purgeStale()) as new, independently testable classes in tests/TestClasses/. Added tests/TestSuites/TestWorkCopy.php covering allocation distinctness and PID embedding, collision-throw behaviour, the STALE_AFTER_SECONDS threshold, selective purge of old/retained/fresh entries, symlink-safe purge of nested symlinks, and the no-op path for a missing work root. Ran composer dump-autoload to register both new classmap classes. Neither class is wired into ComposerSwitcherTestCase or tests/bootstrap.php yet — that consumption is WP-004 and WP-005's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/FixtureFileSystem.php",
+          "tests/TestClasses/WorkCopy.php",
+          "tests/TestSuites/TestWorkCopy.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 72,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:30:15Z",
+          "note": "FixtureFileSystem::copyDirectory() treats an existing file or symlink at $dst as a collision too, not only an existing directory — the WP text only specified \"already exists\" without naming an entry type, so the stricter is_dir/is_file/is_link check avoids a silent partial-copy-into-file failure mode.",
+          "loc": "tests/TestClasses/FixtureFileSystem.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:30:15Z",
+          "note": "WorkCopy::purgeStale() reads a symlink entry's own mtime via lstat() rather than DirectoryIterator::getMTime() (which follows the link and would error on a broken target), so age decisions for symlinks are based on the symlink itself.",
+          "loc": "tests/TestClasses/WorkCopy.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-29T13:30:15Z",
+          "note": "TestWorkCopy::test_staleAfterSecondsConstant() reads WorkCopy::STALE_AFTER_SECONDS via ReflectionClassConstant instead of a direct constant reference, because PHPStan resolves a literal-to-literal assertSame() as an always-true tautology (method.alreadyNarrowedType) when both sides are compile-time constants.",
+          "loc": "tests/TestSuites/TestWorkCopy.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:25:00Z",
+      "completed_at": "2026-09-29T14:28:05Z",
+      "duration_ms": 185000,
+      "summary": [
+        "All 5 ACs verified. TestWorkCopy (9 tests) green in isolation, covering distinct-path/PID allocation, createFromFixture() collision-throw, the 86400 constant, selective purge (stale/hour-old/fresh), symlink-safe purge, and no-op on missing root. Manually confirmed via a scratch script that WorkCopy::allocate() and FixtureFileSystem::copyDirectory() also correctly throw RuntimeException on collision even though those two branches lack dedicated suite coverage (flagged as a coverage-gap, not a defect). composer analyze zero errors. Full regression green (composer test 33/33 x2 for flakiness, composer test-integration 41/41), real repo composer.json/composer.lock md5-unchanged."
+      ],
+      "metrics": {
+        "tests_passed": 83,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:28:05Z",
+          "note": "Suite lacks direct tests for WorkCopy::allocate() collision-throw and FixtureFileSystem::copyDirectory() direct collision-throw; both verified correct manually via scratch script, worth adding as small follow-up tests when this suite is next touched."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:32:43Z",
+      "completed_at": "2026-09-29T14:33:21Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Reviewed 3 files (FixtureFileSystem.php, WorkCopy.php, TestWorkCopy.php). 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward tagged. Both new classes are symlink-safe, throw RuntimeException on every collision path (allocate, createFromFixture, copyDirectory), STALE_AFTER_SECONDS=86400 is correct, and purgeStale() correctly reads lstat() for symlink entries to avoid following broken links. New TestWorkCopy suite covers allocation distinctness/PID embedding, collision-throw, the threshold constant, selective purge, symlink-safe purge, and the missing-root no-op — the two collision-throw branches QA flagged as a coverage gap (WorkCopy::allocate() and FixtureFileSystem::copyDirectory() called directly) are a legitimate low-priority gap already accepted by QA, not a defect; not blocking. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/FixtureFileSystem.php",
+          "tests/TestClasses/WorkCopy.php",
+          "tests/TestSuites/TestWorkCopy.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-09-29T14:33:21Z",
+          "note": "[documentation-forward] docs/agents/project-manifest/file-tree.md and api-surface.md do not yet mention the new tests/TestClasses/FixtureFileSystem.php and tests/TestClasses/WorkCopy.php classes, despite AGENTS.md's Manifest Maintenance Rules requiring both docs to be updated whenever a new class is added."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:33:21Z",
+          "note": "[documentation-forward] AGENTS.md Project Stats table still lists \"Test Framework | PHPUnit >=9.6\" though WP-001 raised the composer.json floor to >=13.0 in this same plan; update the stats table to match."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-29T14:36:29Z",
+      "completed_at": "2026-09-29T14:37:06Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Addressed both code-review documentation-forward items. (1) file-tree.md was missing the two new tests/TestClasses/ files (FixtureFileSystem.php, WorkCopy.php) and the new tests/TestSuites/TestWorkCopy.php suite — added all three with descriptions matching the existing style. (2) AGENTS.md's Project Stats \\\"Test Framework | PHPUnit >=9.6\\\" row was already corrected to >=13.0 during WP-001's documentation pass earlier in this same plan; verified it now reads >=13.0, so no further action needed there. Did not add the two new harness classes to api-surface.md: that document is explicitly scoped to the public `src/` library API (`Mistralys\\\\ComposerSwitcher` and `Mistralys\\\\ComposerSwitcher\\\\Utils` namespaces only) and contains no test-harness classes from tests/TestClasses/ anywhere in its existing content — extending it to cover internal test harness classes would break its established scope and is inconsistent with how the ten pre-existing TestClasses/ classes (ComposerSwitcherTestCase, LocalPackageClone, ComposerRunner, etc.) are already handled (none appear there either)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-29T14:37:06Z",
+          "note": "file-tree.md was missing FixtureFileSystem.php, WorkCopy.php, and TestWorkCopy.php entries; added.",
+          "loc": "docs/agents/project-manifest/file-tree.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-29T14:37:06Z",
+          "note": "api-surface.md intentionally left untouched — scoped to public src/ library API only, consistent with all other TestClasses/ classes being absent from it too.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-29T14:37:06Z",
+  "last_updated": "2026-09-29T14:37:06Z"
+}

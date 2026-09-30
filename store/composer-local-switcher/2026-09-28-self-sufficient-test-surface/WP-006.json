@@ -1,0 +1,133 @@
+{
+  "work_package_id": "WP-006",
+  "title": "ComposerRunner and ComposerResult",
+  "description": "**Plan Context:** Establish a real, in-repository test project as the validation surface for this library, and close out the script-key namespacing and PHP-floor work already committed to the repository.\n\n**Description:** Add `symfony/process` as a `require-dev` dependency and create the single choke-point through which every Tier 2 Composer invocation passes, plus the value object it returns.\n\n**Scope:**\n- `composer.json` (`require-dev` addition only — disjoint from the `scripts` block WP-004 edits)\n- `tests/TestClasses/ComposerRunner.php` (new)\n- `tests/TestClasses/ComposerResult.php` (new)\n\n**Deliverables:**\n- `composer.json` `require-dev` gains `\"symfony/process\": \"^7.0 || ^8.0\"`, installed via `composer update symfony/process` before the classes are written.\n- `ComposerRunner::__construct(string $workingDirectory)` and `ComposerRunner::run(string ...$arguments): ComposerResult`, resolving the binary from `COMPOSER_BINARY` or `composer` on `PATH`, always appending `--no-interaction --no-progress`, and executing via `Symfony\\Component\\Process\\Process`'s array-argument constructor with the working directory as the second argument.\n- `ComposerRunner::isAvailable(): bool`.\n- `ComposerResult` exposing `getExitCode()`, `getOutput()`, `getErrorOutput()`, `isSuccess()`, `containsOutput(string $needle)`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `symfony/process` is chosen over a hand-rolled `proc_open()` two-pipe loop because that loop deadlocks unless both pipes are drained non-blockingly, and all six Tier 2 suites pass through this single choke-point — a hang in `composer test-integration` with no cause-naming skip message would be a worse outcome than any network failure already covered by the Risks table. The dependency is `require-dev` only, at the same implementation cost the plan already budgets, and both majors require only a PHP constraint, so it pulls in exactly one package with no effect on the published zero-runtime-dependency property.\n\n**Rejected Approaches:** `exec()` / `shell_exec()` with redirection was rejected — it cannot satisfy the plan's contract of separately captured streams and would require hand-written `escapeshellarg()` per argument. A hand-rolled `proc_open()` two-pipe loop was rejected for the deadlock hazard described above, even though it could technically satisfy the stream-separation contract.\n\n**Notes:** Must precede WP-008 (`IntegrationTestCase` consumes `ComposerRunner`). Within this WP, the `require-dev` addition and its `composer update` must come before the classes are written, since `ComposerRunner` is unusable until the library is installed. `composer.json` is also edited by WP-004 (the `scripts` block) — the two WPs touch disjoint blocks and may proceed in either order; the overlap on the same file is recorded here and in WP-004's Notes for the Sequencer.\n\n**Code Observations:** `symfony/process` on Packagist has no Composer package dependencies in either major line, and a `^7.0 || ^8.0` constraint resolves under this project's `php >=8.4` floor via either line [brief]. The `Symfony\\Component\\Process\\Process` array-argument constructor signature is `__construct(array $command, ?string $cwd = null, ?array $env = null, $input = null, ?float $timeout = 60)`, and `getExitCode()`, `getOutput()`, `getErrorOutput()` are confirmed real public methods [brief, Plan Auditor correction cycle 1]. `composer.json` `require` occupies exactly L28–L30 and `require-dev` occupies exactly L31–L36 [brief, Plan Auditor correction cycle 1].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "symfony/process (^7.0 || ^8.0) is present in composer.json require-dev, and require remains unchanged at {\"php\": \">=8.4\"}.",
+      "met": true
+    },
+    {
+      "criterion": "ComposerRunner::run() executes a Composer command through Symfony\\Component\\Process\\Process and returns a ComposerResult exposing stdout and stderr as separate, correctly attributed streams — for a successful run and a deliberately failing one, getOutput() and getErrorOutput() return the correct, non-conflated content for each.",
+      "met": true
+    },
+    {
+      "criterion": "ComposerRunner::isAvailable() correctly reports false when no usable Composer binary is found.",
+      "met": true
+    },
+    {
+      "criterion": "The invocation completes rather than blocking for a large-output command (e.g., the bootstrap composer update).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-28T13:50:08Z",
+      "completed_at": "2026-09-28T13:53:43Z",
+      "duration_ms": 215000,
+      "summary": [
+        "Added symfony/process as a require-dev dependency and created ComposerRunner/ComposerResult as the single choke-point for every Tier 2 Composer invocation, wrapping Symfony Process's array-argument constructor so stdout/stderr are captured non-blockingly and attributed correctly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "composer.json",
+          "composer.lock",
+          "tests/TestClasses/ComposerRunner.php (new)",
+          "tests/TestClasses/ComposerResult.php (new)",
+          "tests/TestSuites/TestComposerRunner.php (new)"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 24,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T13:53:43Z",
+          "note": "No further code-smell observations beyond the decisions and debt items already recorded on this pipeline (containsOutput() stream coverage, typed-property style inconsistency, and the --no-progress subcommand-compatibility caveat). ComposerRunner and ComposerResult are small, single-purpose classes verified against a real composer binary for both success and failure paths.",
+          "loc": "tests/TestClasses/ComposerRunner.php, tests/TestClasses/ComposerResult.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:09:39Z",
+      "completed_at": "2026-09-28T14:10:41Z",
+      "duration_ms": 62000,
+      "summary": [
+        "All four ACs verified. AC1: composer.json require-dev correctly carries \"symfony/process\": \"^7.0 || ^8.0\" with require unchanged at {\"php\": \">=8.4\"}. AC2 and AC4: composer test-integration (4 tests, 12 assertions) exercises real success/failure stream separation (getOutput/getErrorOutput correctly attributed and non-conflated) and the large-output `composer update --dry-run` completing without blocking — all passing. AC3: composer test (Tier 1) exercises isAvailable() returning false for an unresolvable COMPOSER_BINARY env override, and Tier 2 confirms isAvailable() true for a real binary. Note: this WP's own test file was subsequently relocated by WP-003's rework cycle from tests/TestSuites/TestComposerRunner.php into the Tier1/Tier2 split (tests/TestSuites + tests/IntegrationSuites) — re-verified against the current file locations, all four ACs still hold. Also manually confirmed `composer --version --no-interaction --no-progress` runs cleanly and composer analyze (phpstan) is clean on both new classes."
+      ],
+      "metrics": {
+        "tests_passed": 24,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:10:41Z",
+          "note": "Clean, well-tested implementation. getExitCode() ?? -1 fallback for a null exit code (signal-terminated process) is a reasonable defensive default though never exercised by a live test — low-priority coverage gap only."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:14:47Z",
+      "completed_at": "2026-09-28T14:15:32Z",
+      "duration_ms": 45000,
+      "summary": [
+        "Reviewed composer.json (require-dev addition), ComposerRunner.php, and ComposerResult.php. 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. Confirmed composer.json require-dev carries symfony/process ^7.0 || ^8.0 while require is unchanged at {php: >=8.4}; composer.lock resolves it with no coupling. ComposerRunner correctly wraps Symfony Process's array-argument constructor with defensive try/catch around isAvailable(), and ComposerResult is a clean, minimal, immutable value object. The Developer's own flagged \\\"typed-property style inconsistency\\\" debt item was checked against 5 existing src/ classes and found to actually match the established explicit-assignment convention — not a real inconsistency. composer analyze (phpstan) is clean. All 4 ACs verified directly, and QA's re-verification note (files later relocated by WP-003's rework) was independently re-confirmed against current file locations. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "composer.json (reviewed, no edits)",
+          "tests/TestClasses/ComposerRunner.php (reviewed, no edits)",
+          "tests/TestClasses/ComposerResult.php (reviewed, no edits)"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": []
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-28T14:18:54Z",
+      "completed_at": "2026-09-28T14:19:09Z",
+      "duration_ms": 15000,
+      "summary": [
+        "No manifest edits needed for this WP. It adds symfony/process to require-dev and two new tests/TestClasses/ files (ComposerRunner, ComposerResult) — both changes are exactly what plan.md step 17 assigns to WP-015 (tech-stack.md dependency row, file-tree.md's new TestClasses entries), which runs after WP-002 through WP-014 complete. Neither prior pipeline raised a documentation-forward for this WP."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-28T14:19:09Z",
+          "note": "No documentation observations beyond what's already tracked for WP-015."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-28T14:19:09Z",
+  "last_updated": "2026-09-28T14:19:09Z"
+}
