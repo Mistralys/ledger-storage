@@ -1,0 +1,209 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Persona Index and Target Resolution",
+  "description": "**Plan Context:** This plan moves per-persona output targets and cross-target tool validation from AI Insights' persona build wrapper into the shared `@mistralys/persona-builder` library, so every consumer gets them and AI Insights drops its own duplicated, drifted copies.\n\n**Description:** Add a general persona pre-scan (`PersonaIndex`) that replaces the name-map-only scan, carrying resolved targets and parity exceptions for every persona in one pass.\n\n**Scope:**\n- `ai-persona-builder/src/plugins/types.ts`\n- `ai-persona-builder/src/builders/persona-files.ts` (new)\n- `ai-persona-builder/src/builders/persona-index.ts` (new)\n- `ai-persona-builder/src/builders/persona-builder.ts` (`build()` pre-scan swap)\n\n**Deliverables:**\n- `PersonaMetadata` gains `targets?: string[]` and `tool_parity_exceptions?: string[]`\n- `persona-files.ts` holding `discoverSuitePersonaYamls`, `loadRawYaml`, `loadPersonaYaml`, relocated out of `persona-builder.ts`\n- `persona-index.ts` exporting `PersonaIndexEntry`, `PersonaIndex`, `resolvePersonaTargets()`, `scanPersonas()`, `agentNameMapFromIndex()`\n- `build()` consumes `agentNameMapFromIndex(index)` in place of `buildAgentNameMap()`, with byte-identical agent map output\n- `tests/builders/persona-index.test.ts` (new), `tests/builders/persona-targets.test.ts` (new, `resolvePersonaTargets` rule cases)\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The library already owns targets (registry, output directories, filename keys); a per-persona target list is the same concern one level down. A general `PersonaIndex` avoids a second scan that could disagree with `buildAgentNameMap()`.\n\n**Rejected Approaches:** A second scan run alongside `buildAgentNameMap()` was rejected — two scans read the same files twice and can disagree.\n\n**Notes:** Step 2 is self-contained per the plan's Dependencies section (\"compiles and tests on its own\"). WP-003 and WP-004 depend on this WP. `persona-index.ts` created here is later extended by WP-009 (exception-name validation added to `scanPersonas()`) — the Dependency Sequencer should order WP-009's edit after this WP's file lands.\n\n**Code Observations:**\n- `persona-builder.ts` L194–L236: `buildAgentNameMap()` is the only current pre-scan (name/slug/version only) `[brief]`\n- `persona-builder.ts` L83–L135: `discoverSuitePersonaYamls`/`loadPersonaYaml` are the functions to relocate `[brief]`\n- `plugins/types.ts` L44–L65: `PersonaMetadata` has no `targets`/`cc_tools`/`da_tools` typed fields today `[brief]`",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`resolvePersonaTargets()`: absent → every registered target; a declared subset is kept; an unknown name → error and the name is dropped; an empty array → error; a non-string entry → error; duplicates are removed.",
+      "met": true
+    },
+    {
+      "criterion": "`scanPersonas()` indexes every persona across suites (slug, name, version, targets, declaredTargets, toolParityExceptions), and `agentNameMapFromIndex(index)` equals the former `buildAgentNameMap()` output on the integration fixture, byte-for-byte.",
+      "met": true
+    },
+    {
+      "criterion": "`build()` consumes the new index and derived agent map instead of `buildAgentNameMap()`, with no change to rendered output.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T06:13:35Z",
+      "completed_at": "2026-09-30T06:20:03Z",
+      "duration_ms": 388000,
+      "summary": [
+        "Added the general persona pre-scan (PersonaIndex) that replaces the name-map-only buildAgentNameMap(). Relocated discoverSuitePersonaYamls/loadRawYaml/loadPersonaYaml into new src/builders/persona-files.ts; added targets?/tool_parity_exceptions? to PersonaMetadata; created src/builders/persona-index.ts with resolvePersonaTargets(), scanPersonas(), agentNameMapFromIndex(), PersonaIndexEntry/PersonaIndex/TargetResolution; swapped build()'s pre-scan to use them; exported the new symbols from the builders barrel."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/plugins/types.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-files.ts (new)",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-index.ts (new)",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-builder.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/index.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/tests/builders/persona-index.test.ts (new)",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/tests/builders/persona-targets.test.ts (new)"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 496,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:20:03Z",
+          "note": "Verified end-to-end against the real ai-insights persona set via the WP-001 dev symlink: rebuilt the library, ran node scripts/build-personas.js --check (exit 0, 132 personas) and a full write build, then diffed the entire output tree plus name-mapping.json against the WP-001 pre-symlink baseline — zero differences. This confirms the pre-scan swap is behaviourally transparent on a real, non-fixture corpus, not just the unit-test fixtures."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T06:20:03Z",
+          "note": "resolvePersonaTargets' error-path fallback (targets: []) on a non-array declared value or an empty array was not spelled out numerically by the plan, only \"error\" was specified. Chose [] (persona builds for no targets on a broken declaration) rather than silently falling back to all targets, since a broken/ambiguous declaration should not build broader than intended. Documented in the resolvePersonaTargets doc comment in persona-index.ts. Reviewer should confirm this matches WP-005's (per-persona target filtering) expectations for what an invalid targets field should skip."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:20:03Z",
+          "note": "declaredTargets on PersonaIndexEntry stores the raw YAML value verbatim (typed unknown), not just the valid subset, so a consumer or later validator can distinguish \"declared nothing\" (undefined) from \"declared something invalid\" without re-parsing the YAML."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:20:03Z",
+          "note": "Exported PersonaIndexEntry, PersonaIndex, TargetResolution, resolvePersonaTargets, scanPersonas, agentNameMapFromIndex from src/builders/index.ts (public API) since the plan lists these as symbols persona-index.ts \"exports\", following the existing barrel-export pattern. Manifest docs (api-surface.md, file-tree.md) were not updated — that is this WP's documentation pipeline stage's job, not implementation's."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T06:28:29Z",
+      "completed_at": "2026-09-30T06:30:25Z",
+      "duration_ms": 116000,
+      "summary": [
+        "All 3 AC verified. Build succeeds (CJS/ESM/DTS), full test suite passes 542/542 (29 files). Directly reviewed resolvePersonaTargets/scanPersonas/agentNameMapFromIndex source against every stated rule and confirmed test coverage matches. Independently re-ran the real ai-insights corpus build via the WP-001 dev symlink and diffed all 9 suite/target output leaf directories plus name-mapping.json against the WP-001 pre-symlink baseline: zero differences, confirming build() output is unchanged by the pre-scan swap."
+      ],
+      "metrics": {
+        "tests_passed": 542,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:30:25Z",
+          "note": "Source review confirms resolvePersonaTargets/scanPersonas/agentNameMapFromIndex match every stated rule; test files persona-index.test.ts and persona-targets.test.ts have solid rule-by-rule coverage."
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:30:25Z",
+          "note": "Real-corpus regression check (full write build via WP-001 symlink) confirms byte-identical output vs WP-001 baseline across all 9 suite/target directories plus name-mapping.json. The 'Pruned ...' pruning behavior observed during the write build is AI Insights' own pre-existing wrapper logic (scripts/build-personas.js ~line 511), unrelated to this library change — will be replaced by a later WP per the plan."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T06:33:41Z",
+      "completed_at": "2026-09-30T06:34:33Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Reviewed persona-index.ts, persona-files.ts, persona-builder.ts (build() pre-scan swap), plugins/types.ts, and persona-targets.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-index.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-files.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/persona-builder.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/builders/index.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/src/plugins/types.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/tests/builders/persona-index.test.ts",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/tests/builders/persona-targets.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-09-30T06:34:33Z",
+          "note": "Confirmed the Developer's design decision (invalid/non-array/empty `targets` → resolves to `[]`, not all-targets) is correct against WP-005's per-persona filtering AC (\"A persona's resolved targets intersect with the build's active config.targets\"): an empty resolved list intersects to empty against any active target set, so the persona is skipped for every target rather than over-building. This is the safe failure mode and matches the intent stated in persona-index.ts's doc comment. No change needed."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:34:33Z",
+          "note": "Verified resolvePersonaTargets/scanPersonas/agentNameMapFromIndex source line-by-line against every stated rule in the WP description and PersonaMetadata's targets doc comment; persona-targets.test.ts has one test per rule plus a combined mixed-input case. code relocated to persona-files.ts is a clean, behavior-preserving extraction (no logic changes, just moved + exported)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T06:37:06Z",
+      "completed_at": "2026-09-30T06:41:07Z",
+      "duration_ms": 241000,
+      "summary": [
+        "Documented the new PersonaIndex pre-scan across all four documentation surfaces: (1) docs/metadata-reference.md gained a new Tier 4d section for the `targets`/`tool_parity_exceptions` YAML fields with an explicit \\\"planned — resolution exists, enforcement does not yet\\\" caveat (target filtering and tool-parity enforcement are later WPs); (2) docs/agents/project-manifest/api-surface.md gained a new \\\"Persona Index and Target Resolution\\\" section documenting resolvePersonaTargets(), scanPersonas(), agentNameMapFromIndex(), PersonaIndex/PersonaIndexEntry/TargetResolution, and the PersonaMetadata type block now lists the two new optional fields; (3) docs/agents/project-manifest/data-flows.md's pipeline diagram and docs/agents/project-manifest/constraints.md's sub-agent validation section were updated to replace the removed buildAgentNameMap() with scanPersonas()/agentNameMapFromIndex(); (4) docs/agents/project-manifest/file-tree.md now lists persona-files.ts, persona-index.ts, and the two new test files; (5) docs/api.md (public-facing) gained a matching \\\"Persona index and target resolution\\\" table since these symbols are exported from the package root. All stale buildAgentNameMap() references across the manifest and user docs were located via grep and updated — none were missed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/metadata-reference.md",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/api.md",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/agents/project-manifest/api-surface.md",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/agents/project-manifest/data-flows.md",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/agents/project-manifest/constraints.md",
+          "/Users/smordziol/Webserver/Workspaces/ai-insights/DEV/ai-persona-builder/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-30T06:41:07Z",
+          "note": "Fixed stale buildAgentNameMap() references across metadata-reference.md, data-flows.md, constraints.md, and api-surface.md — the function was renamed/replaced by scanPersonas()+agentNameMapFromIndex() in this WP's implementation."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-30T06:41:07Z",
+          "note": "Documented the previously-undocumented public exports (PersonaIndex, PersonaIndexEntry, TargetResolution, resolvePersonaTargets, scanPersonas, agentNameMapFromIndex) in both the internal manifest (api-surface.md) and the user-facing docs/api.md, since they are exported from the package root."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T06:41:07Z",
+          "note": "tests/README.md and file-tree.md's test-count annotations for other test directories (e.g. \"(125 tests)\") were left untouched — out of this WP's scope and likely already stale pre-existing debt unrelated to this change; flagged here rather than fixed to avoid scope creep."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T06:41:07Z",
+  "last_updated": "2026-09-30T06:41:07Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-30T06:30:25Z",
+      "notes": [
+        "Developer flagged a design decision (invalid/non-array/empty `targets` resolves to `[]`, not all-targets) for Reviewer to confirm against WP-005's expectations for per-persona target filtering — worth double-checking during code review."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-30T06:34:33Z",
+      "notes": [
+        "Code review PASS. No fix-forward or documentation-forward items for this WP — the manifest doc updates (api-surface.md, file-tree.md) for the new persona-index.ts/persona-files.ts exports are the Documentation agent's normal responsibility for this WP's documentation pipeline stage, not a gap found during review.",
+        "Design decision confirmed: resolvePersonaTargets resolving invalid/non-array/empty targets to [] is consistent with WP-005's target-intersection filtering (empty intersects to empty, persona skipped everywhere, never over-builds)."
+      ]
+    }
+  ]
+}
