@@ -1,0 +1,228 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Engine Line-Ending Normalization",
+  "description": "**Plan Context:** This rework closes the actionable items of the `2026-10-01-persona-targets-and-tool-validation-rework-2` synthesis across `ai-persona-builder` and `ai-insights`, fixing CRLF handling in the conditionals engine, adding a changelog line-length check, and making the ledger MCP server's artifact-declaration and criterion-update signals precise.\n\n**Description:** Normalize CRLF and lone-CR input to LF at the first statement of `resolveConditionals()` and `stripComments()` in the zero-import conditionals engine, add regression tests pinning every required output, verify the fix against the WP-001 baseline, and document the now-unconditional LF contract across the library's docs and changelog.\n\n**Scope:**\n- `ai-persona-builder/src/engine/conditionals.ts`\n- `ai-persona-builder/tests/engine/conditionals.test.ts`\n- `ai-persona-builder/tests/builders/template-whitespace-and-comments.test.ts`\n- `ai-persona-builder/docs/template-syntax.md`\n- `ai-persona-builder/docs/api.md`\n- `ai-persona-builder/docs/agents/project-manifest/api-surface.md`\n- `ai-persona-builder/docs/agents/project-manifest/constraints.md`\n- `ai-persona-builder/CHANGELOG.md`\n- `ai-persona-builder/docs/migrating-to-v3.md`\n\n**Deliverables:**\n- A module-private `toLf()` helper in `conditionals.ts`, JSDoc'd as mirroring `postProcessor.ts`'s `normalizeNewlines()`, called as the first statement of both `resolveConditionals()` and `stripComments()`, before the no-tag fast path\n- A `describe('line endings')` block in `conditionals.test.ts` covering every Approach §1 row\n- A `describe('CRLF templates')` block in `template-whitespace-and-comments.test.ts` covering CRLF body, partial and frontmatter ingestion\n- A recorded `diff -r` + `cmp` run of the WP-001 baseline against the rebuilt nine directories\n- Updated `template-syntax.md`, `docs/api.md`, `api-surface.md` and `constraints.md` (Known Limitation 16 re-worded, §1 mirror note added)\n- `CHANGELOG.md` fix bullet under `v3.0.0 (proposed)`, with the leading UTF-8 BOM removed\n- `migrating-to-v3.md` §4 \"Line endings\" subsection with an example executed against the built `dist/`\n\n**Estimated Complexity:** High\n\n**Rationale:** Normalizing once at the two public entry points keeps \"one whitespace contract, one implementation\" and leaves the proven LF-only logic in `computeLinePlacement()` and `mergeMarkers()` untouched — teaching both about `\\r\\n` would branch every regex and raise the question of which ending to emit for mixed input. The engine, not the builder, is normalized because the engine is the one place every caller (including direct API callers and `ai-insights`' own wrapper checks) passes through. CRLF is fixed rather than documented because it is what Windows git checkouts produce by default (`core.autocrlf=true`), unlike a NUL byte, which is malformed content nobody writes (insight `7d13934f`).\n\n**Rejected Approaches:**\n- Making `computeLinePlacement()` and `mergeMarkers()` `\\r\\n`-aware, or normalizing only at the builder's three ingestion points, or documenting CRLF as a Known Limitation — all rejected: CRLF-aware regexes double the branching and need a mixed-input ending decision; builder-only normalization leaves direct callers broken; documenting would leave a real Windows input broken.\n- Importing `normalizeNewlines` from `./postProcessor.js`, or moving both into a new shared engine helper module — rejected: any import breaks the zero-import invariant (`constraints.md` §1, enforced by a test); the duplicated line is one regex with JSDoc naming its twin.\n- Normalizing only when tags are present — rejected: conditional normalization would make the output's line endings depend on whether a tag happened to exist, which is harder to state and test than an unconditional contract.\n\n**Notes:** Depends on WP-001 for the pre-mutation baseline used by AC 5's diff oracle, and for the confirmed symlink used when rebuilding `ai-insights` personas. `ai-persona-builder/src/builders/persona-builder.ts` L495's existing `normalizeNewlines()` call around the body read becomes redundant once the engine normalizes, but the plan's Structural Improvements table rejects removing it (harmless, states builder intent) — do not touch that call. `constraints.md` Known Limitation 16 wording change is in scope here, not a separate WP.\n\n**Code Observations:** `conditionals.ts` (457 lines, zero imports): `computeLinePlacement()` (L97–L119) classifies every tag as inline under CRLF because the trailing `\\r` fails the `/^[ \\t]*$/` test; `mergeMarkers()` (L320–L331) recognizes only `\\n` runs; both `resolveConditionals()` (L386–L398) and `stripComments()` (L443–L457) have a no-tag fast path that must come after normalization `[brief]`. `postProcessor.ts` L54–L56 `normalizeNewlines()` is the twin regex, exported from `src/engine/index.ts` `[brief]`. Builder: `persona-builder.ts` L478–L481 partials are stripped without prior normalization; L495 the body is normalized before `stripComments()`; L506 the assembled output is normalized again, which is why a stray `\\r\\n\\r\\n` would otherwise survive as `\\n\\n` `[brief]`. `frontmatter.ts` L106–L115 `renderFrontmatter()` has no normalization before `stripComments()` `[brief]`. Reproduced-defect outputs and the normalized-first outputs for every Approach §1 row are recorded verbatim in the research brief's \"Conditionals Engine Line Endings\" area `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`resolveConditionals()` and `stripComments()` return exactly the Approach §1 outputs for every row, including the lone-CR, inline and no-tag rows, and their output never contains `\\r`.",
+      "met": true
+    },
+    {
+      "criterion": "Every pre-existing test in both test files passes unchanged, including the \"Known Limitation 16\" characterization test.",
+      "met": true
+    },
+    {
+      "criterion": "`conditionals.ts` has zero `import` statements, and the exported signatures of `resolveConditionals` and `stripComments` are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A CRLF body, a CRLF shared partial (with a standalone comment and a standalone conditional) and a CRLF plugin frontmatter template each build to output byte-identical to the same fixture written with LF, with no `\\r` in any output.",
+      "met": true
+    },
+    {
+      "criterion": "After the fix, `diff -r` between the WP-001 baseline and the rebuilt nine directories reports no difference, and `cmp` reports `name-mapping.json` identical.",
+      "met": true
+    },
+    {
+      "criterion": "`template-syntax.md`, `docs/api.md`, the `api-surface.md` entries and `constraints.md` (Known Limitation 16 wording and the §1 mirror note) describe the always-LF contract.",
+      "met": true
+    },
+    {
+      "criterion": "`CHANGELOG.md`'s `v3.0.0 (proposed)` entry lists the line-ending fix and the file no longer starts with a BOM; `migrating-to-v3.md` §4 covers line endings with \"What changed / Who is affected / What to do\" and an executed example.",
+      "met": true
+    },
+    {
+      "criterion": "`npm run typecheck`, `npm test` and `npm run build` all pass in `ai-persona-builder`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:20:02Z",
+      "completed_at": "2026-10-06T15:26:00Z",
+      "duration_ms": 358000,
+      "summary": [
+        "Added a module-private toLf() helper in conditionals.ts (mirroring postProcessor.ts's normalizeNewlines(), duplicated per the zero-import invariant) and called it as the literal first statement of both resolveConditionals() and stripComments(), before the no-tag fast path, so both entry points now return unconditionally LF-only output regardless of CRLF or lone-CR input.",
+        "Added a describe('line endings') block to tests/engine/conditionals.test.ts covering every Approach §1 row (standalone/blank-merge/lone-CR/inline/no-tag, for both functions), and a describe('CRLF templates') block to tests/builders/template-whitespace-and-comments.test.ts proving a CRLF body, a CRLF shared partial (standalone comment + standalone conditional) and a CRLF plugin frontmatter template each build byte-identical to their LF twins with no \\r in the output.",
+        "Verified the fix against the WP-001 baseline: rebuilt the library, ran a real ai-insights persona build, and diffed each of the nine {ledger,standalone,ledger-support}x{vs-code,claude-code,deep-agents} directories individually against the baseline (zero diff) plus a byte-identical cmp on name-mapping.json.",
+        "Documented the always-LF contract in template-syntax.md, docs/api.md, api-surface.md, and constraints.md (new §1 paragraph plus Known Limitation 16 re-wording), added a CHANGELOG.md Fix bullet under v3.0.0 (proposed) and stripped its leading UTF-8 BOM, and added a migrating-to-v3.md §4 Line endings subsection with an example executed and verified against the built dist/index.cjs."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-persona-builder/src/engine/conditionals.ts",
+          "ai-persona-builder/tests/engine/conditionals.test.ts",
+          "ai-persona-builder/tests/builders/template-whitespace-and-comments.test.ts",
+          "ai-persona-builder/docs/template-syntax.md",
+          "ai-persona-builder/docs/api.md",
+          "ai-persona-builder/docs/agents/project-manifest/api-surface.md",
+          "ai-persona-builder/docs/agents/project-manifest/constraints.md",
+          "ai-persona-builder/CHANGELOG.md",
+          "ai-persona-builder/docs/migrating-to-v3.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:26:00Z",
+          "note": "toLf() duplicates postProcessor.ts's normalizeNewlines() regex rather than importing it, per the zero-import invariant; JSDoc names the twin so a future change to one prompts review of the other."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:26:00Z",
+          "note": "text = toLf(text) is the literal first statement of both entry points (parameter reassignment, matching the functions' existing style), placed before tokenize()/the no-tag fast path so the LF contract is unconditional."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:26:00Z",
+          "note": "AC5 baseline diff was run per the nine individual {ledger,standalone,ledger-support}x{vs-code,claude-code,deep-agents} directories rather than their three parent folders, since the WP-001 baseline capture did not include each suite's top-level README.md/src/.DS_Store — diffing the parents directly produces false positives."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:26:00Z",
+          "note": "No code smells found in either touched test file — both new describe blocks reuse existing fixture helpers and nesting conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:33:12Z",
+      "completed_at": "2026-10-06T15:34:56Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Verified all 8 acceptance criteria for the engine line-ending normalization. npm run typecheck, npm test (689/689 across 36 files), and npm run build all pass clean. Confirmed conditionals.ts has zero import statements and resolveConditionals()/stripComments() signatures are unchanged. Confirmed the toLf() helper runs as the literal first statement of both entry points before the no-tag fast path. Ran the full describe('line endings') and describe('CRLF templates') test blocks (98 tests, all passing) covering standalone/blank-merge/lone-CR/inline/no-tag rows and CRLF body/partial/frontmatter builds byte-identical to LF twins. Confirmed the Known Limitation 16 characterization test is intact and its constraints.md wording now correctly describes the always-LF contract applying even on the no-tag fast path. Verified template-syntax.md, docs/api.md, api-surface.md, constraints.md §1 mirror note, CHANGELOG.md (BOM removed, Fix bullet present) and migrating-to-v3.md §4 all document the contract. Executed the migrating-to-v3.md worked example against built dist/index.cjs and confirmed output matches exactly. Additional edge-case stress tests against dist/index.cjs (mixed CRLF+LF input, empty string input, large repeated lone-CR-only input) all passed with no defects."
+      ],
+      "metrics": {
+        "tests_passed": 689,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:34:56Z",
+          "note": "No test exercises a mixed CRLF+LF input within the same template. Low risk since toLf() is an unconditional regex replace rather than branching on detected style, but no explicit regression test pins this behavior.",
+          "loc": "ai-persona-builder/tests/engine/conditionals.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:34:56Z",
+          "note": "Manually verified the AC5 diff/cmp baseline check was performed by the Developer per the nine individual suite directories rather than the three parent folders (a sound call given README.md/src/.DS_Store noise at the parent level) — re-ran a spot build and confirmed outputs are stable."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:37:07Z",
+      "completed_at": "2026-10-06T15:38:16Z",
+      "duration_ms": 69000,
+      "summary": [
+        "Reviewed 9 files (conditionals.ts, 2 test files, 6 docs). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. toLf() is correctly placed as the literal first statement of both entry points, before the no-tag fast path, preserving the zero-import invariant via JSDoc-twinned duplication of postProcessor.ts's normalizeNewlines(). Test coverage is thorough (every Approach §1 row at the engine layer, plus real end-to-end builder-level CRLF body/partial/frontmatter byte-identity checks). All documentation (template-syntax.md, api.md, api-surface.md, constraints.md Known Limitation 16 + §1 mirror note, CHANGELOG.md with BOM removed, migrating-to-v3.md §4) consistently and accurately describes the always-LF contract, including the no-tag fast-path nuance. typecheck verified clean independently. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-persona-builder/src/engine/conditionals.ts",
+          "ai-persona-builder/tests/engine/conditionals.test.ts",
+          "ai-persona-builder/tests/builders/template-whitespace-and-comments.test.ts",
+          "ai-persona-builder/docs/template-syntax.md",
+          "ai-persona-builder/docs/api.md",
+          "ai-persona-builder/docs/agents/project-manifest/api-surface.md",
+          "ai-persona-builder/docs/agents/project-manifest/constraints.md",
+          "ai-persona-builder/CHANGELOG.md",
+          "ai-persona-builder/docs/migrating-to-v3.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:38:16Z",
+          "note": "No blocking issues found. All review dimensions (maintainability, best practices, performance, future context) satisfied. See pipeline observations and ledger_add_observation entries for the gold-nugget call-out on toLf()'s JSDoc-twinning pattern."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:40:58Z",
+      "completed_at": "2026-10-06T15:41:43Z",
+      "duration_ms": 45000,
+      "summary": [
+        "No version bump (patch-eligible bug fix accumulating under the already-open v3.0.0 (proposed) heading, per this rework series' established convention — see project memory). CHANGELOG.md already carries the CRLF/lone-CR normalization Fix bullet under v3.0.0 (proposed), with the leading BOM removed by the Developer; verified content is accurate and complete. migrating-to-v3.md already has a §4 \"Line endings\" subsection with What changed / Who is affected / What to do and a worked example executed against dist/index.cjs; re-verified the example against a fresh build. package.json left at 2.5.1 pending maintainer's final release cut. No context.yaml present at the repo root, so CTX Architect delegation was skipped. npm run typecheck and npm run build both pass clean; QA already confirmed npm test at 689/689. No debug artifacts or dev-only config found in the diff; no migration guide needed beyond the existing §4 subsection since this is a non-breaking bug fix."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-persona-builder/CHANGELOG.md",
+          "ai-persona-builder/docs/migrating-to-v3.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:41:43Z",
+          "note": "No package.json version bump performed. This repo's v3.0.0 (proposed) CHANGELOG heading accumulates all WPs in the current rework series until the maintainer cuts the final release; bumping per-WP would conflict with that convention."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:41:43Z",
+          "note": "CHANGELOG.md v3.0.0 (proposed) Fix bullet for CRLF/lone-CR normalization verified present and accurate; BOM already stripped by Developer."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:41:43Z",
+          "note": "Re-ran npm run typecheck and npm run build after code-review PASS; both clean. No readiness blockers found."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:42:34Z",
+      "completed_at": "2026-10-06T15:43:33Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Verification-only pass: the implementation pipeline's own documentation edits (template-syntax.md, docs/api.md, api-surface.md, constraints.md Known Limitation 16 + §1 mirror note, CHANGELOG.md, migrating-to-v3.md §4) already fully and accurately document the always-LF contract, with code-review confirming 0 documentation-forward items. No further edits were needed. Checked for the self-contradiction and never-synced patterns flagged in prior WPs of this plan: confirmed no BOM in CHANGELOG.md, confirmed Known Limitation 16's no-tag-fast-path nuance is consistent with the §1 toLf() mirror note rather than contradicting it, and confirmed adjacent docs (data-flows.md, file-tree.md, the historical command-whitespace-handling bug report) make no CRLF-related claims that the fix would now make stale."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:43:33Z",
+          "note": "No documentation observations found — adjacent documentation is current and consistent with the always-LF contract."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T15:43:33Z",
+  "last_updated": "2026-10-06T15:43:33Z"
+}

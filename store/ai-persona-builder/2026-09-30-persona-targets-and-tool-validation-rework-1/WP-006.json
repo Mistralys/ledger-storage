@@ -1,0 +1,203 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Builder comment stripping and comment-inertness verification",
+  "description": "**Plan Context:** This plan fixes a conditional-engine whitespace bug and adds template comment syntax in `@mistralys/persona-builder`, then works through every actionable deferred item from the prior project's synthesis across both `ai-persona-builder` and `ai-insights`.\n\n**Description:** Wire `stripComments` into the builder at the three points every template passes through — the loaded body template, the final per-persona partials map, and `renderFrontmatter()` — so that a comment is inert before partials expand, before the raw-template tool-requirement scan runs, and before frontmatter conditionals resolve; then document the completed engine contract in the library's fix and feature documentation.\n\n**Scope:**\n- `ai-persona-builder/src/builders/persona-builder.ts` — strip the loaded body template immediately after load; build and use a stripped copy of the final per-persona partials map for rendering and for `isToolRequirementTriggered()`\n- `ai-persona-builder/src/builders/frontmatter.ts` — strip before `resolveConditionals` in `renderFrontmatter()`; update its JSDoc pipeline list\n- `ai-persona-builder/src/engine/postProcessor.ts` — `ensureBlankLineBeforeHeadings()` JSDoc (partial-`trimEnd()` is the remaining reason it exists)\n- `ai-persona-builder/tests/builders/template-whitespace-and-comments.test.ts` (new)\n- `ai-persona-builder/docs/template-syntax.md`, `docs/agents/project-manifest/api-surface.md`, `docs/agents/project-manifest/constraints.md`, `docs/agents/project-manifest/data-flows.md`, `README.md`, `CHANGELOG.md`, `AGENTS.md` (Failure Protocol row only)\n\n**Deliverables:**\n- `stripComments` applied to the loaded body template, the final per-persona partials map (covering config-, shared-, suite- and plugin-injected partials alike), and the frontmatter template, in that documented order: stripComments → partials → conditionals → variables\n- A commented-out `{{> partial}}` neither expands, nor warns, nor triggers a `ToolRequirement` `partial` trigger\n- A commented-out `{{variable}}` produces no unresolved-variable warning\n- `{{else}}{{!-- … --}}` resolves as a standalone `{{else}}`\n- New builder-level test file proving each strip point independently, with no backstop inside `resolveConditionals`\n- `docs/template-syntax.md` Comments section and Whitespace-and-line-handling subsection; `api-surface.md` `resolveConditionals`/`stripComments` entries; `constraints.md` Template Syntax table rows, processing-order line and new Known Limitation (no literal `{{!` escape); `data-flows.md` pipeline update; `README.md` feature bullet; two `CHANGELOG.md` bullets in `v3.0.0 (proposed)`; `AGENTS.md` Failure Protocol row updated to include the leading comment-strip phase\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Stripping happens at load time in the builder, not inside `resolveConditionals`, because partials expand before conditionals run and `isToolRequirementTriggered()` scans the raw body template — removing comments only inside `resolveConditionals` would let a commented-out `{{> handoff-block-claude-code}}` still expand, warn if missing, and trigger a dispatch-grant requirement. The final per-persona partials map, the loaded body template and `renderFrontmatter()` are the three points every template passes through regardless of its source (config, shared directory, suite directory, or either plugin hook).\n\n**Rejected Approaches:**\n- Strip only inside `resolveConditionals` — runs after partial expansion and after the raw-template tool-requirement scan, so both would already have acted on comment-hidden content.\n- Strip at load time in `loadPartials` — misses partials injected through `BuildConfig.partials` and the plugin hooks, which never pass through the loader.\n- Strip at the three points plus a backstop inside `resolveConditionals` (an earlier design-review shape) — gives `resolveConditionals` two jobs, requires two comment-removal paths that must stay identical, and would mask a bug: if one of the three strip points were missing, the backstop would silently compensate and the builder test for that point would pass anyway. No direct API caller needs the backstop.\n- One builder helper function applying all three strips — frontmatter is rendered in a separate module (`frontmatter.ts`) at a different pipeline stage, so only two of the three points would actually share a helper; with no backstop, each point's own builder test already fails independently if that point's strip is skipped.\n\n**Notes:** Depends on WP-002 (`stripComments` must exist and be exported from the package root before it can be wired in). This WP is the final step of the engine/builder implementation chain: WP-004 (documentation debt sweep) depends on this WP's final test count, and WP-006 (consumer verification) depends on this WP's library build being complete before the rebuild-and-diff cycle can run. This WP's scope also includes the `AGENTS.md` Failure Protocol row edit (Plan Detailed Step 5); WP-004 separately edits `AGENTS.md`'s Project Stats and Test Command sections, so both WPs touch the same file in different, non-overlapping sections. This WP's size (six documentation files alongside three code/test files) is not split further because every listed document is a direct by-product of the engine and builder change landing in this same WP; splitting the docs into a separate WP would strand the acceptance criteria that verify the implementation from the text documenting it.\n\n**Code Observations:** `isToolRequirementTriggered()` (`persona-builder.ts` L318–L333) calls `collectPartialReferences(bodyTemplate, personaPartialsMap)` on the raw body template at L331/L497 — this must run against the stripped template, not the loaded raw one [brief]. The persona partials map is built per suite (L614–L632: `BuildConfig.partials` → shared dir → suite dir → `runPartials` plugins), then copied and passed through `runPersonaPartials` per persona × target (L446–L456); after that point it is final for rendering, so the stripped copy must be built from that final map without mutating the suite-level map [brief]. Body template is loaded at L468 (`normalizeNewlines(await readFile(contentPath, 'utf8'))`); `renderFrontmatter()` is the single frontmatter rendering entry point (`frontmatter.ts` L98–L106) [brief]. `loadPartials(dir)` in `partials-loader.ts` returns raw file contents keyed by stem — config- and plugin-injected partials never pass through this loader, confirming the \"strip at load time\" alternative would miss them [brief]. `ai-persona-builder/docs/agents/project-manifest/constraints.md` Template Syntax table (L90–L103) is the authoritative syntax contract per repository insight `b3ea12b4-1fb3-4aa3-8e72-6dcc501d426d` — updating it is a first-class deliverable, not optional cleanup [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A commented-out `{{> partial}}` in a body template or a partial neither expands, nor warns, nor triggers a `ToolRequirement` `partial` trigger; a commented-out `{{variable}}` produces no unresolved-variable warning; comments in frontmatter templates and in plugin- or config-injected partials are removed; `{{else}}{{!-- … --}}` resolves as a standalone `{{else}}` (Plan AC-19).",
+      "met": true
+    },
+    {
+      "criterion": "`docs/template-syntax.md` documents the whitespace rules with examples; the `api-surface.md` `resolveConditionals` entry and the `constraints.md` Template Syntax table describe the tokenizer contract with no remaining mention of a pre-processor; `ensureBlankLineBeforeHeadings()`'s JSDoc no longer cites conditional delimiters; `CHANGELOG.md`'s `v3.0.0 (proposed)` entry lists the whitespace fix; `AGENTS.md`'s Failure Protocol row states the processing order stripComments → partials → conditionals → variables (Plan AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "The comment syntax is documented end to end: the `template-syntax.md` Comments section; `constraints.md` Template Syntax rows, processing order and the new Known Limitation; the `data-flows.md` pipeline; the `api-surface.md` `stripComments` entry; the `README.md` feature bullet; a `CHANGELOG.md` bullet (Plan AC-20).",
+      "met": true
+    },
+    {
+      "criterion": "In `ai-persona-builder`, `npm run typecheck`, `npm test` and `npm run build` all pass (Plan AC-07).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T16:20:19Z",
+      "completed_at": "2026-09-30T16:28:19Z",
+      "duration_ms": 480000,
+      "summary": [
+        "Wired stripComments() into the builder at all three points a template passes through (loaded body template, final per-persona partials map, frontmatter template), updated the affected JSDoc pipeline lists, added a new builder-level test file proving comment-inertness at each strip point independently, and documented the completed engine contract across template-syntax.md, api-surface.md, constraints.md, data-flows.md, README.md, CHANGELOG.md, and AGENTS.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/builders/persona-builder.ts",
+          "src/builders/frontmatter.ts",
+          "src/engine/postProcessor.ts",
+          "tests/builders/template-whitespace-and-comments.test.ts",
+          "docs/template-syntax.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "README.md",
+          "CHANGELOG.md",
+          "AGENTS.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 665,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:28:19Z",
+          "note": "### Implementation Summary\nWired stripComments() into buildPersona() (loaded body template strip immediately after readFile/normalizeNewlines; a new strippedPersonaPartialsMap built from the final per-persona partials map and used for both rendering and isToolRequirementTriggered()) and into renderFrontmatter() (strip before resolveConditionals). Updated ensureBlankLineBeforeHeadings()'s JSDoc to attribute the remaining blank-line gap solely to partial trimEnd(), since resolveConditionals() no longer contributes to it post-WP-001. Added tests/builders/template-whitespace-and-comments.test.ts covering all three strip points independently (body template, suite/shared/config/plugin-injected partials, frontmatter) plus the {{else}}{{!-- … --}} standalone-else case, using build() against createMinimalSuite() fixtures.\n\n### Verification Summary\n- Tests run: `npm test` (vitest) — full suite plus the new file\n- Static analysis run: `npm run typecheck` (tsc --noEmit)\n- Build run: `npm run build` (tsup, dual CJS+ESM+DTS)\n- Result: PASS — all green, no regressions\n\n### Code Insights\n#### Implementation Decisions\n- [low] (decision) src/builders/persona-builder.ts: Built a separate strippedPersonaPartialsMap rather than stripping personaPartialsMap in place, keeping the strip step visually traceable as its own pipeline stage and preserving access to the raw map.\n- [low] (decision) src/engine/postProcessor.ts: Verified the trimEnd() attribution in src/engine/partials.ts before rewriting ensureBlankLineBeforeHeadings()'s JSDoc, rather than assuming it.\n\n#### Follow-Up Items\nNone beyond what's already captured above — this WP's scope was fully implementation + documentation, no out-of-scope issues surfaced during the work.",
+          "loc": "src/builders/persona-builder.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T16:34:38Z",
+      "completed_at": "2026-09-30T16:36:24Z",
+      "duration_ms": 106000,
+      "summary": [
+        "Full Verification Stack executed against ai-persona-builder: build/typecheck/test all green (36 files, 665 tests, no regressions), npm run build succeeds. Verified stripComments() wiring at all three documented points (loaded body template, final per-persona partials map covering config/shared/suite/plugin-injected partials, frontmatter template) directly in the source, confirmed the new tests/builders/template-whitespace-and-comments.test.ts independently proves each strip point with no resolveConditionals backstop, and cross-checked all documentation deliverables (template-syntax.md, api-surface.md, constraints.md, data-flows.md, README.md, CHANGELOG.md, AGENTS.md) against the implemented behavior. Ran two additional edge-case stress tests against the built dist output (depth-2 nested partial comments, whole-body single-comment template) — both passed cleanly. All acceptance criteria are met; no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 665,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:36:24Z",
+          "note": "No observations beyond what was already captured incrementally via ledger_add_observation during this QA pass (build/test/build results, AC cross-verification, two edge-case stress tests) — implementation and documentation are clean and consistent."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T16:40:13Z",
+      "completed_at": "2026-09-30T16:41:12Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Reviewed src/builders/persona-builder.ts, frontmatter.ts, postProcessor.ts JSDoc, and the new 9-test template-whitespace-and-comments.test.ts (all passing). Independently ran typecheck/test/build — all clean, 665/665 tests. stripComments() is wired at exactly the three documented points, with a defensive separate-copy pattern for the partials map. Documentation deliverables cross-checked and accurate. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-persona-builder/src/builders/persona-builder.ts",
+          "ai-persona-builder/src/builders/frontmatter.ts",
+          "ai-persona-builder/src/engine/postProcessor.ts",
+          "ai-persona-builder/tests/builders/template-whitespace-and-comments.test.ts",
+          "ai-persona-builder/docs/template-syntax.md",
+          "ai-persona-builder/docs/agents/project-manifest/api-surface.md",
+          "ai-persona-builder/docs/agents/project-manifest/constraints.md",
+          "ai-persona-builder/docs/agents/project-manifest/data-flows.md",
+          "ai-persona-builder/README.md",
+          "ai-persona-builder/CHANGELOG.md",
+          "ai-persona-builder/AGENTS.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 665,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:41:12Z",
+          "note": "Architecture: stripping at exactly the three documented points (loaded body template, final per-persona partials map, frontmatter template) with no backstop inside resolveConditionals is the correct call per the plan's rejected-approaches analysis — a backstop would have masked a missing strip point instead of surfacing it as a test failure."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:41:12Z",
+          "note": "Test design: tests/builders/template-whitespace-and-comments.test.ts proves each of the three strip points independently (body template, partials map across all four injection sources, frontmatter) rather than one end-to-end happy-path test, so a regression at any single point fails its own dedicated test instead of being masked by the others passing."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-09-30T16:44:24Z",
+      "completed_at": "2026-09-30T16:45:56Z",
+      "duration_ms": 92000,
+      "summary": [
+        "No version bump performed — package.json version (2.5.1) is intentionally left untouched per CHANGELOG.md's own stated policy (\"the final release version is set by the maintainer at publish time\"); the v3.0.0 (proposed) heading is a shared, incrementally-built section across multiple in-flight WPs (WP-001/WP-004/WP-005/WP-006, with WP-008/WP-009/WP-010 still pending), so bumping now would be premature. Verified the CHANGELOG.md v3.0.0 (proposed) entry already contains this WP's two required bullets (the whitespace fix attribution and the stripComments() wiring bullet), added during implementation and confirmed accurate by QA and code-review — no further changelog-curator delegation needed since no new version heading was opened and the existing entries were independently verified against the diff. No context.yaml present in the repo, so CTX Architect delegation was skipped. No migration guide authored for this WP — the only breaking change in v3.0.0 (validation severity always-fail) was introduced in an earlier WP and is already documented; this WP's stripComments() wiring is fully backwards-compatible with no interface removal. Deployment readiness confirmed: npm run typecheck, npm test (665/665 passed, 36 files), and npm run build (dual CJS+ESM+DTS) all pass cleanly on the current working tree; no debug artifacts or dev-only config in the diff; only files actually touched are the documented implementation/doc files plus the new test file."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-persona-builder/CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T16:45:56Z",
+          "note": "Deferred package.json version bump to the maintainer at final publish time, per CHANGELOG.md's own documented policy for the v3.0.0 (proposed) heading. This WP is not the terminal WP of the plan (WP-008/WP-009/WP-010 remain, some blocked on WP-006's completion) so a version bump now would need to be redone or reconciled anyway."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:45:56Z",
+          "note": "Confirmed CHANGELOG.md v3.0.0 (proposed) entry contains both required bullets for this WP: the resolveConditionals() whitespace-fix attribution and the stripComments() wiring-into-builder bullet covering the loaded body template, final per-persona partials map, and frontmatter template."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T16:45:56Z",
+          "note": "Before the eventual v3.0.0 publish, a migration guide should be authored for the one breaking change already in the changelog (validation severity always-fails builds now, not just in --strict mode) — that change was introduced in an earlier WP in this plan, not WP-006, so it's flagged here for whichever WP or release step finalizes the v3.0.0 cut rather than addressed in this pipeline."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T16:46:35Z",
+      "completed_at": "2026-09-30T16:48:17Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Verified all documentation deliverables for WP-006's stripComments() wiring against the actual implementation diff. Cross-checked docs/template-syntax.md (Whitespace Rules + Comments + Whitespace-and-Line-Handling sections), docs/agents/project-manifest/api-surface.md (resolveConditionals/stripComments entries), constraints.md (Template Syntax table, processing-order line, new Known Limitation 15), data-flows.md (build pipeline and Partials Resolution diagrams), README.md, CHANGELOG.md, and AGENTS.md's Failure Protocol row -- all match the implemented three-strip-point behavior (loaded body template, final per-persona partials map, frontmatter template) with no resolveConditionals backstop. Found and fixed one stale spot the implementation pass missed: api-surface.md's renderFrontmatter() entry still described the old two-step conditionals-then-variables sequence with no mention of the new leading stripComments() step. Searched adjacent user-facing docs (api.md, cli.md, configuration.md, metadata-reference.md, dynamic-partials.md, getting-started.md, building-skills.md, target-differences.md) for stale processing-order or comment-syntax references -- none found; those docs don't describe engine internals. Confirmed data-flows.md's numbered pipeline steps (step 11 references) remain internally consistent after the strip-point insertions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-30T16:47:52Z",
+          "note": "docs/agents/project-manifest/api-surface.md's renderFrontmatter(template, context, filename) entry (Frontmatter Functions section) still said \"applying conditionals then variable substitution\" -- missing the new leading stripComments() step this WP wired in, even though the sibling frontmatter.ts JSDoc and the resolveConditionals()/stripComments() prose just above it in the same file were already updated. Fixed to list all three steps in order.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T16:48:17Z",
+  "last_updated": "2026-09-30T16:48:17Z"
+}

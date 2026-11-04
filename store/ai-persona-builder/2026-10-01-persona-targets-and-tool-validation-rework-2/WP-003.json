@@ -1,0 +1,178 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Shared MCP-dist freshness module",
+  "description": "**Plan Context:** This rework closes the actionable items of the `2026-09-30-persona-targets-and-tool-validation-rework-1` synthesis across `ai-persona-builder` and `ai-insights`, and takes in every deferred and out-of-scope item from that cycle that fits within the blast radius of the work.\n\n**Description:** Create a new shared module exporting `latestMtime`, `isMcpDistStale`, and `ensureMcpDistFresh` with a structured, non-printing, non-exiting result contract, with its own unit test suite using injected `spawn`/`platform` and temp directories. This module replaces the duplicated private copies that WP-005 migrates the existing callers onto.\n\n**Scope:**\n- `ai-insights/scripts/lib/mcp-dist-freshness.js` (new)\n- `ai-insights/scripts/tests/mcp-dist-freshness.test.js` (new)\n\n**Deliverables:**\n- New `mcp-dist-freshness.js` exporting `latestMtime(dir)` (recursive max mtime, `-Infinity` for a missing/unreadable directory), `isMcpDistStale({ srcDir, sentinelFile })`, and `ensureMcpDistFresh({ mcpServerDir, requiredFile, spawn, platform, onBuildStart })` returning `{ ok: true, rebuilt }`, `{ ok: false, reason: 'build-failed', status }`, or `{ ok: false, reason: 'missing-module', file }`\n- The module calls neither `process.exit` nor any `console` method\n- New `mcp-dist-freshness.test.js` covering `latestMtime`, `isMcpDistStale`, and every `ensureMcpDistFresh` branch: fresh (no spawn, no `onBuildStart`), stale (`onBuildStart` called once before `spawn`), the `win32` `npm.cmd`+`shell:true` branch, build-failed status, missing-module, `requiredFile` omitted, and no console writes on any path — plus a source assertion that the module contains no `process.exit` and no `console.`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** One freshness module — six copies of `latestMtime` have already drifted, handling errors differently and using different sentinels; extracting the shared shape gives `ledger-dirs.js` the test seam the synthesis asked for and removes copies a later fix would otherwise have to patch six times. Logic shared, presentation not — the callers' message texts differ, so the module covers only staleness, spawn, the required-module check, and the result, and never prints or exits.\n\n**Rejected Approaches:** Keeping `process.exit` inside the helper, or throwing a typed error — rejected because exiting inside the helper keeps it untestable, and throwing changes the crash behavior of three CLI consumers; a result object matches `build-checks.js`'s existing pattern. Printing through injected `log`/`error` sinks with a `label`, or sharing only `isMcpDistStale`/`latestMtime` — rejected because the callers' texts differ enough (prefixes, \"tool\" vs \"module\", a silent failure in `run-orchestrator.js`) that a printing helper would grow per-caller text options, and sharing only the stale check would leave four `spawnSync` copies and the untested spawn path in `ledger-dirs.js`.\n\n**Notes:** This WP creates the module only; migrating the five existing call sites onto it is WP-005, which depends on this WP — order this WP before WP-005. No scope overlap with WP-001. This WP creates `ai-insights/scripts/tests/mcp-dist-freshness.test.js`; WP-005 extends the same file with caller-level assertions once the call sites are migrated — order this WP's test-file creation before WP-005's extension of it.\n\n**Code Observations:** The established extraction pattern — a shared helper in `scripts/lib/` with a matching `scripts/tests/*.test.js` — is already used by `scripts/lib/claude-cli.js` and `scripts/lib/frontmatter.js` [brief]. The \"structured result, caller owns the exit\" pattern is already used by `scripts/lib/build-checks.js` (`runBuildChecks`/`resolveExitCode`) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "mcp-dist-freshness.js exports latestMtime, isMcpDistStale, and ensureMcpDistFresh with the Approach §3 contract, including optional requiredFile and the onBuildStart hook (AC-11).",
+      "met": true
+    },
+    {
+      "criterion": "The module contains no process.exit call and no console. call (AC-11).",
+      "met": true
+    },
+    {
+      "criterion": "The new test suite passes and exercises every branch listed in the Test Plan, including the Windows spawn branch via injected platform (AC-11).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-01T12:44:06Z",
+      "completed_at": "2026-10-01T12:47:17Z",
+      "duration_ms": 191000,
+      "summary": [
+        "Created ai-insights/scripts/lib/mcp-dist-freshness.js exporting latestMtime (tolerant, -Infinity on missing/unreadable dir), isMcpDistStale({srcDir, sentinelFile}), and ensureMcpDistFresh({mcpServerDir, requiredFile, spawn, platform, onBuildStart}) with the Approach §3 structured-result contract. The module never calls process.exit or any console method. Added scripts/tests/mcp-dist-freshness.test.js exercising latestMtime, isMcpDistStale, and every ensureMcpDistFresh branch (fresh, stale with onBuildStart-before-spawn ordering, win32 npm.cmd+shell:true, build-failed, missing-module, requiredFile omitted, no console writes) plus source-text assertions for the no-process.exit/no-console contract. Full ai-insights scripts test suite passes (335 tests, 23 files)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-insights/scripts/lib/mcp-dist-freshness.js",
+          "ai-insights/scripts/tests/mcp-dist-freshness.test.js"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-01T12:47:17Z",
+          "note": "The module computes srcDir/sentinelFile internally from mcpServerDir rather than taking them as caller-supplied parameters, since every existing caller's src/dist/index.js layout is identical — this keeps the follow-up call-site migration a mechanical substitution.",
+          "loc": "ai-insights/scripts/lib/mcp-dist-freshness.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T12:47:17Z",
+          "note": "No SUBPROCESS_TEST_TIMEOUT_MS used in the new test file, per the plan's note that spawn-stub suites do not qualify for that constant. All 16 tests in the new file pass, and the full scripts suite (335 tests) shows no regressions.",
+          "loc": "ai-insights/scripts/tests/mcp-dist-freshness.test.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-01T12:55:50Z",
+      "completed_at": "2026-10-01T12:56:58Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build/runtime: node --check confirms valid syntax, and the full ai-insights root test suite (355 tests, 24 files) passes clean, including all 16 tests in the new mcp-dist-freshness.test.js file. AC-11 (exports/contract): confirmed latestMtime, isMcpDistStale, and ensureMcpDistFresh match the Approach §3 contract exactly by direct source inspection, including optional requiredFile and the onBuildStart hook. AC-11 (no process.exit/console): grep confirms zero actual call sites (only JSDoc comments mention them), matching the dedicated source-text assertion tests. AC-11 (test coverage): confirmed every required branch is exercised — fresh/stale paths, onBuildStart-before-spawn ordering, win32 npm.cmd+shell:true branch, build-failed, missing-module (present/absent/omitted), and no-console-writes. Edge-case stress testing beyond the Developer's own suite: verified build-failed correctly short-circuits before the missing-module check when both conditions are true simultaneously, and verified the module loads and behaves correctly via plain dynamic ESM import outside the vitest harness."
+      ],
+      "metrics": {
+        "tests_passed": 355,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T12:56:31Z",
+          "note": "Build/runtime check: node --check confirms valid syntax for the new module. Full regression suite (npm test, ai-insights root) passes: 355 tests across 24 files, zero failures. The new mcp-dist-freshness.test.js file alone passes all 16 of its own tests.",
+          "loc": "ai-insights/scripts/lib/mcp-dist-freshness.js, ai-insights/scripts/tests/mcp-dist-freshness.test.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T12:56:48Z",
+          "note": "Edge-case stress test (beyond the Developer's own suite): verified precedence ordering when a stale rebuild fails AND requiredFile is also absent — ensureMcpDistFresh correctly short-circuits on build-failed and never reaches the missing-module check, returning {ok:false, reason:'build-failed', status:5} rather than a conflicting/ambiguous result. Also verified module loads and runs correctly as plain ESM via dynamic import outside the test harness (no hidden dependency on vitest globals).",
+          "loc": "ai-insights/scripts/lib/mcp-dist-freshness.js:ensureMcpDistFresh"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-01T13:00:09Z",
+      "completed_at": "2026-10-01T13:00:43Z",
+      "duration_ms": 34000,
+      "summary": [
+        "Reviewed both new files (mcp-dist-freshness.js, mcp-dist-freshness.test.js). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-insights/scripts/lib/mcp-dist-freshness.js",
+          "ai-insights/scripts/tests/mcp-dist-freshness.test.js"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "architecture",
+          "priority": "medium",
+          "timestamp": "2026-10-01T13:00:43Z",
+          "note": "ensureMcpDistFresh() correctly short-circuits: build-failed is checked and returned before the missing-module check even runs, avoiding an ambiguous combined-failure result. The requiredFile-omitted branch (undefined !== check) correctly skips the missing-module check entirely rather than treating omission as presence. Precedence logic matches the documented Approach §3 contract exactly.",
+          "loc": "ai-insights/scripts/lib/mcp-dist-freshness.js:ensureMcpDistFresh"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T13:00:43Z",
+          "note": "Independently re-ran node --check on the new module and the full mcp-dist-freshness.test.js suite (16 tests) during review — all pass. Verified source contains zero process.exit/console call sites by direct inspection.",
+          "loc": "ai-insights/scripts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-01T13:05:00Z",
+      "completed_at": "2026-10-01T13:06:34Z",
+      "duration_ms": 94000,
+      "summary": [
+        "Code-review found no documentation-forward items, but the WP's new scripts/lib/mcp-dist-freshness.js module was missing from ai-insights' AGENTS.md Root-Level Tooling reference table, which documents every scripts/lib/*.js file (confirmed via sibling ledger-dirs.js/build-checks.js/store-commands.js rows). Added a new table row describing latestMtime/isMcpDistStale/ensureMcpDistFresh, the structured result contract, the no-process.exit/no-console invariant, and a note that call-site migration is deferred to WP-005. Synced the identical row into ai-insights/CLAUDE.md (a generated verbatim copy of AGENTS.md) and ran `node scripts/cli.js ctx-generate` to refresh the .context/ snapshots (agents.md, scripts.md, workspace-structure.md) so they reflect the new module."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "ai-insights/AGENTS.md",
+          "ai-insights/CLAUDE.md",
+          "ai-insights/.context/agents.md",
+          "ai-insights/.context/scripts.md",
+          "ai-insights/.context/workspace-structure.md",
+          "ai-insights/.context/generated-at.txt"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-01T13:06:34Z",
+          "note": "See mid-pipeline observation: new scripts/lib/mcp-dist-freshness.js module added to ai-insights AGENTS.md/CLAUDE.md Root-Level Tooling table and .context/ snapshots regenerated."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-01T13:06:34Z",
+  "last_updated": "2026-10-01T13:06:34Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-01T12:56:58Z",
+      "notes": [
+        "All acceptance criteria independently re-verified, including an extra precedence edge case (build-failed vs missing-module) not covered in the Developer's own suite. No blocking issues found."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-01T13:00:43Z",
+      "notes": [
+        "No blocking issues, no fix-forward edits, no documentation gaps. Module is a clean extraction following the established scripts/lib/ + scripts/tests/ pattern; WP-005 can proceed to migrate call sites onto this module."
+      ]
+    }
+  ]
+}
