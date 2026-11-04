@@ -1,0 +1,267 @@
+{
+  "work_package_id": "WP-001",
+  "title": "JSON-body value source, lazy body resolution & echo truncation",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/API/Parameters/ValueSource/` (new: `ParamValueSourceInterface`, `RequestValueSource`, `JSONBodyValueSource`)\n- `src/classes/Application/API/Parameters/BaseAPIParameter.php`\n- `src/classes/Application/API/Parameters/APIParamManager.php`\n- `src/classes/Application/API/Parameters/Type/{String,Integer,Boolean,JSON,StringList,IDList}Parameter.php`\n- `src/classes/Application/API/Traits/JSONRequestTrait.php`\n- `src/classes/Application/API/Traits/JSONRequestInterface.php`\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` (`rejectRemovedParams()` key source only)\n- `tests/application/assets/classes/TestDriver/API/TestJSONBodyParamsMethod.php` (new fixture)\n- `src/classes/Application/API/OpenAPI/README.md`\n\n**Deliverables:**\n- `ParamValueSourceInterface`/`RequestValueSource`/`JSONBodyValueSource` implemented per Approach §1 (body wins, request fallback, `getKeys()` union)\n- `BaseAPIParameter::setValueSource()`/`getRawRequestValue()`; the six concrete types switched off `getRequestParam()->get()`; `JSONParameter::resolveValue()` accepting a native array\n- `APIParamManager::getValueSource()`, lazily created, injected into every registered parameter except header and reserved parameters\n- `JSONRequestTrait::getRequestData()` made lazy with the audit-cycle-3 re-entry guard (provisional empty collection before the body read, recorded `$unparseableBody`, new `RESPONSE_KEY_ERROR_UNPARSEABLE_BODY`), and `ECHO_MAX_STRING_LENGTH = 512` recursive long-string truncation in `collectRequestErrorData()`\n- `BaseAPIMethod::rejectRemovedParams()` switched to `array_fill_keys($this->manageParams()->getValueSource()->getKeys(), true)`\n- `TestJSONBodyParamsMethod` fixture (`label`, `count`, `flag`, `payload`, `meta`) plus `composer dump-autoload` and a method-index rebuild\n- `ValueSourceTest`, `JSONBodyParamResolutionTest`, `JSONParamTest` (modified), `RemovedParamJSONBodyTest`, `JSONBodyParamsLiveHTTPTest`\n- API README \"JSON body parameters\" bullet and `ValueSource/` folder-table row; Parameters README \"Value sources\" bullet (incl. `getKeys()` as the removed-parameter key source) and its folder-structure row; `testing.md` live-HTTP table row for `JSONBodyParamsLiveHTTPTest`; OpenAPI README note that JSON-body parameters now resolve from the body\n\n**Estimated Complexity:** High\n\n**Rationale:** Resolving parameters from the JSON body is the minimum change that lets a JSON method use typed, validated, documented parameters; without it, `fileContent` would be read outside the parameter system entirely. The query fallback keeps the existing `callApi()` style working for small parameters and keeps both existing JSON test fixtures unchanged. Generic echo truncation (rather than a per-parameter marker) covers every key, registered or not, with no new concept.\n\n**Rejected Approaches:**\n- Reading `getRequestData()` manually in each method instead of a typed parameter — bypasses required-checks, validation codes and OpenAPI documentation, and every future JSON method would repeat it.\n- Body-only resolution, or request-only (status quo) — body-only breaks the current `callApi()` style for small parameters; request-only cannot carry file content.\n- A global/per-method override for the current value source instead of injection at registration — globals break with nested `processReturn()` calls; injection keeps parameters ignorant of methods and is testable with a stub source.\n- An `OpaqueValueParamInterface` marker on registered parameters, or disabling the dev echo for base64 methods — the marker needs a new interface and a key-to-parameter lookup and still misses unregistered keys; disabling the echo loses its debugging value.\n\n**Notes:** The re-entry guard (provisional empty collection assigned before the body is read) must land in the same change as the lazy parse — without it, the development-mode echo recurses on the first unparseable body (audit cycle 3, Major 1). This WP is not split further despite its size: the re-entry guard, the six-type switch and the echo truncation all touch the same `JSONRequestTrait`/`BaseAPIParameter` call chain, and splitting them would separate code that must be reviewed together for the guard's ordering to be verified. `TestJSONBodyParamsMethod` declares a `payload` (`base64File`) field per the plan, but `Base64FileParameter` itself is built in WP-002 — sequence WP-002 directly after this WP, and verify the fixture's `payload` field and the base64 portion of AC-18 (live HTTP) once WP-002's parameter type exists; this WP's own AC 5 only requires the non-base64 fields. `array()` syntax only; `composer dump-autoload` is required after the new `ValueSource/` classes.\n\n**Code Observations:**\n- `BaseAPIParameter::getValue()` resolves a selected value, then a header value, then `resolveValue()` (`Parameters/BaseAPIParameter.php` L230–265) `[brief]`.\n- All six concrete parameter types read the raw value through `getRequestParam()->get()` today, with no shared seam `[brief]`.\n- `JSONRequestTrait` (`L22–45`) holds a private `?ArrayDataCollection $requestData`; `collectRequestData()` parses via `ArrayDataCollection::createFromJSON()` `[brief]`.\n- `BaseAPIMethod::errorResponse()` (L636–640) calls `collectRequestErrorData()` on every error response, and `getRequestBody()` (L492–505) can itself send an error response — this is the re-entry path the guard closes `[brief]`.\n- `RemovedParamCollection::detectUsed(array $requestParams)` (L63) checks `array_key_exists()` against an associative array, so the key list must be turned into a key-indexed array via `array_fill_keys()` `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "For a method implementing JSONRequestInterface, a registered non-header, non-reserved parameter resolves from the JSON body; when the key is absent from the body it falls back to the request; the body value wins when both are present; methods without JSONRequestInterface are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A JSON body that is not valid JSON, or whose top level is not an object, is rejected with 182801 in both process() and processReturn(); an empty body is an empty object. In a development environment the rejection does not re-parse the body, and its error data carries JSONRequest.unparseableBody (the raw body when ≤512 characters, otherwise [N characters truncated]); a subsequent getRequestData() call returns an empty collection without parsing again.",
+      "met": true
+    },
+    {
+      "criterion": "JSONParameter accepts a native JSON object or array from the body, as well as a JSON string.",
+      "met": true
+    },
+    {
+      "criterion": "In development-mode error responses, every echoed string longer than 512 characters, at any nesting depth and whether or not its key is registered, is replaced with [N characters truncated]; strings of 512 characters or fewer are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "Over real HTTP, a JSON body request to TestJSONBodyParamsMethod resolves label/count/flag/meta from the body, with query-string fallback for keys absent from the body.",
+      "met": true
+    },
+    {
+      "criterion": "A declared removed name (addRemovedParam()) sent inside a JSON body is rejected with 183009; a removed name sent in the query string is still rejected for both JSON and non-JSON methods.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T17:40:29Z",
+      "completed_at": "2026-10-16T18:00:49Z",
+      "duration_ms": 1220000,
+      "summary": [
+        "Implemented ParamValueSourceInterface/RequestValueSource/JSONBodyValueSource (new ValueSource/ submodule) with body-wins/request-fallback/getKeys-union semantics.",
+        "Added BaseAPIParameter::setValueSource()/getRawRequestValue() and switched the six concrete parameter types off getRequestParam()->get(); JSONParameter now also accepts a native array.",
+        "Added APIParamManager::getValueSource() (lazy) and injected it into every registered parameter except header and reserved ones.",
+        "Made JSONRequestTrait::getRequestData() lazy with the audit-cycle-3 re-entry guard, added ECHO_MAX_STRING_LENGTH=512 recursive truncation in collectRequestErrorData(), and the new unparseableBody echo path via JSONRequestInterface::RESPONSE_KEY_ERROR_UNPARSEABLE_BODY.",
+        "Switched BaseAPIMethod::rejectRemovedParams() to source its key list from the value source's getKeys().",
+        "Added TestJSONBodyParamsMethod fixture (label/count/flag/meta plus a declared removed param for AC-19); payload/base64File deferred to WP-002 per the WP notes.",
+        "Added ValueSourceTest, JSONBodyParamResolutionTest, RemovedParamJSONBodyTest, JSONBodyParamsLiveHTTPTest, and a native-array case in JSONParamTest.",
+        "Updated API README, Parameters README, OpenAPI README and testing.md documentation.",
+        "Ran composer dump-autoload and let the method index auto-rebuild."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/ValueSource/ParamValueSourceInterface.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "src/classes/Application/API/Parameters/ValueSource/JSONBodyValueSource.php",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/APIParamManager.php",
+          "src/classes/Application/API/Parameters/Type/StringParameter.php",
+          "src/classes/Application/API/Parameters/Type/IntegerParameter.php",
+          "src/classes/Application/API/Parameters/Type/BooleanParameter.php",
+          "src/classes/Application/API/Parameters/Type/JSONParameter.php",
+          "src/classes/Application/API/Parameters/Type/StringListParameter.php",
+          "src/classes/Application/API/Parameters/Type/IDListParameter.php",
+          "src/classes/Application/API/Traits/JSONRequestTrait.php",
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestJSONBodyParamsMethod.php",
+          "tests/AppFrameworkTests/API/Parameters/ValueSourceTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONBodyParamResolutionTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONParamTest.php",
+          "tests/AppFrameworkTests/API/RemovedParamJSONBodyTest.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/OpenAPI/README.md",
+          "docs/agents/project-manifest/testing.md",
+          "tests/application/storage/api/method-index.json"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:00:49Z",
+          "note": "ParamValueSourceInterface uses hasKey()/getRawValue()/getKeys() per plan.md Approach §1 verbatim naming, matching ParameterConverter/ValueSourceTest references in the plan."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:00:49Z",
+          "note": "JSONBodyValueSource re-reads method->getRequestData()->getData() on every call rather than caching locally, since getRequestData() is itself the single lazy/re-entry-guarded parse point."
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:00:49Z",
+          "note": "JSONParameter's class docblock already claimed native-array support before this change existed in code -- a pre-existing doc/code mismatch, now resolved by AC-3."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:00:49Z",
+          "note": "tests/application/storage/api/method-index.json was auto-rebuilt by running the suite (picked up TestJSONBodyParamsMethod) and kept as the WP's method-index-rebuild deliverable."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:00:49Z",
+          "note": "Full regression pass: composer-level phpstan analyse (level 5, full src+tests paths) returned no errors, and the full phpunit suite (1353 tests / 4052 assertions) has zero failures attributable to this change -- the only 7 failures are pre-existing LDAP test-config-file-missing issues unrelated to this WP."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:11:50Z",
+      "completed_at": "2026-10-16T18:15:09Z",
+      "duration_ms": 199000,
+      "summary": [
+        "All 6 AC independently re-verified via code read + live execution, not trusted from Developer narrative. Build clean (composer dump-autoload + composer analyze, 0 errors). Targeted tests (ValueSourceTest, JSONBodyParamResolutionTest, JSONParamTest, RemovedParamJSONBodyTest) pass: 37 tests/75 assertions. Live-HTTP group passes 8/8 tests including the new JSONBodyParamsLiveHTTPTest. Full tests/AppFrameworkTests/API regression: 593 tests/1379 assertions, 0 failures (only pre-existing env warnings/notices). Manually verified via live curl against the real process()/HTTP-400 path (not just processReturn()): unparseable body -> 182801, removed param in body and query string -> 183009, scalar top-level JSON -> 182801, whitespace-only body -> treated as empty object (traced to BaseAPIMethod::getRequestBody()'s trim())."
+      ],
+      "metrics": {
+        "tests_passed": 630,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:15:09Z",
+          "note": "No automated test exercises the unparseable-body-via-process() case directly (only via processReturn() and manual live curl); worth adding to JSONBodyParamsLiveHTTPTest or a dedicated live-HTTP test in a future WP touching this trait."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:19:16Z",
+      "completed_at": "2026-10-16T18:21:28Z",
+      "duration_ms": 132000,
+      "summary": [
+        "Audited 23 changed/added production and test files (ValueSource/ interface+2 implementations, BaseAPIParameter, APIParamManager, the six Type/*Parameter classes, JSONRequestTrait/Interface, BaseAPIMethod's rejectRemovedParams(), the TestJSONBodyParamsMethod fixture, and the README/docs diffs) across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. Key checks: header/auth parameters (API key) are structurally excluded from JSON-body override (APIParamManager::registerParam() skips value-source injection for APIHeaderParameterInterface and reserved params); the dev-mode request echo is double-gated on Application::isDevelEnvironment() and routed through ErrorResponse's dedicated redaction channel; JSON decoding is depth-bounded (512) via the existing AppUtils JSONConverter so the new recursive truncation/shape-check walkers cannot be driven into unbounded recursion; all six parameter types coerce raw values through explicit type checks before use, with no injection sink."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/ValueSource/ParamValueSourceInterface.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "src/classes/Application/API/Parameters/ValueSource/JSONBodyValueSource.php",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/APIParamManager.php",
+          "src/classes/Application/API/Parameters/Type/StringParameter.php",
+          "src/classes/Application/API/Parameters/Type/IntegerParameter.php",
+          "src/classes/Application/API/Parameters/Type/BooleanParameter.php",
+          "src/classes/Application/API/Parameters/Type/JSONParameter.php",
+          "src/classes/Application/API/Parameters/Type/StringListParameter.php",
+          "src/classes/Application/API/Parameters/Type/IDListParameter.php",
+          "src/classes/Application/API/Traits/JSONRequestTrait.php",
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "src/classes/Application/API/Parameters/Removed/RemovedParamCollection.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "tests/application/assets/classes/TestDriver/API/TestJSONBodyParamsMethod.php",
+          "tests/AppFrameworkTests/API/Parameters/ValueSourceTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONBodyParamResolutionTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONParamTest.php",
+          "tests/AppFrameworkTests/API/RemovedParamJSONBodyTest.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/OpenAPI/README.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:21:28Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:23:24Z",
+      "completed_at": "2026-10-16T18:25:11Z",
+      "duration_ms": 107000,
+      "summary": [
+        "Reviewed all 24 modified/added files (ValueSource/ trio, BaseAPIParameter, APIParamManager, six Type/*Parameter classes, JSONRequestTrait/Interface, BaseAPIMethod's rejectRemovedParams()/getRequestBody(), TestJSONBodyParamsMethod fixture, READMEs). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The ValueSource strategy seam is clean composition over caching; the re-entry guard in JSONRequestTrait::getRequestData() is correctly ordered (provisional empty collection assigned before the body is read) and verified safe since ErrorResponse::send()/Application::exit() are typed `never` and guaranteed-terminating, so the post-catch possibly-undefined $decoded path is unreachable. All six parameter types consistently switched to getRawRequestValue() with no behavioral drift. Documentation deliverables (API/Parameters/OpenAPI READMEs) are present and accurate. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/ValueSource/ParamValueSourceInterface.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "src/classes/Application/API/Parameters/ValueSource/JSONBodyValueSource.php",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/APIParamManager.php",
+          "src/classes/Application/API/Parameters/Type/StringParameter.php",
+          "src/classes/Application/API/Parameters/Type/IntegerParameter.php",
+          "src/classes/Application/API/Parameters/Type/BooleanParameter.php",
+          "src/classes/Application/API/Parameters/Type/JSONParameter.php",
+          "src/classes/Application/API/Parameters/Type/StringListParameter.php",
+          "src/classes/Application/API/Parameters/Type/IDListParameter.php",
+          "src/classes/Application/API/Traits/JSONRequestTrait.php",
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestJSONBodyParamsMethod.php",
+          "tests/AppFrameworkTests/API/Parameters/ValueSourceTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONBodyParamResolutionTest.php",
+          "tests/AppFrameworkTests/API/Parameters/JSONParamTest.php",
+          "tests/AppFrameworkTests/API/RemovedParamJSONBodyTest.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/OpenAPI/README.md",
+          "docs/agents/project-manifest/testing.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:25:11Z",
+          "note": "No blocking, fix-forward, or documentation-forward findings — code quality, architecture, and documentation are all sound across the reviewed files."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:27:13Z",
+      "completed_at": "2026-10-16T18:28:01Z",
+      "duration_ms": 48000,
+      "summary": [
+        "Verified documentation already reflects WP-001's implementation accurately — no further edits needed. The implementation pipeline updated API/README.md (\"JSON body parameters\" bullet, ValueSource/ folder-table row), Parameters/README.md (\"Value sources\" bullet, ValueSource/ folder-table row), OpenAPI/README.md (ParameterConverter resolution note), and testing.md (JSONBodyParamsLiveHTTPTest live-HTTP table row) during the implementation stage. Cross-checked each against the current code (JSONRequestTrait::getRequestData() lazy/re-entry-guard, the six parameter types' getRawRequestValue() seam, JSONBodyValueSource/RequestValueSource semantics, rejectRemovedParams()'s getKeys() source, and JSONParameter's native-array acceptance) — all descriptions match. No code-review documentation-forward items were raised (0 for this WP). No gaps found in adjacent docs (module-glossary.md, modules-overview.md)."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:27:49Z",
+          "note": "No documentation observations — adjacent documentation (API/README.md, Parameters/README.md, OpenAPI/README.md, testing.md, module-glossary.md) is current and consistent with the implementation. The implementation pipeline already updated all four narrative docs accurately (JSON body parameters section, ValueSource folder-table rows, live-HTTP test table row); verified each against the actual code (JSONRequestTrait, ValueSource classes, JSONParameter docblock) and found no drift."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T18:28:01Z",
+  "last_updated": "2026-10-16T18:28:01Z"
+}

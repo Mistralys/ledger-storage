@@ -1,0 +1,223 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Request Body Reader",
+  "description": "**Description:** Adds a standalone, unit-testable `RequestBodyReader` that reads the raw request body under a byte ceiling, detecting an over-ceiling body, a body PHP silently discarded via `post_max_size`, and a read failure, each as a distinct internal exception.\n\n**Scope:**\n- `src/classes/Application/API/Request/RequestBodyReader.php` (new)\n- `src/classes/Application/API/Request/RequestBodyException.php` (new)\n- `src/classes/Application/API/module-context.yaml` (keyword entry)\n\n**Deliverables:**\n- `RequestBodyReader` (namespace `Application\\API\\Request`): `__construct(int $maxBytes, ?int $declaredLength=null, string $streamURI='php://input')`, `static fromGlobals(int $maxBytes)`, `read() : string`, `getMaxBytes()`, `getDeclaredLength()`\n- `RequestBodyException` extends `Application\\API\\APIException` with `ERROR_BODY_TOO_LARGE = 59213012`, `ERROR_BODY_DISCARDED = 59213013`, `ERROR_BODY_READ_FAILED = 59213014`\n- `tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php` (new)\n- `composer dump-autoload` run after adding the new class files\n- An `API/module-context.yaml` keyword entry for `RequestBodyReader`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A separate, dependency-light class makes the ceiling testable with a temp-file stream URI and an explicit declared length, without HTTP and without buffering a real oversized payload. It is also the designated seam for any future non-JSON body ingress (e.g. raw uploads).\n\n**Rejected Approaches:** Relying on `post_max_size` alone was rejected because it gives no clear client-facing error and needs php.ini access. Checking the size only after `JSONRequestTrait::getRequestData()` has already read and JSON-decoded the body was rejected because the body is already fully buffered by then. A web-server-level `LimitRequestBody` only was rejected because it cannot be shipped by a library. Reading with a bounded length in PHP itself needs no environment change and bounds memory directly.\n\n**Notes:** This class has no caller yet in this WP — WP-004 wires it into `BaseAPIMethod::getRequestBody()` and must be sequenced after this WP. The exception is internal only; it never reaches a client, since the wiring WP converts it to a client-facing error response.\n\n**Code Observations:**\n- [brief] `APIException.php` defines codes up to `59213010`; `APICacheException.php` reuses `59213010` and defines `59213011` — grep-verified `59213012`+ is free in `src/`.\n- [brief] `Connectors/ResponseCode.php` L55 already defines `HTTP_REQUEST_ENTITY_TOO_LARGE = 413`, needed by the consumer WP but not by this one.\n- [brief] No existing API sub-folder covers request ingress (`Admin, BaseMethods, Cache, Clients, Collection, Connector, Documentation, Events, Groups, OpenAPI, Parameters, Response, Traits, User, Utilities, Versioning`); `Request/` is a new, uncontested folder name, and `module-context.yaml`'s `architecture-core` sources `./` without excluding it.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "read() rejects a declared length above the ceiling without opening the stream (plan AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "read() rejects a stream longer than the ceiling after buffering at most maxBytes + 1 bytes (plan AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "read() reports an empty read ('') with a positive declared length as discarded, and an unreadable stream as a read failure, with no PHP warning surfacing (plan AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "read() returns the body unchanged, untrimmed, when within the ceiling.",
+      "met": true
+    },
+    {
+      "criterion": "RequestBodyReaderTest passes: test_declaredLengthAboveCeilingThrowsWithoutReading, test_streamLongerThanCeilingThrows, test_emptyStreamWithDeclaredLengthIsDiscarded, test_bodyWithinCeilingIsReturnedUntrimmed, test_emptyBodyWithoutDeclaredLengthIsEmptyString, test_unreadableStreamThrowsReadFailed, test_fromGlobalsParsesContentLength.",
+      "met": true
+    },
+    {
+      "criterion": "59213012–59213014 do not collide with any existing APIException/APICacheException code (verified: 59213001–59213011 are taken; 59213012+ is free).",
+      "met": true
+    },
+    {
+      "criterion": "composer dump-autoload has been run and the new classes autoload correctly.",
+      "met": true
+    },
+    {
+      "criterion": "src/classes/Application/API/module-context.yaml carries a keyword entry naming RequestBodyReader.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:03:15Z",
+      "completed_at": "2026-10-19T10:07:03Z",
+      "duration_ms": 228000,
+      "summary": [
+        "Implemented RequestBodyReader and RequestBodyException in a new Application/API/Request namespace, per plan Approach B: read() enforces a byte ceiling via a declared-length short-circuit, a maxBytes+1 bounded file_get_contents, a post-read length check, and a post_max_size discard check, in that order, with no caller wired yet (reserved for the dependent WP). Added fromGlobals() for Content-Length parsing, a unit test suite exercising every branch with a temp-file stream, the module-context.yaml keyword entry, and ran composer dump-autoload."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/Request/RequestBodyException.php",
+          "src/classes/Application/API/module-context.yaml",
+          "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 7,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:07:03Z",
+          "note": "### Implementation Summary\nAdded RequestBodyReader and RequestBodyException (namespace Application\\API\\Request), following plan Approach B exactly: a declared-length ceiling short-circuit, a maxBytes+1 bounded file_get_contents with suppressed warning, an actual-length ceiling check, and a post_max_size discard check, returning the body untrimmed. fromGlobals() parses $_SERVER['CONTENT_LENGTH'] into an int or null. No caller is wired in this WP (reserved for the dependent WP per the plan's sequencing note).\n\n### Verification Summary\n- Tests run: tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php (all passing); tests/AppFrameworkTests/API (full subtree regression, no new failures — pre-existing tmp-dir cleanup warnings in BuildPipelineTest are unrelated)\n- Static analysis run: php -l on all new files; vendor/bin/phpstan analyse (full project run) — OK, no errors\n- Result: PASS\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) src/classes/Application/API/Request/RequestBodyException.php: Extends APIException directly (not APICacheException), mirroring the Cache subpackage's own exception class pattern — each subpackage owns its exception subclass off the shared base.\n- [low] (decision) src/classes/Application/API/Request/RequestBodyReader.php: parseContentLength() accepts both string and int $_SERVER inputs (real SAPIs supply strings; the int branch keeps the helper safe for synthetic/test superglobals), treating anything non-digit as unknown (null) rather than throwing, matching the plan's spec.\n\n#### Follow-Up Items\n- [low] (improvement) tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php: The unreadable-stream test's error handler checks error_reporting() & $errno before flagging a warning, correctly telling a suppressed @-operator warning apart from one that would actually surface — worth reusing as a pattern in any future test asserting 'no warning leaked' around suppressed I/O."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:07:18Z",
+      "completed_at": "2026-10-19T10:09:12Z",
+      "duration_ms": 114000,
+      "summary": [
+        "All 8 AC independently verified. Build/runtime: php -l clean on all 3 files, composer dump-autoload succeeded, fresh phpstan analyse 0 errors. AC verification: ran the committed RequestBodyReaderTest live (7/7 passing, 13 assertions) covering every required scenario (declared-length-above-ceiling, stream-longer-than-ceiling, empty-with-declared-length discard, within-ceiling untrimmed return, empty-without-declared-length, unreadable-stream read-failure with no leaked PHP warning, fromGlobals Content-Length parsing). Grep-confirmed 59213012-59213014 are free (APIException tops out at 59213010, APICacheException reuses 59213010 and adds 59213011). Confirmed module-context.yaml carries the RequestBodyReader keyword entry. Regression: full tests/AppFrameworkTests/API subtree (635 tests/1482 assertions) 0 failures; pre-existing warnings/notices unrelated to this WP. Edge-case stress test: wrote and ran a disposable scratch PHPUnit test (6/6 passing, deleted after verification) covering exact-boundary declaredLength==maxBytes and streamLength==maxBytes (no throw), declaredLength=0 with empty stream (not discarded), maxBytes=0 with non-empty stream (throws TOO_LARGE), negative declaredLength (falls through correctly), and declaredLength one byte above ceiling (never opens stream) — all correct, no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 643,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:09:12Z",
+          "note": "No defects found. Committed test suite lacks exact-boundary (declaredLength==maxBytes, streamLength==maxBytes, maxBytes=0, declaredLength=0) coverage; independently verified correct behavior via a disposable scratch test (deleted after use). Recommend adding these as committed boundary tests in a future hardening pass — non-blocking.",
+          "loc": "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:10:13Z",
+      "completed_at": "2026-10-19T10:11:30Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Audited 4 files (RequestBodyReader.php, RequestBodyException.php, module-context.yaml, RequestBodyReaderTest.php) across all 14 areas. No Critical, High, or Medium verdict-affecting findings. Security sign-off: PASS. Three non-blocking observations recorded (SSRF-adjacent $streamURI design note for the future WP-004 caller, missing audit-trail on ceiling rejections, and confirmation that the remaining 11 areas have no surface in this WP)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/Request/RequestBodyException.php",
+          "src/classes/Application/API/module-context.yaml",
+          "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:11:30Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. This is a self-contained, dependency-light byte-ceiling reader with no live caller yet (reserved for WP-004). Exception codes (59213012-59213014) independently re-verified collision-free against APIException/APICacheException. Non-blocking observations recorded via ledger_add_observation: (1) medium - the public $streamURI constructor parameter is an SSRF-adjacent design risk once WP-004 wires a caller, flagged for that WP's own audit; (2) low - no audit-trail emission on oversized/discarded-body rejection; (3) info - confirmation sweep of the remaining 11 areas found no surface in these files."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:14:12Z",
+      "completed_at": "2026-10-19T10:15:12Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Reviewed 4 files (RequestBodyReader.php, RequestBodyException.php, module-context.yaml, RequestBodyReaderTest.php). 0 Blocking, 1 Fix-Forward applied, 0 Documentation-Forward. The ceiling-check ordering is a clean, dependency-light pattern; code is well-documented, readable, and matches existing project conventions (exception subclassing, module-context keyword format, test structure). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyException.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:15:12Z",
+          "note": "RequestBodyException.php class docblock stated as settled fact that BaseAPIMethod::getRequestBody() is 'the sole caller', but per this WP's own notes no caller is wired yet (WP-004 adds it). Reworded to describe it as the intended future caller rather than an existing one. Purely a docblock wording change, no behavior altered."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:15:12Z",
+          "note": "RequestBodyReader.php: the maxBytes+1 bounded read and three-stage ceiling/discard/read-failure check ordering is a strong, reusable pattern for any future raw-input reader (noted as a gold-nugget observation)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:16:35Z",
+      "completed_at": "2026-10-19T10:17:57Z",
+      "duration_ms": 82000,
+      "summary": [
+        "Gap analysis found the API module README.md's 'Folder Structure' table omitted the new Request/ directory added by this WP. Added a row documenting RequestBodyReader/RequestBodyException and its no-caller-yet status. No reviewer documentation-forward items were present for this WP. Delegated CTX regeneration to ctx-architect (repo is CTX-enabled); composer build-docs regenerated all .context/ output, confirming architecture-core.md, overview.md, and file-structure.md under modules/api/ now reflect the new classes and the updated README table. No module-context.yaml config change was needed (Request/ was already unexcluded)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/README.md",
+          ".context/framework-core-system-overview.md",
+          ".context/framework-file-structure.md",
+          ".context/generated-at.txt",
+          ".context/modules/api/architecture-base-method.md",
+          ".context/modules/api/architecture-core.md",
+          ".context/modules/api/file-structure.md",
+          ".context/modules/api/overview.md",
+          ".context/modules/api/parameters/architecture-core.md",
+          ".context/modules/api/parameters/architecture-supporting.md",
+          ".context/modules/api/parameters/architecture-types.md",
+          ".context/modules/api/parameters/architecture-validation.md",
+          ".context/modules/api/parameters/file-structure.md",
+          ".context/modules/api/parameters/overview.md",
+          ".context/modules/api/parameters/architecture-removed.md",
+          ".context/modules/openapi/architecture-core.md",
+          ".context/modules/openapi/overview.md",
+          ".context/modules/media/overview.md",
+          ".context/modules/media/architecture-core.md",
+          ".context/modules/media/architecture-api.md",
+          ".context/modules/media/file-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:17:57Z",
+          "note": "No further documentation observations beyond the Request/ folder table gap already fixed and recorded via ledger_add_observation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T10:17:57Z",
+  "last_updated": "2026-10-19T10:17:57Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-19T10:11:30Z",
+      "notes": [
+        "WP-003 is a self-contained reader with no caller wired yet. WP-004 (wiring into BaseAPIMethod::getRequestBody()) will introduce the first live caller — when that WP reaches security audit, explicitly verify: (1) $streamURI is never populated from request-derived data (only fromGlobals()/'php://input'); (2) whether WP-004 adds any logging on rejected oversized/discarded bodies."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Effective request-body ceiling (`post_max_size` awareness)",
+  "description": "**Plan Context:** This plan closes the follow-up items from rework-1's synthesis — the `DocumentTrait` thumbnail-size defect, the `post_max_size` gap in the request-body ceiling, missing rejection logging, two test coverage gaps, and documentation fixes — building on rework-1's uncommitted implementation for the unreleased v7.7.0 release.\n\n**Description:** Adds a pure static helper that resolves the lower of the framework's configured ceiling and the server's `post_max_size`, and applies it in the default request-body reader factory, so the reported `maxRequestBodySize` reflects the limit that actually applies.\n\n**Scope:**\n- `src/classes/Application/API/Request/RequestBodyReader.php` (new `resolveEffectiveCeiling()`; `fromGlobals()` docblock only)\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` (`createRequestBodyReader()`)\n- `tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php` (new resolver tests, `test_fromGlobalsUsesCeilingAsGiven`)\n- `tests/AppFrameworkTests/API/RequestBodyCeilingTest.php` (`test_defaultReaderUsesBootedCeiling`)\n\n**Deliverables:**\n- New `public static function resolveEffectiveCeiling(int $configuredCeiling, string|false $postMaxSize) : int` on `RequestBodyReader`: a format guard (`/^\\s*\\d+\\s*[kmg]?\\s*$/i`) before `ini_parse_quantity()`, a `$serverLimit <= 0` fallback, `min($configuredCeiling, $serverLimit)` otherwise, with an inline comment recording the deliberate failure direction.\n- `RequestBodyReader::fromGlobals()` left behaviorally and signature-wise unchanged, with one added docblock sentence pointing callers wanting the server-aware limit to `resolveEffectiveCeiling()` first.\n- `BaseAPIMethod::createRequestBodyReader()` updated to call `RequestBodyReader::fromGlobals(RequestBodyReader::resolveEffectiveCeiling(AppConfig::getAPIMaxRequestBodySize(), ini_get('post_max_size')))`, with an updated docblock.\n- `RequestBodyCeilingTest::test_defaultReaderUsesBootedCeiling()` updated to expect the resolved effective ceiling.\n- New tests: `test_resolveEffectiveCeilingTakesLowerServerLimit`, `test_resolveEffectiveCeilingKeepsConfiguredWhenServerLimitIsHigher`, `test_resolveEffectiveCeilingIgnoresUnusableValues`, `test_fromGlobalsUsesCeilingAsGiven`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The client's only actionable datum on a 413 is \"send at most `maxRequestBodySize` bytes\"; if that number is the framework ceiling while the server enforces a lower `post_max_size`, a client that shrinks to fit still fails. The ceiling is resolved in `createRequestBodyReader()` — the existing overridable seam that already chooses `AppConfig::getAPIMaxRequestBodySize()` — rather than in `fromGlobals()`, so the factory keeps owning ceiling policy and `RequestBodyReader` stays a dependency-free mechanism whose existing callers and contract are undisturbed.\n\n**Rejected Approaches:**\n- Only fix the DISCARDED message, without capping the reported limit — rejected: the client is still told a limit it cannot reach.\n- Add a separate `serverPostMaxSize` data key — rejected: makes clients compute the minimum themselves instead of the framework doing it.\n- Have `AppConfig` warn at boot when `post_max_size` is below the ceiling — rejected: warns operators but not API clients, and adds boot-time I/O to every request.\n- Resolve the ceiling inside `RequestBodyReader::fromGlobals()`, renaming its parameter — rejected: changes the meaning of an existing parameter with no type-level signal and moves policy into the I/O class.\n- Resolve the ceiling via a sibling getter on `AppConfig` next to `deriveAPIMaxRequestBodySize()` — rejected: puts a per-request `ini_get()` read into boot-time configuration state.\n- Parse `post_max_size` via `UploadFileSizeInfo::getFileSize()` or `ConvertHelper::size2bytes()` — rejected: the former also folds in the irrelevant `upload_max_filesize` and caches statically; the latter targets \"50 MB\"-style notation, not ini shorthand. The native `ini_parse_quantity()` (PHP 8.2+; project requires 8.4+) is exact for ini values.\n\n**Notes:** The plan recommends WP-002 be completed first so its boundary tests pin `RequestBodyReader::read()`'s current behavior ahead of this ceiling change; this is an ordering preference for the Dependency Sequencer. `AppConfig::getAPIMaxRequestBodySize()` keeps its existing meaning and is not changed. Error codes 182801/182802, HTTP 413, and the `maxRequestBodySize` key name are a published contract and stay unchanged (constraint). Scope overlap: WP-002 also edits `RequestBodyReaderTest.php` (its disjoint `// region: Exact boundaries` group, versus this WP's resolver-test region); WP-004 also edits `BaseAPIMethod.php` (its `handleRequestBodyException()` method, disjoint from this WP's `createRequestBodyReader()`) and `RequestBodyCeilingTest.php` (disjoint test methods), after this WP lands.\n\n**Code Observations:**\n- `ini_get('post_max_size')` on the local CLI returns `\"8M\"`, and `ini_parse_quantity(\"8M\")` returns `8388608`; the function emits `E_WARNING` on malformed input, which the format guard avoids.\n- `AppConfig::getAPIMaxRequestBodySize()` default is 15,029,589 bytes.\n- `BaseAPIMethod::createRequestBodyReader()` is the sole production caller of `RequestBodyReader::fromGlobals()`; the only other callers are `RequestBodyReaderTest::test_fromGlobalsParsesContentLength()` and a reference in `src/classes/Application/API/README.md` L107.\n- `RequestBodyReader::fromGlobals()` docblock currently documents `$maxBytes` as \"The byte ceiling\" and passes it straight to the constructor.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Against a configured ceiling of 15,029,589: resolveEffectiveCeiling(15029589, '8M') = 8,388,608; '512K' = 524,288; '1048576' = 1,048,576 (server limit lower in each case).",
+      "met": true
+    },
+    {
+      "criterion": "resolveEffectiveCeiling(15029589, '1G') = 15,029,589 (server limit higher, so the configured ceiling applies).",
+      "met": true
+    },
+    {
+      "criterion": "resolveEffectiveCeiling() returns the configured ceiling unchanged for false, '', '0', 'abc', '-1', and '8 MB', with no PHP warning surfaced — verified using the existing error_reporting() & $errno handler pattern.",
+      "met": true
+    },
+    {
+      "criterion": "The default BaseAPIMethod::createRequestBodyReader()'s reader has getMaxBytes() equal to resolveEffectiveCeiling(AppConfig::getAPIMaxRequestBodySize(), ini_get('post_max_size')), confirmed via exposeCreateRequestBodyReader() in the updated test_defaultReaderUsesBootedCeiling.",
+      "met": true
+    },
+    {
+      "criterion": "RequestBodyReader::fromGlobals($n)->getMaxBytes() equals $n regardless of post_max_size, confirmed by test_fromGlobalsUsesCeilingAsGiven.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T12:50:29Z",
+      "completed_at": "2026-10-19T12:52:20Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Added RequestBodyReader::resolveEffectiveCeiling(), a pure static helper resolving the lower of the configured ceiling and the server's post_max_size (with a regex format guard before ini_parse_quantity() and a non-positive-result fallback), and wired it into BaseAPIMethod::createRequestBodyReader() so the reported maxRequestBodySize is a limit the client can actually reach. fromGlobals() is unchanged behaviorally, only its docblock was extended. Updated RequestBodyCeilingTest's default-ceiling assertion and added resolver/fromGlobals regression tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 22,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-19T12:52:20Z",
+          "note": "resolveEffectiveCeiling() treats any unparseable or non-positive post_max_size as \"no server limit known\" and falls back to the configured ceiling, per WP rationale: never report a lower limit than intended from a misread value.",
+          "loc": "src/classes/Application/API/Request/RequestBodyReader.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T12:52:20Z",
+          "note": "createRequestBodyReader() docblock updated to describe the new effective-ceiling resolution; fromGlobals() docblock extended to point callers at resolveEffectiveCeiling() without changing its own signature or behavior.",
+          "loc": "src/classes/Application/API/BaseMethods/BaseAPIMethod.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T12:55:01Z",
+      "completed_at": "2026-10-19T12:55:54Z",
+      "duration_ms": 53000,
+      "summary": [
+        "All 5 AC independently verified. Ran tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php + RequestBodyCeilingTest.php directly: 22/22 passing, 45 assertions, covering resolveEffectiveCeiling()'s lower-server-limit, higher-server-limit, and unusable-value-fallback branches, plus fromGlobals()'s unchanged ceiling-as-given behavior and createRequestBodyReader()'s new effective-ceiling wiring. Diffed BaseAPIMethod.php and RequestBodyCeilingTest.php against base commit and confirmed the change exactly matches the WP's specified deliverable (createRequestBodyReader() now wraps fromGlobals() in resolveEffectiveCeiling(); fromGlobals() itself is behaviorally untouched). Verified locally that ini_get('post_max_size') returns '8M' (8388608), genuinely lower than AppConfig's default 15029589 ceiling, so test_defaultReaderUsesBootedCeiling exercises the real server-limit-wins branch rather than a trivial match. composer analyze on all 4 touched files: 0 errors. Disposable scratch probe confirmed correct behavior for cases outside the committed suite (lowercase unit, whitespace padding, zero-with-unit) with no PHP warnings. Full tests/AppFrameworkTests/API regression: 650/650 passing, matching the WP-002 baseline (no regression)."
+      ],
+      "metrics": {
+        "tests_passed": 672,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T12:55:54Z",
+          "note": "No blocking observations — implementation cleanly matches the WP's design, including the deliberate fail-safe direction (never report a lower limit than the real configured ceiling on a misread post_max_size value)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:00:16Z",
+      "completed_at": "2026-10-19T13:01:12Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Audited 2 production files (RequestBodyReader.php, BaseAPIMethod.php) and their 2 test files across all 14 audit areas. The change is a narrow, pure-function addition (resolveEffectiveCeiling()) with no new injection, authz, SSRF, or dependency surface — it only reads server-side ini config and a caller-supplied int, and strictly tightens (never loosens) the reported request-body ceiling. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:01:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two Low/Info observations recorded via ledger_add_observation: (1) confirmation of no new attack surface from the pure resolveEffectiveCeiling() helper; (2) carryover A09 logging gap (pre-existing, not introduced by this WP) on the 182802/413 rejection path."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:01:40Z",
+      "completed_at": "2026-10-19T13:02:43Z",
+      "duration_ms": 63000,
+      "summary": [
+        "Reviewed 4 files (RequestBodyReader.php, BaseAPIMethod.php, RequestBodyReaderTest.php, RequestBodyCeilingTest.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The implementation matches the WP's deliverables exactly: resolveEffectiveCeiling() is a pure, well-documented static helper with a correct regex format guard ahead of ini_parse_quantity(), a sound non-positive fallback, and an explicit docblock statement of its deliberate fail-safe direction; fromGlobals() is untouched behaviorally, only its docblock gained a pointer comment; createRequestBodyReader() wiring is a minimal one-line composition change. Test coverage is thorough and matches every AC verbatim (lower/higher server limit, six distinct unusable-value cases wrapped in a warning-detecting error handler, and the fromGlobals()-ceiling-as-given regression). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/Request/RequestBodyReaderTest.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:02:43Z",
+          "note": "No Fix-Forward or Documentation-Forward items identified — the implementation's docblocks already thoroughly explain the resolution policy, failure direction, and the fromGlobals()/resolveEffectiveCeiling() division of responsibility."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:03:07Z",
+      "completed_at": "2026-10-19T13:05:30Z",
+      "duration_ms": 143000,
+      "summary": [
+        "No documentation changes made in this pass. The WP's docblock updates (fromGlobals() pointer sentence, createRequestBodyReader() docblock) were already written during implementation and verified accurate by code-review (0 Documentation-Forward items). Narrative docs (src/classes/Application/API/README.md \"Request body ceiling\" and src/classes/Application/Media/API/README.md \"post_max_size guidance\") are explicitly batched into the plan's step 8 / WP-007, which depends on WP-004 and WP-005 landing first since those WPs change the discarded-body message and add logging — both also described in the same sections. Drafted and then reverted edits to those two files for this reason; see comments."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-19T13:05:30Z",
+          "note": "Reverted a premature edit to src/classes/Application/API/README.md and src/classes/Application/Media/API/README.md after discovering the plan explicitly batches these sections into WP-007 (depends on WP-004/WP-005, not yet landed). Left as no-op; WP-007 should cover both README sections together with the discarded-body message and logging changes."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T13:05:30Z",
+  "last_updated": "2026-10-19T13:05:30Z"
+}

@@ -1,0 +1,158 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Removed-Parameter Declaration Types & Manager Wiring",
+  "description": "**Plan Context:** Add a framework-level removed-parameter declaration to the API module so a method can declare request parameter names it has removed, and have the framework reject requests that use them, instead of applications hand-writing guards.\n\n**Scope:**\n- `src/classes/Application/API/Parameters/Removed/` (new sub-folder)\n- `src/classes/Application/API/Parameters/APIParamManager.php`\n- `src/classes/Application/API/Parameters/APIParameterException.php`\n- `src/classes/Application/API/Parameters/README.md`\n- `src/classes/Application/API/Parameters/module-context.yaml`\n\n**Deliverables:**\n- `RemovedParameter.php`: immutable-name value object with `setReplacement()`, `setRemovedSince()`, `setNote()`, `getErrorMessage()`, `toArray()` (with `KEY_*` constants), and the `INVALID_NAME_CHARACTERS` denylist (`.`, space, `[`, NUL) enforced eagerly in the constructor and `setReplacement()`.\n- `RemovedParamCollection.php`: `add()`, `has()`, `getAll()` (sorted by name), `isEmpty()`, `detectUsed(array $requestParams)` (pure, `array_key_exists`-based), `toArray()`.\n- `APIParamManager::addRemovedParam(string $name) : RemovedParameter` and `getRemovedParams() : RemovedParamCollection`, both gated by `requireNotValidated()`; `addRemovedParam()` rejects reserved and already-registered names; `registerParam()` additionally rejects a name already declared removed.\n- New `APIParameterException` constants: `ERROR_REMOVED_PARAM_IS_REGISTERED = 183107`, `ERROR_REMOVED_PARAM_RESERVED_NAME = 183108`, `ERROR_REMOVED_PARAM_ALREADY_DECLARED = 183109`, `ERROR_INVALID_REMOVED_PARAM_CONFIG = 183110`.\n- `tests/AppFrameworkTests/API/Parameters/RemovedParameterTest.php` (new).\n- `tests/AppFrameworkTests/API/Parameters/RemovedParamManagerTest.php` (new).\n- `Parameters/README.md` Key Concepts bullet \"Removed Parameters\" and a Folder Structure row for `Removed/`.\n- `Parameters/module-context.yaml`: `Removed/` added to the core document's `excludePatterns`, a new `modules/api/parameters/architecture-removed.md` document, and the keyword/description update.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The collection owns storage, conflict lookups, detection, and serialization as a dedicated type so `APIParamManager` does not grow a fourth responsibility; this also gives the value object a named growth path (e.g. a future value-alias mode). Declaring through the param manager reuses the one place every consumer (lifecycle, OpenAPI converters, HTML template) already reaches `APIMethodInterface::manageParams()` through, adding no interface method.\n\n**Rejected Approaches:** A new `getRemovedParameters()` method on `APIMethodInterface` was rejected because it breaks every interface implementer and test double. Registering removed names as pseudo-parameters through `registerParam()` was rejected because it would make them show up in parameter lists, validation, and OpenAPI `parameters`. A PHP attribute on the method class was rejected because it keeps the declaration away from `init()`, where every other parameter concern lives, and needs reflection. For the name-format rule, a non-empty-check-only approach was rejected because a declaration like `legacy.flag` would silently never fire (the exact failure class this feature exists to remove); normalising the declared name the way PHP does was rejected because detection and the error message would then disagree on the name and would also catch clients legitimately sending `legacy_flag`; a strict allowlist (`^[A-Za-z0-9_-]+$`) was rejected as stricter than anything active parameters enforce.\n\n**Notes:** Must land before WP-002 (lifecycle step consumes `addRemovedParam()`/`RemovedParamCollection`) and WP-003 (OpenAPI converters read `getRemovedParams()`). New classes require `composer dump-autoload` per the classmap-autoloading constraint. `183105` is a historical gap in `APIParameterException` and must not be reused — new codes continue at `183107`. Active parameter names remain unvalidated for format (deliberately out of scope per the plan's Structural Improvements table, to avoid a breaking change on existing `init()` code).\n\n**Code Observations:**\n- `src/classes/Application/API/Parameters/APIParamManager.php` L32–L216: `registerParam()` (L63–L95) rejects reserved names and duplicates; `requireNotValidated()` (L97–L112) throws `APIException::ERROR_CANNOT_MODIFY_AFTER_VALIDATION` [brief].\n- `src/classes/Application/API/Parameters/APIParameterException.php` L9–L16: existing codes `183101`–`183106` with a gap at `183105` [brief].\n- `src/classes/Application/API/Parameters/APIParameterInterface.php` L28–L31: `RESERVED_PARAM_NAMES = [method, apiVersion]` [brief].\n- PHP request-key mangling verified with `parse_str()` on PHP CLI 8.5.11: `.`/space → `_`, unmatched `[` → `_`, matched `[…]` becomes an array key, NUL truncates; a lone `]`, `-`, and tabs are preserved verbatim [brief, verified during design-review integration].\n- `src/classes/Application/API/Parameters/BaseAPIParameter.php` L38–L46: constructor stores `$name` with no format validation today — confirms the denylist is new to the `Removed/` type only, not retrofitted onto active parameters [brief].\n- `src/classes/Application/API/Parameters/module-context.yaml`: existing pattern excludes each sub-folder (`CommonTypes/`, `Flavors/`, `Handlers/`, `Reserved/`, `Rules/`, `Type/`, `Validation/`, `ValueLookup/`) with its own document — `Removed/` follows the same shape [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "A method can declare a removed parameter in `init()` via `addRemovedParam($name)`, with optional `setReplacement()`, `setRemovedSince()`, `setNote()`, and the declaration is readable back through `manageParams()->getRemovedParams()`.",
+      "met": true
+    },
+    {
+      "criterion": "`getErrorMessage()` composes correctly for every combination of replacement/since/note, and a note containing literal `%`/`%s` is returned verbatim by both `getErrorMessage()` and `toArray()`.",
+      "met": true
+    },
+    {
+      "criterion": "A data-provider test of malformed names (`legacy.flag`, `legacy flag`, `legacy[x`, `legacy[]`, a name containing `\"\\0\"`) throws `183110` from both the constructor and `setReplacement()`; names PHP preserves verbatim (`legacy_flag`, `legacy-flag`, `a]b`) are accepted.",
+      "met": true
+    },
+    {
+      "criterion": "`detectUsed()` matches a present key (including an empty-string value), ignores absent keys, returns several matches sorted by name, and returns `[]` for an empty collection.",
+      "met": true
+    },
+    {
+      "criterion": "`addRemovedParam()` after `registerParam()` of the same name throws `183107`, and `registerParam()` after `addRemovedParam()` of the same name throws `183107` (both declaration orders).",
+      "met": true
+    },
+    {
+      "criterion": "Declaring a reserved name (`method`, `apiVersion`) throws `183108`; a duplicate removed declaration throws `183109`; declaring after `getValidationResults()` has run throws `APIException::ERROR_CANNOT_MODIFY_AFTER_VALIDATION`.",
+      "met": true
+    },
+    {
+      "criterion": "`Parameters/README.md` and `Parameters/module-context.yaml` document the `Removed/` sub-folder, its key concept, and the new `architecture-removed.md` document.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:40:53Z",
+      "completed_at": "2026-10-16T14:46:01Z",
+      "duration_ms": 308000,
+      "summary": [
+        "Implemented removed-parameter declarations for the API module: a new Removed/ sub-folder with RemovedParameter (immutable-name value object with replacement/removedSince/note, getErrorMessage(), toArray()) and RemovedParamCollection (storage, has()/getAll()/isEmpty()/detectUsed()/toArray()), wired into APIParamManager via addRemovedParam()/getRemovedParams() with reserved-name, cross-registration-conflict (in both declaration orders), and duplicate-declaration guards, plus four new APIParameterException codes continuing the sequence after the historical 183105 gap. Documented the new sub-folder in README.md and module-context.yaml (including a new architecture-removed.md context document)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/Removed/RemovedParameter.php",
+          "src/classes/Application/API/Parameters/Removed/RemovedParamCollection.php",
+          "src/classes/Application/API/Parameters/APIParamManager.php",
+          "src/classes/Application/API/Parameters/APIParameterException.php",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/Parameters/module-context.yaml",
+          "tests/AppFrameworkTests/API/Parameters/RemovedParameterTest.php",
+          "tests/AppFrameworkTests/API/Parameters/RemovedParamManagerTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:46:01Z",
+          "note": "### Implementation Summary\nAdded a new `Removed/` sub-folder with `RemovedParameter` (immutable-name value object with `setReplacement()`/`setRemovedSince()`/`setNote()`, a character-scan-based `INVALID_NAME_CHARACTERS` denylist enforced eagerly in the constructor and `setReplacement()`, `getErrorMessage()` built with sprintf-as-argument so `%`/`%s` in a note is never reinterpreted, and `toArray()` with `KEY_*` constants) and `RemovedParamCollection` (name-keyed storage, `has()`/`getAll()` sorted by name/`isEmpty()`/pure `detectUsed()`/`toArray()`). Wired `APIParamManager::addRemovedParam()`/`getRemovedParams()` with `requireNotValidated()` gating, reserved-name rejection, and bidirectional conflict detection against `registerParam()` (both orders throw the single `ERROR_REMOVED_PARAM_IS_REGISTERED` code per the WP spec). Added the four new `APIParameterException` codes continuing at 183107 (183105 left as a documented historical gap). Updated `README.md` and `module-context.yaml` (new `architecture-removed.md` context document, `excludePatterns` entry, keyword/description update) to document the sub-folder.\n\n### Verification Summary\n- Tests run: `vendor/bin/phpunit --configuration phpunit.xml tests/AppFrameworkTests/API/Parameters/RemovedParameterTest.php tests/AppFrameworkTests/API/Parameters/RemovedParamManagerTest.php`, and the full `tests/AppFrameworkTests/API` suite for regressions.\n- Static analysis run: `vendor/bin/phpstan analyse --level=max` scoped to all touched files.\n- Result: PASS — new and existing tests green, phpstan clean on touched files (remaining reported items are pre-existing config notices against unrelated paths).\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) src/classes/Application/API/Parameters/Removed/RemovedParameter.php: Name validation uses a per-character scan against `INVALID_NAME_CHARACTERS` rather than a regex, keeping the denylist's code and its PHPDoc list in one literal, trivially diffable against the plan's four banned characters (\".\", space, \"[\", NUL). \"]\" is deliberately excluded since PHP preserves a lone \"]\" verbatim in request keys.\n\n#### Follow-Up Items\n- [low] (improvement) src/classes/Application/API/Parameters/APIParameterException.php: The historical gap at 183105 has no comment explaining it is intentionally skipped; a one-line comment would stop a future reader from trying to \"fill the gap\" when adding new codes.\n"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:46:14Z",
+      "completed_at": "2026-10-16T14:47:47Z",
+      "duration_ms": 93000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build: composer dump-autoload clean (new classmap classes picked up). AC: all 7 criteria independently verified against source (RemovedParameter/RemovedParamCollection behavior, APIParamManager wiring, error codes, README/module-context.yaml docs). Regression: full tests/AppFrameworkTests/API suite (538 tests, 1237 assertions) passes with no new failures. Static analysis: phpstan --level=max clean on all 4 touched files. Edge cases: empty-string name accepted (minor coverage gap, not an AC violation), numeric-string names round-trip correctly through PHP array-key storage."
+      ],
+      "metrics": {
+        "tests_passed": 538,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:47:47Z",
+          "note": "No blocking bugs found. All observations already logged incrementally via ledger_add_observation: build/regression clean, AC verified, empty-name and numeric-string-name edge cases checked."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:47:58Z",
+      "completed_at": "2026-10-16T14:48:51Z",
+      "duration_ms": 53000,
+      "summary": [
+        "Reviewed all 8 files (2 new value/collection types, APIParamManager wiring, exception codes, README.md, module-context.yaml, 2 new test files). 0 Blocking, 0 Fix-Forward needed, 0 Documentation-Forward items. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:48:51Z",
+          "note": "RemovedParameter and RemovedParamCollection are clean value/collection types with no mutable shared state beyond the intended name-keyed map; name validation is eagerly enforced in both the constructor and setReplacement() per the plan, keeping detection and the error message name in sync."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:48:51Z",
+          "note": "APIParamManager's bidirectional conflict detection (registerParam() checks removedParams->has(), addRemovedParam() checks $this->params) correctly guards both declaration orders with the same ERROR_REMOVED_PARAM_IS_REGISTERED code, matching the WP spec and AC exactly."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:48:51Z",
+          "note": "Test coverage (RemovedParameterTest, RemovedParamManagerTest) exercises every acceptance criterion directly, including the literal '%'/'%s' verbatim-note edge case and both declaration-order conflict paths."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:49:03Z",
+      "completed_at": "2026-10-16T14:49:35Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Verified Parameters/README.md and Parameters/module-context.yaml, both already updated during implementation, fully satisfy this WP's documentation acceptance criterion: the Removed/ sub-folder, its \"Removed Parameters\" key concept, and the new architecture-removed.md CTX document are all documented accurately against the merged code. Code-review flagged 0 documentation-forward items. No further edits needed in this WP's scope. Remaining plan-level Documentation Updates (API/README.md, OpenAPI/README.md, constraints.md, changelog.md) belong to the modules touched by WP-002/WP-003/WP-004/WP-005 respectively."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:49:35Z",
+          "note": "No documentation observations — adjacent documentation (Parameters/README.md, Parameters/module-context.yaml) is current and consistent with the merged code."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T14:49:35Z",
+  "last_updated": "2026-10-16T14:49:35Z"
+}

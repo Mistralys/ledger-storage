@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Base64 file parameter type & upload size configuration",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/ConfigSettings/BaseConfigRegistry.php`\n- `src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php`\n- `src/classes/Application/ConfigSettings/AppConfig.php`\n- `src/classes/Application/Bootstrap/Bootstrap.php`\n- `src/classes/Application/API/Parameters/Type/Base64FileParameter.php` (new)\n- `src/classes/Application/API/Parameters/ParamTypeSelector.php`\n- `src/classes/Application/API/Parameters/Validation/ParamValidationInterface.php`\n- `src/classes/Application/API/OpenAPI/TypeMapper.php`\n- `src/classes/Application/API/Parameters/module-context.yaml`\n\n**Deliverables:**\n- `BaseConfigRegistry::API_MAX_FILE_CONTENT_SIZE`, default 10485760 via `Bootstrap::registerOptionalSetting()`, setter in `SetAppConfigSettingTrait`, getter `AppConfig::getAPIMaxFileContentSize()`\n- `Base64FileParameter`: `resolveValue()`, `getValue()`/`getDecodedContent()`, `getDecodedSize()`, `setMaxSize()`, `getTypeLabel()`\n- `ParamTypeSelector::base64File()`\n- `ParamValidationInterface::VALIDATION_INVALID_BASE64 = 183508`, `VALIDATION_FILE_SIZE_EXCEEDED = 183509` (grep-verified free at implementation time)\n- `TypeMapper::TYPE_LABEL_BASE64_FILE` mapped to `{type: string, contentEncoding: base64}`\n- `Base64FileParameterTest`; `TypeMapperTest`/`ParameterConverterTest` additions\n- OpenAPI README base64 mapping row; Parameters README \"Base64 file parameter\" bullet; `Parameters/module-context.yaml` keywords for `ValueSource` and `Base64FileParameter`, with `ValueSource/` included in its documents list\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A dedicated parameter type (rather than a string parameter plus ad-hoc decoding) puts the decode, the strictness and the size limit in one tested place that any future JSON method with file content can reuse. The decoded-size-first check and single retained copy are deliberate memory choices (design review 2, Decision 2): a 10 MiB upload is already about 13 MB of base64 in the raw body and the parsed array, so the parameter must not add a second full copy.\n\n**Rejected Approaches:**\n- Decode then check, retaining both the normalised base64 and the decoded copy (the plan's earlier choice) — held one redundant full copy and decoded oversized input before rejecting it.\n- Stream-decode to a temp file — contradicts \"the parameter never writes a temp file\" and is overkill at a 10 MiB default limit.\n\n**Notes:** Depends on WP-001's `getRawRequestValue()` on `BaseAPIParameter`, since `Base64FileParameter` is one of the types resolved through the value-source seam. The config setting (step 4 of the plan) is a precondition of this parameter's default limit and is included in this WP rather than split out, since it has no other consumer. Grep-verify 183508/183509 are still free immediately before implementation — the plan flags this explicitly because the codes are new.\n\n**Code Observations:**\n- The base64 decoded size of well-formed input is exactly `intdiv(strlen($normalised) * 3, 4) - $padding` (padding = trailing `=` count), verified to hold for both padded and unpadded input `[brief]`.\n- `ParamValidationInterface` codes 183501–183507 are used; 183508 and above are grep-verified free in the framework and the HCP Editor `[brief]`.\n- No generic `getValue()` caller in the API module serializes or echoes parameter values (`hasValue()`, the `Required...Rule` classes, `DryRunAPITrait`, `CommonTypes/*`, `SelectableValueParamTrait`), so a binary decoded value is safe to hold `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "base64File() accepts plain base64 and data:<mime>;base64, URIs with whitespace stripped, exposes the decoded content and size, and rejects non-base64 input with 183508 and decoded content above the limit with 183509 (the limit check uses the encoded length and runs before decoding, so oversized-and-invalid input yields 183509, not 183508).",
+      "met": true
+    },
+    {
+      "criterion": "The default limit is APP_API_MAX_FILE_CONTENT_SIZE (10 MiB unless configured); setMaxSize() overrides it; getValue() and getDecodedContent() both return the decoded content, and the parameter retains no base64 copy.",
+      "met": true
+    },
+    {
+      "criterion": "A value exactly at the limit (padded and unpadded) is accepted, and one byte over is rejected, proving the encoded-length size formula.",
+      "met": true
+    },
+    {
+      "criterion": "The generated OpenAPI spec maps Base64 File parameters to {type: string, contentEncoding: base64}.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:29:27Z",
+      "completed_at": "2026-10-16T18:38:32Z",
+      "duration_ms": 545000,
+      "summary": [
+        "Added the Base64 File API parameter type with a configurable upload size limit, following the plan's memory-conscious design (size check from encoded length before decoding, single retained decoded copy, no temp file)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/Type/Base64FileParameter.php",
+          "src/classes/Application/API/Parameters/ParamTypeSelector.php",
+          "src/classes/Application/API/Parameters/Validation/ParamValidationInterface.php",
+          "src/classes/Application/API/OpenAPI/TypeMapper.php",
+          "src/classes/Application/ConfigSettings/BaseConfigRegistry.php",
+          "src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php",
+          "src/classes/Application/ConfigSettings/AppConfig.php",
+          "src/classes/Application/Bootstrap/Bootstrap.php",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/Parameters/module-context.yaml",
+          "src/classes/Application/API/OpenAPI/README.md",
+          "tests/AppFrameworkTests/API/Parameters/Base64FileParameterTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/TypeMapperTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/ParameterConverterTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:38:32Z",
+          "note": "Placed API_MAX_FILE_CONTENT_SIZE right after AUTH_SALT (end of the general settings block) since there was no existing API-specific settings group to join.",
+          "loc": "src/classes/Application/ConfigSettings/BaseConfigRegistry.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-16T18:38:32Z",
+          "note": "Base64FileParameter::getDefaultValue() is implemented (abstract in BaseAPIParameter) but the plan does not call for a default-value feature on this type; absent/empty input resolves directly to null rather than falling back to a configured default, matching the plan's literal description of resolveValue().",
+          "loc": "src/classes/Application/API/Parameters/Type/Base64FileParameter.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:38:32Z",
+          "note": "Dropped the hard-coded '13 types' / '14 types' count from the test name and docblock (renamed test_allThirteenTypesReturnArray to test_allTypesReturnArray) so the test doesn't need updating every time a type label is added.",
+          "loc": "tests/AppFrameworkTests/API/OpenAPI/TypeMapperTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:38:32Z",
+          "note": "Removed the stale 'covers all 13 framework parameter types' count from the class docblock and OpenAPI README now that a 14th type label exists, per the no-stale-counts convention.",
+          "loc": "src/classes/Application/API/OpenAPI/TypeMapper.php and README.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:53:01Z",
+      "completed_at": "2026-10-16T18:54:39Z",
+      "duration_ms": 98000,
+      "summary": [
+        "All 4 AC independently re-verified via code read + execution. Build clean (composer analyze, 0 errors). Base64FileParameter, config-settings wiring, ParamTypeSelector::base64File(), TypeMapper's base64 mapping, and the two new validation codes (183508/183509, grep-confirmed collision-free) all match the WP's declared design exactly. Base64FileParameterTest + TypeMapperTest + ParameterConverterTest: 55 tests/136 assertions pass, covering every AC clause including the oversized-and-invalid ordering nuance. Full tests/AppFrameworkTests/API regression: 611 tests/1420 assertions, 0 failures. Edge-case stress tests (disposable scratch test, deleted after use): binary content with null bytes round-trips exactly; URL-safe base64 alphabet correctly rejected; direct integration with WP-001's JSONBodyValueSource resolves and decodes correctly; zero maxSize correctly rejects non-empty content. No issues found."
+      ],
+      "metrics": {
+        "tests_passed": 666,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:54:39Z",
+          "note": "No blocking observations -- code is clean, well-tested, and integrates correctly with WP-001's value-source seam."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:57:33Z",
+      "completed_at": "2026-10-16T18:59:35Z",
+      "duration_ms": 122000,
+      "summary": [
+        "Audited 9 production files (Base64FileParameter, ParamTypeSelector, ParamValidationInterface, TypeMapper, BaseConfigRegistry, SetAppConfigSettingTrait, AppConfig, Bootstrap) plus the test suite across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. Key verification: the pre-decode size gate (calculateDecodedSize) was fuzz-tested against base64_decode()'s actual output across 2000 random payloads plus length%4 boundary cases and found exact whenever decoding succeeds, so it cannot be bypassed to admit oversized content; no interpreter sinks consume the decoded binary; no new dependency; error messages leak only byte counts, never content. One Medium-leaning concern was downgraded to a Low/Medium hardening observation rather than a blocking finding because it is not reachable from within this WP's own code: no evidence of an API-layer request-body-size ceiling ahead of the JSON parse performed by WP-001, meaning a client can force a large body into memory before this WP's 10 MiB gate gets a chance to run. Flagged for the upcoming media-write WPs to confirm an upstream ceiling exists."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/Type/Base64FileParameter.php",
+          "src/classes/Application/API/Parameters/ParamTypeSelector.php",
+          "src/classes/Application/API/Parameters/Validation/ParamValidationInterface.php",
+          "src/classes/Application/API/OpenAPI/TypeMapper.php",
+          "src/classes/Application/ConfigSettings/BaseConfigRegistry.php",
+          "src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php",
+          "src/classes/Application/ConfigSettings/AppConfig.php",
+          "src/classes/Application/Bootstrap/Bootstrap.php",
+          "tests/AppFrameworkTests/API/Parameters/Base64FileParameterTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/TypeMapperTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/ParameterConverterTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:59:35Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:02:02Z",
+      "completed_at": "2026-10-16T19:02:54Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Reviewed all 13 implementation files (Base64FileParameter, ParamTypeSelector, ParamValidationInterface, TypeMapper, config-settings chain, Bootstrap, tests, and docs). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The pre-decode size gate (encoded-length-first check), single retained decoded copy, and clean integration with WP-001's value-source seam are exactly as designed. Config wiring (BaseConfigRegistry/SetAppConfigSettingTrait/AppConfig/Bootstrap) follows the existing settings pattern precisely. TypeMapper's base64 mapping and docs (README, module-context.yaml) match the plan deliverables verbatim. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Parameters/Type/Base64FileParameter.php",
+          "src/classes/Application/API/Parameters/ParamTypeSelector.php",
+          "src/classes/Application/API/Parameters/Validation/ParamValidationInterface.php",
+          "src/classes/Application/API/OpenAPI/TypeMapper.php",
+          "src/classes/Application/ConfigSettings/BaseConfigRegistry.php",
+          "src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php",
+          "src/classes/Application/ConfigSettings/AppConfig.php",
+          "src/classes/Application/Bootstrap/Bootstrap.php",
+          "src/classes/Application/API/Parameters/README.md",
+          "src/classes/Application/API/Parameters/module-context.yaml",
+          "src/classes/Application/API/OpenAPI/README.md",
+          "tests/AppFrameworkTests/API/Parameters/Base64FileParameterTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/TypeMapperTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/ParameterConverterTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:02:54Z",
+          "note": "No blocking or fix-forward issues found across all reviewed files. Code quality, naming, and docblocks are consistent with the surrounding codebase conventions."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:04:24Z",
+      "completed_at": "2026-10-16T19:05:15Z",
+      "duration_ms": 51000,
+      "summary": [
+        "Documentation pass found no gaps. The implementation pipeline already wrote all required documentation deliverables: the Parameters/README.md \"Base64 File Parameter\" bullet, the OpenAPI/README.md base64->contentEncoding mapping row, and the Parameters/module-context.yaml keyword/documents updates for Base64FileParameter and ValueSource. Verified all three against the current source and against the WP's declared deliverables — content is accurate and complete. Also verified the cross-referencing Configuration section in Media/README.md (written by a later WP) correctly and consistently points to API_MAX_FILE_CONTENT_SIZE/AppConfig::getAPIMaxFileContentSize(). No config-settings catalog README exists in this repo (settings are documented via class docblocks only), so no additional doc surface was missed. No edits were necessary."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:05:15Z",
+          "note": "No documentation observations — adjacent documentation (Parameters/README.md, OpenAPI/README.md, module-context.yaml, Media/README.md) is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T19:05:15Z",
+  "last_updated": "2026-10-16T19:05:15Z"
+}

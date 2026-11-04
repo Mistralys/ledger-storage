@@ -1,0 +1,233 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Media domain writer service",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/Media/Writer/` (new: `MediaFileContent`, `MediaFileValidator`, `MediaDocumentWriter`, `MediaWriterException`)\n- `src/classes/Application/Media/Collection/MediaFilterCriteria.php`\n- `src/classes/Application/Media/README.md` (new)\n\n**Deliverables:**\n- `MediaFileContent` value object: `fromBinary()`/`fromFile()`, `getFileName()`/`getBaseName()`/`getExtension()`/`getContent()`/`getSize()`, `writeTempFile()`, constructor rejection of path separators/empty name/missing extension (`MediaWriterException::VALIDATION_INVALID_FILE_NAME`, 681006)\n- `MediaFileValidator::validate()`, the single failure channel, returning the resolved type ID or throwing `MediaWriterException` with a client-safe `6810xx` code\n- `MediaDocumentWriter::create()`/`replaceFile()`/`updateMetadata()`/`delete()`, including the protected `verifyWrittenFile()` seam, post-write cleanup on `create()`, and the size-first/backup-and-restore order of `replaceFile()`\n- `MediaWriterException` with `6810xx` validation codes, `6811xx` internal codes and `isValidationError()`\n- `MediaFilterCriteria::selectMediaType(s)()` and an overridden `buildOrderby()` that appends the primary key as a tie-breaker\n- `MediaFileValidatorTest`, `MediaDocumentWriterTest`, `MediaFilterCriteriaTypeTest`, `MediaFilterCriteriaOrderTest`\n- `Media/README.md` (module purpose, domain classes, document types and `isContentValid()`, `Writer/` services, rights, configuration)\n\n**Estimated Complexity:** High\n\n**Rationale:** `MediaDocumentWriter` is built on the collection path because it is the only one that records size, description, keywords and the explicit author; centralising it gives the API one consistent write path with disk/DB failure cleanup, while the legacy `createFromFile()` stays for its existing callers. Dry runs skip mutation rather than mutating and rolling back, because file writes and record deletion are not transactional — a rollback would leave orphan files (create) or lost files (delete), so a side-effect-free validation preview is the only safe dry run. The protected `verifyWrittenFile()` step is a real production safeguard against a silently truncated copy (e.g. a full disk), and it doubles as the test seam for the post-write failure cases.\n\n**Rejected Approaches:**\n- Legacy `Application_Media::createFromFile()` — drops size, description and keywords.\n- Driving `MediaSettingsManager` with simulated forms — cannot carry file uploads cleanly and couples the API to UI rules.\n- A separate `MediaFileValidationResult` object alongside the exception, or folding validation into `MediaDocumentWriter` itself — the result object duplicated the exception's codes as a second failure channel; folding into the writer would grow it, and the dry-run branches still need a validator that works without a writer.\n- An empty protected `afterFileWritten()` hook, a throwing event listener, or forcing a record-update failure to drive the writer's failure test — a hook with only a test consumer is unjustified structure, the writer fires no events today, and a forced DB failure needs schema tricks inside the test transaction; `verifyWrittenFile()` has a real production duty instead.\n\n**Notes:** Depends on WP-003's `isContentValid()` for `MediaFileValidator`'s content check. `MediaDocumentWriter` is deliberately not `final`, so `MediaDocumentWriterTest` can subclass it and override `verifyWrittenFile()` to force a post-write failure — this is a legitimate seam with a real production duty, not test-only structure. This WP is not split further: `MediaFileContent`, `MediaFileValidator` and `MediaDocumentWriter` form one failure-cleanup contract (validate → write → verify → cleanup-or-restore) that cannot be verified correctly if its pieces are implemented and tested in separate sessions. A residual window is accepted and documented, not fixed: a failure after `replaceFile()` returns (e.g. a failing transaction commit) can leave new bytes on disk with the old size in the DB, because file operations are not transactional; WP-008 records this in `Media/API/README.md`.\n\n**Code Observations:**\n- `MediaRecord::refreshFileSize()` (L123–130) reads the size of the file currently on disk, so it cannot be used mid-replace — `replaceFile()` deliberately stores the new size from `MediaFileContent::getSize()` instead `[brief]`.\n- `MediaRecord::_onBeforeDelete()`/`_onDeleted()` (L141–149) delete the file immediately, before the transaction commits — file operations are not transactional `[brief]`.\n- `DBHelper\\BaseRecord::setRecordKey()` (L243) is the generic column setter, persisted by `save()` `[brief]`.\n- `Application::getTempFile()` (L616) returns a path string, wrapped via `FileInfo::factory()`/`putContents()` for the writer's temp-file use `[brief]`.\n- `MediaCollection::hasSizeColumn()` (L59–70) stays untouched for its existing UI/search callers; the writer always writes the metadata columns, since the columns-absent path was dropped (design review 2, Decision 1) `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "MediaDocumentWriter::create() validates content through MediaFileValidator, creates the record via MediaCollection::createNewRecord() with name, author ID, extension, type, size, description and keywords always set, copies the file through a temp file and setSourceFile(), calls verifyWrittenFile(), and deletes the temp file in a finally.",
+      "met": true
+    },
+    {
+      "criterion": "A failure raised from the protected verifyWrittenFile() step during create() deletes the written target file before rethrowing.",
+      "met": true
+    },
+    {
+      "criterion": "replaceFile() requires a matching extension, stores the new size via setRecordKey() + save() before touching the file, writes the new content last, and on any failure after the overwrite restores the previous file bytes from a backup copy (deleting the backup in a finally); it clears Application_Media's document cache.",
+      "met": true
+    },
+    {
+      "criterion": "verifyWrittenFile() throws MediaWriterException::ERROR_FILE_WRITE_FAILED (681102) when the stored file is missing or its size differs from MediaFileContent::getSize().",
+      "met": true
+    },
+    {
+      "criterion": "MediaFileValidator::validate() checks, in order, extension→type resolution, an optional required-type match, non-zero size, and isContentValid(), throwing MediaWriterException with the matching 6810xx code and isValidationError() === true for each failure.",
+      "met": true
+    },
+    {
+      "criterion": "No temp file is created during validate() alone (the temp folder is unchanged before and after).",
+      "met": true
+    },
+    {
+      "criterion": "MediaFilterCriteria::selectMediaType(s)() filters by COL_TYPE; its overridden buildOrderby() appends the primary key as a tie-breaker in the order direction when the order field is not already the primary key, so several records sharing a dateAdded value page in a stable, duplicate-free, gap-free order.",
+      "met": true
+    },
+    {
+      "criterion": "Media/README.md documents the module's purpose, its domain classes (legacy and namespaced), the document types and isContentValid(), the Writer/ services, rights and configuration, and links to API/README.md.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:38:37Z",
+      "completed_at": "2026-10-16T18:52:14Z",
+      "duration_ms": 817000,
+      "summary": [
+        "Implemented the media domain writer service (MediaFileContent, MediaFileValidator, MediaDocumentWriter, MediaWriterException) as the single namespaced write path with validate-write-verify-cleanup/restore semantics, added MediaFilterCriteria type filtering and primary-key tie-breaker ordering, and documented the Media module in a new README."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Writer/MediaFileContent.php",
+          "src/classes/Application/Media/Writer/MediaFileValidator.php",
+          "src/classes/Application/Media/Writer/MediaDocumentWriter.php",
+          "src/classes/Application/Media/Writer/MediaWriterException.php",
+          "src/classes/Application/Media/Collection/MediaFilterCriteria.php",
+          "src/classes/Application/Media/README.md",
+          "tests/AppFrameworkTests/Media/Writer/MediaFileValidatorTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaDocumentWriterTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaTypeTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaOrderTest.php",
+          "tests/application/assets/classes/TestDriver/Media/FailingVerifyMediaDocumentWriter.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:52:14Z",
+          "note": "Resolves the type's document class via ClassHelper::requireResolvedClass(Application_Media_Document::class.'_'.$typeID), the same pattern already used by the legacy Document::create()/Media::loadTypes(), since Application_Media exposes no direct type-ID-to-class helper.",
+          "loc": "src/classes/Application/Media/Writer/MediaFileValidator.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:52:14Z",
+          "note": "replaceFile() writes new content directly to the target path via FileInfo::putContents() rather than routing through writeTempFile()+setSourceFile() as create() does, since the plan's order-of-operations for replaceFile() calls for a backup-then-direct-overwrite, not a staged temp-file copy.",
+          "loc": "src/classes/Application/Media/Writer/MediaDocumentWriter.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:52:14Z",
+          "note": "Tie-breaker tests force identical media_date_added values via a raw DBHelper::update() for determinism, instead of relying on same-second creation timing. Worth reusing for future MediaFilterCriteria paging tests.",
+          "loc": "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaOrderTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:52:14Z",
+          "note": "No observations beyond the above — the touched Writer/ and MediaFilterCriteria code is clean and consistent with existing collection/record/exception conventions in the module.",
+          "loc": "src/classes/Application/Media/README.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:54:45Z",
+      "completed_at": "2026-10-16T18:57:15Z",
+      "duration_ms": 150000,
+      "summary": [
+        "All 8 AC independently re-verified via code read + execution. Build clean (composer analyze, 0 errors). MediaWriterException codes (6810xx/6811xx) grep-confirmed collision-free. MediaFileContent, MediaFileValidator, MediaDocumentWriter (create/replaceFile/updateMetadata/delete/verifyWrittenFile) and MediaFilterCriteria (selectMediaType(s)/buildOrderby tie-breaker) all match the WP's declared design exactly. Full tests/AppFrameworkTests/Media/Writer suite: 27 tests/58 assertions pass, directly proving the failure-cleanup contract (temp file cleanup, target-file deletion on verify failure, backup-restore on replaceFile failure, no-duplicate-tie-breaker edge case) against real disk state, not just mocks. Full tests/AppFrameworkTests/Media regression: 50 tests/141 assertions, 0 failures (2 pre-existing unrelated deprecations). Media/README.md technical claims independently verified against source. Edge-case stress tests (disposable scratch test, deleted after use): long file names, uppercase-extension normalization on create() and replaceFile() extension-match comparison, and the test-harness's always-active-transaction constraint on requireTransaction() -- no issues found."
+      ],
+      "metrics": {
+        "tests_passed": 77,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:57:15Z",
+          "note": "No blocking observations. The validate-write-verify-cleanup/restore contract is thoroughly tested against real disk and DB state, not mocked -- a strong foundation for the API layer WPs that depend on this one."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:59:41Z",
+      "completed_at": "2026-10-16T19:01:19Z",
+      "duration_ms": 98000,
+      "summary": [
+        "Audited 5 production files (MediaFileContent, MediaFileValidator, MediaDocumentWriter, MediaWriterException, MediaFilterCriteria) plus the module README and test suite across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. Key verification: path-traversal is not reachable despite accepting a user-supplied file name — the on-disk storage path is built entirely from the record's internal auto-increment ID and DB-persisted extension column, never from the user-supplied name, and the filename-separator check (rejecting '/' and '\\\\') combined with pathinfo()'s single-trailing-extension semantics means the extension itself cannot carry a path component either; MediaFilterCriteria's new filtering/ordering routes exclusively through the framework's existing parametrized filter-criteria helpers with no raw SQL concatenation; the writer's own 6810xx/6811xx exception codes are collision-free and follow the established client-safe-message convention. Two non-blocking separation-of-concerns observations were recorded (writer performs no authorization check of its own — by design, since that is the API method layer's responsibility; name/description/keywords are persisted without output escaping, which is correctly the renderer's responsibility) and flagged for the upcoming API-method WPs' own audits."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Writer/MediaFileContent.php",
+          "src/classes/Application/Media/Writer/MediaFileValidator.php",
+          "src/classes/Application/Media/Writer/MediaDocumentWriter.php",
+          "src/classes/Application/Media/Writer/MediaWriterException.php",
+          "src/classes/Application/Media/Collection/MediaFilterCriteria.php",
+          "src/classes/Application/Media/README.md",
+          "tests/AppFrameworkTests/Media/Writer/MediaFileValidatorTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaDocumentWriterTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaTypeTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaOrderTest.php",
+          "tests/application/assets/classes/TestDriver/Media/FailingVerifyMediaDocumentWriter.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:01:19Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:03:01Z",
+      "completed_at": "2026-10-16T19:04:09Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Reviewed all 11 implementation files (MediaFileContent, MediaFileValidator, MediaDocumentWriter, MediaWriterException, MediaFilterCriteria, README, and the 4 test files + test driver). 0 Blocking, 1 Fix-Forward applied, 0 Documentation-Forward. The validate-write-verify-cleanup/restore contract matches the plan exactly, with thorough test coverage against real disk/DB state (not mocked). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Writer/MediaFileContent.php",
+          "src/classes/Application/Media/Writer/MediaFileValidator.php",
+          "src/classes/Application/Media/Writer/MediaDocumentWriter.php",
+          "src/classes/Application/Media/Writer/MediaWriterException.php",
+          "src/classes/Application/Media/Collection/MediaFilterCriteria.php",
+          "src/classes/Application/Media/README.md",
+          "tests/AppFrameworkTests/Media/Writer/MediaFileValidatorTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaDocumentWriterTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaTypeTest.php",
+          "tests/AppFrameworkTests/Media/Writer/MediaFilterCriteriaOrderTest.php",
+          "tests/application/assets/classes/TestDriver/Media/FailingVerifyMediaDocumentWriter.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:04:09Z",
+          "note": "Replaced call_user_func(array($class, 'isContentValid'), ...) with the more idiomatic $class::isContentValid(...) static call syntax in MediaFileValidator::validate(). Non-behavioral: $class is a resolved class-string and isContentValid() is declared static, so the dynamic static call is equivalent. Verified with php -l and the MediaFileValidatorTest suite (9 tests, 13 assertions, all passing).",
+          "loc": "src/classes/Application/Media/Writer/MediaFileValidator.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:04:09Z",
+          "note": "No blocking issues found. Order-of-operations in replaceFile() (size-first, backup-before-overwrite, restore-on-failure) and create() (temp-file-then-target, cleanup-on-verify-failure) precisely match the documented failure-cleanup contract and are proven against real disk/DB state by MediaDocumentWriterTest's FailingVerifyMediaDocumentWriter seam."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:05:23Z",
+      "completed_at": "2026-10-16T19:05:52Z",
+      "duration_ms": 29000,
+      "summary": [
+        "Documentation pass found no gaps. Media/README.md (already written by the implementation pipeline) fully satisfies AC8: it documents the module's purpose, the legacy vs. namespaced domain classes, document types and isContentValid(), the Writer/ services (MediaFileContent, MediaFileValidator, MediaDocumentWriter, MediaWriterException) including the failure-cleanup/restore contract, Rights, and Configuration (API_MAX_FILE_CONTENT_SIZE cross-reference to the Parameters module). Verified every technical claim against the current source. The README's forward reference to API/README.md (not yet created since WP-006/007/008 build that module) is an intentional, plan-documented forward reference rather than a broken link. No edits were necessary."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:05:52Z",
+          "note": "No documentation observations — Media/README.md is accurate and complete against all 8 AC clauses."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T19:05:52Z",
+  "last_updated": "2026-10-16T19:05:52Z"
+}

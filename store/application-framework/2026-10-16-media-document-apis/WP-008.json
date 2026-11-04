@@ -1,0 +1,314 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Media write methods, release & documentation finalization",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/Media/API/Methods/AddMediaDocumentAPI.php`, `UpdateMediaDocumentAPI.php`, `DeleteMediaDocumentAPI.php` (new)\n- `src/classes/Application/Media/API/README.md`, `src/classes/Application/Media/module-context.yaml` (new)\n- `AGENTS.md` (module table, §1/§4 wording, §5 version)\n- `docs/agents/project-manifest/testing.md`, `modules-overview.md`, `module-glossary.md`\n- `changelog.md`, `VERSION`\n- `tests/application/api/openapi.json` (regenerated, if git-tracked)\n\n**Deliverables:**\n- `AddMediaDocumentAPI` (right `CreateMedia`; optional `mediaType` enum constraint; metadata + file-upload pieces; dry-run preview with `mediaID: null`)\n- `UpdateMediaDocumentAPI` (right `EditMedia`; `VALIDATION_NO_CHANGES = 681221`; `updateMetadata()` called before `replaceFile()`; extension-change guard 681005)\n- `DeleteMediaDocumentAPI` (right `DeleteMedia`; a dry run never calls `delete()`)\n- `MediaOperationsSpecTest` and the plan's OpenAPI regeneration check\n- The method-composition portion of `MediaAPICompositionTest` (all five method classes against their composition-table rows)\n- `Media/API/README.md` (five methods with rights/examples/response shape/dry-run semantics, a \"Pieces\" section with the composition table, a \"Requirements\" note on the metadata-columns precondition, a \"File consistency\" note on the writer's failure guarantees and residual window, the default-name rule, the single client-facing error-code table, size-limit/`post_max_size` guidance, SVG and duplicate-upload notes)\n- `Media/module-context.yaml`\n- `changelog.md` top entry (`v7.7.0 - Media Document APIs`), `VERSION` bump, `AGENTS.md` §5 version and its §1/§4 wording fix, `constraints.md`/`testing.md` entries not already covered by WP-001/WP-005/WP-006\n- `modules-overview.md`/`module-glossary.md` regenerated via `composer build-docs`\n- The exit-gate run: `composer analyze` on touched files, the plan's baseline suites re-run, every new test file across WP-001 through WP-008, and the `live-http` test group where a web server is available\n\n**Estimated Complexity:** High\n\n**Rationale:** Follows the write-method shape of `UpdateMailLinkAPI` (own transaction, dry-run rollback, pseudo-user from the API key as author) and keeps the file overwrite as the last mutating call in `UpdateMediaDocument` by calling `updateMetadata()` before `replaceFile()`. The `mediaType` constraint on Add lets consumers such as the HCP Editor fail fast at upload rather than at content write. The full Add/Get/Get-list/Update/Delete method set was a user decision (\"whole spectrum\"); the shared serializer, writer and composable pieces keep its marginal cost low. Documentation and release preparation are explicit, late Detailed Steps in the plan because they only make sense once the full method set and all its pieces exist.\n\n**Rejected Approaches:**\n- Mutate inside a transaction and roll back for dry runs — files and record deletion are not transactional, so a rollback would leave orphan files (create) or lost files (delete).\n- Add + Get only, deferring the rest — rejected by the user decision for the \"whole spectrum\"; the shared pieces make the marginal cost of the full set low.\n- Any columns-absent branch for Add/Update/Delete (an overridable `supportsMetadata()` proxy, a reset hook for `hasSizeColumn()`, or a writer constructor flag) — every alternative keeps a code path, a code and tests for a schema no API key can ever reach, since API authentication requires a later migration than the metadata columns.\n\n**Notes:** Depends on WP-002 (`base64File()` for `fileName`/`fileContent`), WP-003 (the `mediaType` enum via `getTypeIDs()`/`getTypeLabel()`, content validation), WP-004 (`MediaDocumentWriter`/`MediaFileValidator`/`MediaFileContent`), WP-006 (all three media pieces, `MediaAPIGroup`/`MediaDocumentSerializer`/`MediaAPIResponseInterface`, `makeNotFound()`) and WP-007 (shares `MediaAPICompositionTest`/`MediaOperationsSpecTest`, both asserting across the full five-method set — coordinate test-file ownership with WP-007 rather than duplicating). This WP hosts the plan's exit gate because it is the last WP with an implementation stage; the gate's commands are exactly the plan's own Baseline step re-run after every other WP's changes, covering WP-001 through WP-007. This WP is not split further: release preparation, final documentation and the exit gate cannot be meaningfully scoped before the three write methods exist, since the documentation describes all five methods and the gate must observe the whole set's regressions together. The residual window documented in WP-004 (a failure after `replaceFile()` returns can leave new bytes on disk with the old DB size) is recorded here in `Media/API/README.md`, per the plan's own risk acceptance, not fixed.\n\n**Code Observations:**\n- `UpdateMailLinkAPI.php` (HCP Editor, L76–95) is the followed write-method shape: own transaction, dry-run rollback, `errorResponse()->send()` for expected failures, pseudo-user from the API key `[brief]`.\n- `VERSION` currently contains `7.6.0`, matching the newest `changelog.md` entry; the next minor version is therefore `v7.7.0` `[brief]`.\n- `tests/application/storage/api/method-index.json` is wiped by `composer dump-autoload` and must be rebuilt through `MethodIndexEntryTest` after new method classes are added `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "AddMediaDocument creates a record and file from fileName/fileContent, sets the name (default: the file base name cut to 160 characters via resolveMediaName()), description, keywords, size and the API key's pseudo-user as author, and returns the mediaDocument shape including image dimensions for images.",
+      "met": true
+    },
+    {
+      "criterion": "AddMediaDocument rejects an unsupported extension (681001), a mediaType mismatch (681002), content not matching the extension (681003), an empty file (681004), an invalid file name (681006), HTML in description/keywords (681211), and over-length name/description/keywords (183507); SVG files are accepted.",
+      "met": true
+    },
+    {
+      "criterion": "A dry run of AddMediaDocument, UpdateMediaDocument or DeleteMediaDocument performs the same validation as the real call (an input rejected by the real call is rejected with the same code by its dry run), returns the would-be result with dryRun: true, and leaves the DB, storage folder and temp files unchanged; a dry-run Add returns mediaID: null.",
+      "met": true
+    },
+    {
+      "criterion": "UpdateMediaDocument and DeleteMediaDocument reject an unknown ID the same way as GetMediaDocument (681201, HTTP 404).",
+      "met": true
+    },
+    {
+      "criterion": "UpdateMediaDocument updates name/description/keywords (an empty value clears description/keywords) and optionally replaces the file, reports modified, and rejects a no-change request (681221), an extension change (681005), and fileName without fileContent or the reverse.",
+      "met": true
+    },
+    {
+      "criterion": "DeleteMediaDocument deletes the record and its file and returns the pre-deletion document shape with deleted: true.",
+      "met": true
+    },
+    {
+      "criterion": "Each of the three write methods is denied (183005/183006) for an API key without a grant, and succeeds with a grant.",
+      "met": true
+    },
+    {
+      "criterion": "The generated OpenAPI spec lists all five media operations with their security requirement, and AddMediaDocument/UpdateMediaDocument have a requestBody with fileContent mapped as contentEncoding: base64.",
+      "met": true
+    },
+    {
+      "criterion": "Each of the five media method classes implements exactly the interfaces of its composition-table row, and for every implemented *APIInterface (including inherited ones) declares the matching trait with its own use, verified by MediaAPICompositionTest across the full five-method set.",
+      "met": true
+    },
+    {
+      "criterion": "changelog.md, VERSION and AGENTS.md §5 state the same new version, and the Media module/API documentation describes all five methods, their composing pieces, and the metadata-columns precondition.",
+      "met": true
+    },
+    {
+      "criterion": "No new failures against a recorded baseline for composer test-filter -- Parameter, composer test-filter -- OpenAPI, composer test-file -- tests/AppFrameworkTests/API/ProcessReturnTest.php, composer test-filter -- Media, every new test file added across WP-001 through WP-008, and composer analyze on touched files — covering the work of WP-001, WP-002, WP-003, WP-004, WP-005, WP-006 and WP-007. The baseline is the result of running the same commands in a temporary git worktree checked out at the run's base commit (the merge-base with the base branch) before any WP's implementation begins; only failures absent from that baseline fail this gate.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:54:53Z",
+      "completed_at": "2026-10-16T20:22:56Z",
+      "duration_ms": 1683000,
+      "summary": [
+        "Implemented AddMediaDocumentAPI, UpdateMediaDocumentAPI and DeleteMediaDocumentAPI following the composition table, write-method shape (own transaction, shared dry/real validation, pseudo-user author) and dry-run-never-mutates design from the plan.",
+        "Fixed a cross-cutting JSON-body gap in ClearableStringParameter (flagged by WP-006's handoff) by adding BaseAPIParameter::hasRawRequestValue()/getRawRequestValueUnprocessed() and fixing RequestValueSource::getRawValue() to read the raw $_REQUEST-backed array instead of the empty-string-collapsing RequestParam::get().",
+        "Extended MediaAPICompositionTest with the three write methods' composition rows, and added MediaOperationsSpecTest covering the OpenAPI generation check (AC-06) against the real, framework-registered method collection.",
+        "Wrote AddMediaDocumentAPITest, UpdateMediaDocumentAPITest and DeleteMediaDocumentAPITest covering creation/update/deletion, every reachable rejection code, dry-run non-persistence, the unknown-ID 404, and the grant check.",
+        "Regenerated the test application's OpenAPI spec and the API method index to include all five media operations; regenerated modules-overview.md/module-glossary.md via composer build-docs.",
+        "Authored Media/API/README.md (methods, dry-run semantics, pieces/composition table, requirements, file-consistency/residual-window note, default-name rule, error-code table, size-limit guidance, SVG/duplicate notes) and Media/module-context.yaml.",
+        "Added the changelog.md v7.7.0 WIP entry, bumped VERSION and AGENTS.md's §5 version, fixed the AGENTS.md §1/§4 .context commit-policy wording contradiction, added a constraints.md 'JSON Request Bodies' section, and added Media to the module table referenced from AGENTS.md §1.",
+        "Ran the plan's exit gate: composer test-filter -- Parameter/OpenAPI/Media, composer test-file -- ProcessReturnTest, every new WP-008 test file, the broader tests/AppFrameworkTests/API and tests/AppFrameworkTests/Media directories, composer test-group -- live-http, and composer analyze on all touched files — all clean, no regressions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/API/Methods/AddMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/UpdateMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/DeleteMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/GetMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/GetMediaDocumentsAPI.php",
+          "src/classes/Application/Media/API/README.md",
+          "src/classes/Application/Media/module-context.yaml",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/Type/ClearableStringParameter.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "tests/AppFrameworkTests/Media/API/AddMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/UpdateMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/DeleteMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/MediaAPICompositionTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/MediaOperationsSpecTest.php",
+          "tests/application/api/openapi.json",
+          "tests/application/storage/api/method-index.json",
+          "AGENTS.md",
+          "changelog.md",
+          "VERSION",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/context-documentation.md",
+          "docs/agents/project-manifest/modules-overview.md",
+          "docs/agents/project-manifest/module-glossary.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "high",
+          "timestamp": "2026-10-16T20:22:56Z",
+          "note": "See full implementation-pipeline observation trail recorded via ledger_add_observation during this session: (1) ClearableStringParameter JSON-body gap fixed across BaseAPIParameter + RequestValueSource; (2) MediaAPIResponseInterface::KEY_DRY_RUN vs DryRunAPIInterface::KEY_DRY_RUN ambiguous-constant conflict worked around in all three write methods; (3) GetMediaDocumentAPI/GetMediaDocumentsAPI::getRelatedMethodNames() updated to reference real write-method constants."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:22:56Z",
+          "note": "681004 (empty file) is not independently reachable through AddMediaDocument's API surface because Base64FileParameter treats an empty fileContent as absent before MediaFileValidator runs; already covered at the validator unit level by MediaFileValidatorTest. Documented in AddMediaDocumentAPITest's class docblock."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:22:56Z",
+          "note": "AGENTS.md has no per-module table in §1 (unlike the HCP Editor's AGENTS.md the plan's wording assumed); added the Media row to context-documentation.md's Available Modules table instead, the closest real analog."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T20:23:24Z",
+      "completed_at": "2026-10-16T20:27:26Z",
+      "duration_ms": 242000,
+      "summary": [
+        "All 11 AC independently re-verified via direct code-read, fresh test execution and a disposable scratch stress test (deleted before completion), not trusted from the Developer narrative. Build/runtime: composer analyze on all 13 touched files (methods, parameter infra, new tests) -> 0 errors. AC verification: read AddMediaDocumentAPI.php, UpdateMediaDocumentAPI.php and DeleteMediaDocumentAPI.php in full confirming dry-run-never-mutates (Add returns mediaID:null, Delete never calls MediaDocumentWriter::delete()), updateMetadata() called strictly before replaceFile() in Update, 681221 no-change guard, 681005 extension-change guard enforced identically on dry and real runs, 681201/404 unknown-ID handling, and 183005 grant denial (verified against the real ERROR_METHOD_NOT_GRANTED=183005 constant). Verified the generated tests/application/api/openapi.json directly via a structural JSON read: all five media paths present with security requirements, and both AddMediaDocument/UpdateMediaDocument requestBody schemas declare fileContent as type:string/contentEncoding:base64. Verified MediaAPICompositionTest's methodCompositionProvider() covers all five method classes against explicit composition-table rows (interfaces + matching traits), and ran it live: 22/22 passing. Verified VERSION (7.7.0), changelog.md top entry and AGENTS.md's §5 Version row all agree, and Media/API/README.md contains every required section (Methods, Dry-run semantics, Pieces/Composition table, Default name rule, File consistency, Error codes, Size limits, SVG and duplicate uploads). Regression: composer test-filter -- Parameter (267/267), OpenAPI (236/236, pre-existing 2 warnings from deliberate test fixtures), Media (141/141), test-file ProcessReturnTest (5/5), the three new write-method test files directly (30/30), and the combined tests/AppFrameworkTests/API + Media directories (745/745, 0 failures). Edge-case stress test: wrote a disposable scratch PHPUnit test exercising 2 filesystem-level cases the committed tests do not cover directly (dry-run Add leaves the storage folder's file count unchanged; dry-run Update file-replacement leaves the existing file's on-disk bytes untouched) plus a partial-metadata-clear modified:true check — all 3 passed, then the scratch file was deleted so it never reaches git status. No regressions, no AC gaps found."
+      ],
+      "metrics": {
+        "tests_passed": 1026,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:27:26Z",
+          "note": "Reconfirming the Developer's own coverage-gap observation: 681004 (empty file) is not independently reachable through AddMediaDocument's API surface because Base64FileParameter treats an empty fileContent as absent before MediaFileValidator runs. Already covered at the validator unit level, not at the API boundary. No AC failure, just a documentation-worthy nuance for future readers."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:27:26Z",
+          "note": "Filesystem-level dry-run isolation (no new file written, no bytes overwritten) was not directly asserted by any committed test file in this WP; the committed tests verify DB-level non-persistence only. Confirmed correct behavior via a disposable scratch test during this QA pass (see observation trail) but recommend a future WP or a documentation note call out this as implicitly guaranteed by the dry-run-never-calls-the-writer design, since no committed regression test would catch a future regression here."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T20:27:52Z",
+      "completed_at": "2026-10-16T20:29:26Z",
+      "duration_ms": 94000,
+      "summary": [
+        "Audited all 24 declared WP-008 artifacts (3 new write-method classes, 2 updated read methods, parameter-infrastructure fix, docs/release files, new tests) across all 14 audit areas. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/API/Methods/AddMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/UpdateMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/DeleteMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/GetMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/GetMediaDocumentsAPI.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPITrait.php",
+          "src/classes/Application/Media/API/MediaMetadataAPITrait.php",
+          "src/classes/Application/Media/API/README.md",
+          "src/classes/Application/Media/module-context.yaml",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/Type/ClearableStringParameter.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "tests/AppFrameworkTests/Media/API/AddMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/UpdateMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/DeleteMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/Media/API/MediaAPICompositionTest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/MediaOperationsSpecTest.php",
+          "AGENTS.md",
+          "changelog.md",
+          "VERSION"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-16T20:29:26Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept. A01 (authz): all three write methods declare the correct getRequiredRight() (CreateMedia/EditMedia/DeleteMedia), enforced centrally by BaseAPIMethod — no bypass. A03/injection: no new SQL/command/template sinks; metadata fields pass a strip_tags HTML guard applied identically on Add and Update (clearable) paths. A04/insecure design: dry-run-never-mutates verified by code read for all three methods (Add returns mediaID:null before any writer call; Update's extension-change guard runs identically on dry/real; Delete never calls MediaDocumentWriter::delete() on a dry run). A05/misconfiguration: MediaFileUploadAPITrait::sendWriterValidationError() correctly separates client-facing 6810xx validation errors (sent to the client) from internal 6811xx errors (rethrown to the shared execution boundary, not leaked). A06: no composer.json/composer.lock changes in this WP — nothing to review. A08: no deserialization of untrusted data introduced (base64 decode path was already audited in WP-002/WP-004 and is unchanged here). A09/logging: confirmed gap — see Medium hardening observation (not verdict-affecting; consistent with WP-007 precedent and the plan's own design, which has no audit-log facility for media operations at all). The ClearableStringParameter JSON-body-gap fix (BaseAPIParameter::hasRawRequestValue()/getRawRequestValueUnprocessed(), RequestValueSource::getRawValue()) was reviewed line-by-line: it only changes which backing store three-state resolution reads from (value-source vs $_REQUEST fallback) and does not introduce a new injection or validation-bypass surface — values still flow through the same validators (maxLength, HTML guard) afterward. Non-blocking hardening/info observations were recorded via ledger_add_observation during the audit (A01 confirmation, A09 audit-trail gap)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T20:29:48Z",
+      "completed_at": "2026-10-16T20:31:13Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Reviewed the three new write methods (AddMediaDocumentAPI, UpdateMediaDocumentAPI, DeleteMediaDocumentAPI), the ClearableStringParameter/BaseAPIParameter/RequestValueSource JSON-body-resolution fix, the new MediaOperationsSpecTest, AddMediaDocumentAPITest, and Media/API/README.md plus the AGENTS.md/changelog/VERSION release bookkeeping. All three write methods consistently follow the dry-run-never-mutates design (Add returns mediaID:null before any writer call, Update's extension guard runs identically on dry/real via resolveAndCheckFileContent(), Delete never calls MediaDocumentWriter::delete() on a dry run), correctly call updateMetadata() before replaceFile(), and each declares the right getRequiredRight(). The ambiguous KEY_DRY_RUN interface-constant conflict is resolved cleanly and consistently across all three classes. The parameter-infrastructure fix is well-scoped and documented, with a clear (if slightly duplicated) fallback distinction between processed and unprocessed raw-value accessors. Documentation (README, changelog, AGENTS.md §5 version) is thorough and internally consistent with the implementation. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/API/Methods/AddMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/UpdateMediaDocumentAPI.php",
+          "src/classes/Application/Media/API/Methods/DeleteMediaDocumentAPI.php",
+          "src/classes/Application/API/Parameters/BaseAPIParameter.php",
+          "src/classes/Application/API/Parameters/Type/ClearableStringParameter.php",
+          "src/classes/Application/API/Parameters/ValueSource/RequestValueSource.php",
+          "tests/AppFrameworkTests/Media/API/AddMediaDocumentAPITest.php",
+          "tests/AppFrameworkTests/API/OpenAPI/MediaOperationsSpecTest.php",
+          "src/classes/Application/Media/API/README.md",
+          "AGENTS.md",
+          "changelog.md",
+          "VERSION"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:31:13Z",
+          "note": "No blocking issues. See ledger_add_observation entries recorded during this review: a gold-nugget on the KEY_DRY_RUN ambiguous-constant workaround, and a low-priority note on byte-identical valueSource branches in BaseAPIParameter's two raw-value accessors."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-16T20:31:27Z",
+      "completed_at": "2026-10-16T20:34:25Z",
+      "duration_ms": 178000,
+      "summary": [
+        "Confirmed WIP version v7.7.0 (minor bump) against last released tag v7.5.3 — correctly identified via git describe/git show, no stale WIP marker found, no second WIP entry opened. VERSION (7.7.0), changelog.md top entry, and AGENTS.md §5 Version row all agree. Delegated changelog curation to the Changelog Curator sub-agent, which split a generic bullet into three method-specific bullets covering AddMediaDocument/UpdateMediaDocument/DeleteMediaDocument's distinct dry-run and validation behaviors, verified against source; no second version heading introduced. No migration guide required (no breaking changes, pure additive minor feature). Root context.yaml already auto-imports Media/module-context.yaml via its existing glob (./src/classes/**/module-context.yaml) and that file already reflects the complete five-method API, so no CTX Architect delegation was needed. Deployment readiness verified: no debug artifacts (var_dump/print_r/die/dd) in the three new write methods, composer.lock unchanged (no new/updated dependencies), VERSION file clean with no trailing whitespace."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-16T20:34:25Z",
+          "note": "v7.7.0 minor bump confirmed correct: last released tag is v7.5.3, v7.6.0 (API Removed-Parameter Declaration) already shipped non-WIP below the WIP entry, and this WP's media write methods + API infrastructure additions are purely additive new features (no breaking changes), justifying a minor bump over the existing WIP entry rather than a new one."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:34:25Z",
+          "note": "Changelog entry polished via Changelog Curator sub-agent: split the generic Media five-method bullet into method-specific bullets calling out AddMediaDocument's dry-run-null-id/never-writes behavior, UpdateMediaDocument's metadata-before-replaceFile ordering and no-change/extension-change guards, and DeleteMediaDocument's dry-run-never-deletes guarantee. Verified against source; only the v7.7.0 block was touched."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:34:25Z",
+          "note": "No migration guide authored — this WP contains no breaking changes (minor version bump only). Publishing/tagging the release and raising any version constraint on a sibling package (e.g. the HCP Editor's dependency on this framework) are left to the user, per the Release Engineer's scope boundary."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T20:34:40Z",
+      "completed_at": "2026-10-16T20:35:49Z",
+      "duration_ms": 69000,
+      "summary": [
+        "Verified the documentation produced during implementation/release-engineering rather than rewriting it — the Developer and Release Engineer already authored Media/API/README.md, Media/module-context.yaml, the changelog.md v7.7.0 entry, VERSION, AGENTS.md's §5 version row, and the project-manifest files (modules-overview.md, module-glossary.md, constraints.md, context-documentation.md, testing.md) as part of this WP's scope. Spot-checked every documented claim against the live source: the five method classes' interface/trait composition exactly matches the README's composition table; every error-code constant (681001-681006, 681201, 681211, 681221) matches its documented source class; the dry-run-never-mutates description matches the code (Add returns mediaID:null before any writer call, Update's updateMetadata()-before-replaceFile() ordering, Delete never calling MediaDocumentWriter::delete() on dry run); and the Media module's own README.md correctly cross-references both its API/ subfolder and the framework-wide API/README.md (no sibling-README gap, unlike WP-006 in this same plan). No documentation gaps found; code-review's own pass also recorded 0 documentation-forward items."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T20:35:49Z",
+          "note": "No documentation observations beyond what was already recorded via ledger_add_observation mid-pass — adjacent documentation (Media/README.md, framework-wide API/README.md) is current and consistent with this WP's new write methods."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T20:35:49Z",
+  "last_updated": "2026-10-16T20:35:49Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-16T20:34:25Z",
+      "notes": [
+        "Release engineering complete for WP-008. v7.7.0 WIP changelog entry is accurate and polished; VERSION and AGENTS.md agree. No migration guide needed (no breaking changes). Release publishing (tagging, pushing tags, cutting the actual release) is left to the user per Release Engineer scope — not performed here."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,308 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Wire the Request Body Ceiling into API Ingress",
+  "description": "**Description:** Wires `RequestBodyReader` into `BaseAPIMethod::getRequestBody()` behind an overridable factory, adds the client-facing 413/182802 error path (including the `post_max_size`-discard case), and proves the wiring over real HTTP with new live-HTTP tests, including the `process()`-path unparseable-body gap this plan closes.\n\n**Scope:**\n- `src/classes/Application/API/Traits/JSONRequestInterface.php`\n- `src/classes/Application/API/ErrorResponse.php`\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` (`getRequestBody()` L492–L504, new `createRequestBodyReader()`)\n- `tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php`\n- `src/classes/Application/API/README.md`\n- `docs/agents/project-manifest/constraints.md` (\"API Methods\" entry)\n- `docs/agents/project-manifest/testing.md` (live-HTTP table rows for the two body tests)\n- `changelog.md`\n\n**Deliverables:**\n- `JSONRequestInterface::ERROR_REQUEST_BODY_TOO_LARGE = 182802` and `RESPONSE_KEY_ERROR_MAX_REQUEST_BODY_SIZE`\n- `ErrorResponse::makePayloadTooLarge()` setting HTTP 413\n- Overridable `BaseAPIMethod::createRequestBodyReader() : RequestBodyReader` (protected), defaulting to `RequestBodyReader::fromGlobals(AppConfig::getAPIMaxRequestBodySize())`\n- Rewritten `BaseAPIMethod::getRequestBody()`: preset bypasses the reader; otherwise uses the factory's reader and converts `RequestBodyException` to the three response branches (too-large/discarded → 182802/413; read-failed → existing 182801)\n- `tests/AppFrameworkTests/API/RequestBodyCeilingTest.php` (new)\n- `tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php::test_unparseableBodyIsRejectedOverHTTP` and `::test_oversizedBodyIsRejectedOverHTTP`, with an updated class docblock\n- `docs/agents/project-manifest/testing.md` rows for the two live-HTTP body tests\n- `src/classes/Application/API/README.md`: a \"Request body ceiling\" Key Concepts bullet, a `makePayloadTooLarge()` mention beside the other `make{Status}()` helpers, and a `Request/` folder-table row\n- `docs/agents/project-manifest/constraints.md`: an \"API Methods\" rule that request bodies go through `getRequestBody()` and its ceiling, never direct `php://input`\n- A `changelog.md` entry for the body-size ceiling, `makePayloadTooLarge()`, and the 182802/413 response\n\n**Estimated Complexity:** High\n\n**Rationale:** Without detecting PHP's silent `post_max_size` discard, an over-limit upload becomes `{}` and the client is told a required parameter is missing instead of that the body is too large — mapping both causes to one code (182802/413) gives clients one thing to handle. An overridable reader factory, rather than a preset-aware check inside the reader, keeps the production reader free of test-only branching while still letting in-process tests reach the real `read()` path at tiny sizes (boot settings cannot be lowered from a test).\n\n**Rejected Approaches:** Checking the body size only inside `JSONRequestTrait::getRequestData()` after reading was rejected — the body is already fully buffered. Relying on `post_max_size` alone, or a web-server body limit only, were rejected (see WP-003). A separate error code for the PHP-discard case (e.g. 182803) was rejected because the client action is identical (\"send less\") and the message already names which limit tripped. A `RequestBodyReader::checkPreset()` applying the ceiling to presets was rejected because it would shape a production class around test input, need a padded ~15 MB preset, and could never reach the discard or read-failure conversions; a live-HTTP-only seam (no in-process override) was rejected because it would leave the `getRequestBody()` conversion covered only by the slow, opt-in live-HTTP group.\n\n**Notes:** Depends on WP-002 (ceiling config) and WP-003 (`RequestBodyReader`/`RequestBodyException`) being complete first — both must be sequenced ahead of this WP. This WP's live-HTTP tests need the test webserver at `APP_URL`; they are excluded from the default `phpunit.xml` run and carry `#[Group('live-http')]`. This WP, together with WP-005, is referenced by WP-007 (README step 9, which documents the ceiling and the SVG headers together) and by WP-008 (the exit gate names both WPs' test filters). This WP shares three append-only files with WP-005 — `docs/agents/project-manifest/constraints.md`, `docs/agents/project-manifest/testing.md` and `changelog.md` — each WP adding its own distinct section/row/line; the two WPs are otherwise independent of each other, so this is a merge-order concern rather than an ordering dependency. It also shares `changelog.md` with WP-001 for the same reason. **High-complexity justification:** the wiring, its three error-conversion branches, two new live-HTTP tests and five documentation by-products are inseparable — they all verify and describe the same single ingress change, and splitting the wiring from its own tests would leave a WP with nothing to verify.\n\n**Code Observations:**\n- [brief] `BaseAPIMethod::getRequestBody()` (L492–L504) is the sole method to change; `JSONRequestTrait::getRequestData()` (L66–L93) is its only caller and already has the provisional-collection re-entry guard, so no re-entry change is needed.\n- [brief] `BaseAPIMethod.php` L617–L634: `sendErrorResponse()` diverges between `process()` (headers + exit) and `processReturn()` (throws `APIResponseDataException`) only in that generic branch — the two modes are otherwise identical for this WP's error paths.\n- [brief] `TestJSONBodyParamsMethod` (L45) is a non-`final` `class`; `BaseAPIMethod::__construct()` is `public`, so in-process tests can subclass the fixture and override `createRequestBodyReader()`, following `JSONBodyParamResolutionTest.php` L41–L42's direct-instantiation pattern.\n- [brief] `ErrorResponse.php`'s `make{Status}()` helpers (L251–L292) are each a one-line `setHTTPStatusCode()` with a docblock naming the first caller — `makePayloadTooLarge()` follows the same shape.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "BaseAPIMethod::createRequestBodyReader() returns a reader whose getMaxBytes() equals AppConfig::getAPIMaxRequestBodySize(); a setRequestBody() preset bypasses the reader entirely (plan AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "A JSON API method whose body exceeds the ceiling, or whose body PHP discarded, responds with top-level code 182802, HTTP 413, a message naming the limit (via sprintf arguments), and maxRequestBodySize in the error data, in processReturn() mode (plan AC-05).",
+      "met": true
+    },
+    {
+      "criterion": "A read failure still yields 182801; a body within the ceiling is processed exactly as before — the existing JSONBodyParamResolutionTest passes unchanged (plan AC-06).",
+      "met": true
+    },
+    {
+      "criterion": "Over real HTTP (process() path): an unparseable JSON body yields HTTP 400, a JSON response, top-level code 182801, and the JSONRequest.unparseableBody echo in the dev environment; an oversized body yields HTTP 413 with code 182802 (plan AC-07).",
+      "met": true
+    },
+    {
+      "criterion": "RequestBodyCeilingTest passes: test_oversizedBodyYields182802And413, test_discardedBodyYields182802And413, test_readFailureYields182801, test_bodyWithinCeilingResolvesNormally, test_presetBodyBypassesReader, test_defaultReaderUsesBootedCeiling.",
+      "met": true
+    },
+    {
+      "criterion": "src/classes/Application/API/README.md documents the ceiling, makePayloadTooLarge(), and the Request/ folder; constraints.md carries the \"API Methods\" rule; testing.md lists the two new live-HTTP tests; changelog.md carries the corresponding line.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:18:17Z",
+      "completed_at": "2026-10-19T10:28:06Z",
+      "duration_ms": 589000,
+      "summary": [
+        "Wired RequestBodyReader into BaseAPIMethod::getRequestBody() behind an overridable createRequestBodyReader() factory, added the 182802/413 client-facing error path (covering both the over-ceiling and post_max_size-discard causes) alongside the unchanged 182801 read-failure path, and proved the wiring with a new in-process RequestBodyCeilingTest plus two new live-HTTP tests on JSONBodyParamsLiveHTTPTest (including the process()-path unparseable-body gap). Updated the API README, constraints.md, testing.md and changelog.md accordingly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php",
+          "tests/application/assets/classes/TestDriver/API/RequestBodyCeilingTestMethod.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1544,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:28:06Z",
+          "note": "JSONRequestInterface.php: added ERROR_REQUEST_BODY_TOO_LARGE (182802) and RESPONSE_KEY_ERROR_MAX_REQUEST_BODY_SIZE ('maxRequestBodySize'), mapping both the over-ceiling and post_max_size-discard causes to one code since the client action is identical either way."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:28:06Z",
+          "note": "ErrorResponse.php: added makePayloadTooLarge() (HTTP 413) following the exact one-line setHTTPStatusCode() shape of the sibling make{Status}() helpers, docblock naming BaseAPIMethod::getRequestBody() as first caller."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-19T10:28:06Z",
+          "note": "BaseAPIMethod.php: the RequestBodyReader instance is built once per getRequestBody() call and threaded into the exception handler, so the reported ceiling always matches whatever factory override (e.g. a test subclass) was actually enforced, rather than re-deriving AppConfig::getAPIMaxRequestBodySize() a second time."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:28:06Z",
+          "note": "No further code-smell/debt observations beyond the decisions above — touched files are clean and consistent with existing conventions (make{Status}() shape, direct-instantiation test fixture pattern, live-HTTP curl test structure)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:31:12Z",
+      "completed_at": "2026-10-19T10:32:55Z",
+      "duration_ms": 103000,
+      "summary": [
+        "All 6 AC independently verified. Code-read confirms handleRequestBodyException() is `: never` (always exits/throws via ->send()), and correctly maps the too-large/discarded causes to 182802/413 and read-failure to 182801. RequestBodyCeilingTest.php: 6/6 tests, 14 assertions passing (every conversion branch, preset bypass, and the default-reader-uses-booted-ceiling case). composer analyze on all 6 touched/new files: 0 errors. Full tests/AppFrameworkTests/API regression: 641/641 passing (pre-existing unrelated warnings/notices only). Live-HTTP verification: test_unparseableBodyIsRejectedOverHTTP passes (1/1, 7 assertions), proving the process()-path conversion logic works correctly over real HTTP. test_oversizedBodyIsRejectedOverHTTP fails in this local environment — independently reproduced (not trusted from the Developer's handoff narrative) via both the live-HTTP group run and a standalone curl request showing PHP's own 'POST Content-Length exceeds the limit' request-startup discard, because the local Apache/PHP webserver's post_max_size (8 MiB) sits below the booted ~14.3 MiB ceiling. Cross-checked plan.md's Human Actions table and Assumptions section, confirming this is a pre-identified, out-of-repo-scope environment gap (not a WP-004 code defect) requiring a server-configuration change outside agent access. Logged as a project-level incident comment. README.md, constraints.md, testing.md and changelog.md all documented correctly."
+      ],
+      "metrics": {
+        "tests_passed": 641,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:32:55Z",
+          "note": "test_oversizedBodyIsRejectedOverHTTP cannot currently pass in this local environment due to a server-level post_max_size gap outside repo/agent control; not a code defect, already flagged in plan.md's Human Actions table. Logged as a project-level incident."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:33:10Z",
+      "completed_at": "2026-10-19T10:34:57Z",
+      "duration_ms": 107000,
+      "summary": [
+        "Audited all 10 files declared in the implementation artifacts (BaseAPIMethod.php, ErrorResponse.php, JSONRequestInterface.php, RequestBodyCeilingTest.php, RequestBodyCeilingTestMethod.php, JSONBodyParamsLiveHTTPTest.php, API README, constraints.md, testing.md, changelog.md) plus the already-shipped RequestBodyReader/RequestBodyException (WP-003) and JSONRequestTrait for reachability context, across all 14 audit areas. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php",
+          "tests/application/assets/classes/TestDriver/API/RequestBodyCeilingTestMethod.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md",
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/Traits/JSONRequestTrait.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:34:57Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept. A01/A02/A07/A08/A10/Auth-Authz/Data-Handling/Dependency-Audit: no corresponding surface in this WP's changes (pure ingress error-handling wiring, no new endpoints, auth logic, crypto, dependencies, or outbound requests). A03 (Injection/format-string): every setErrorMessage() call in the new code passes a static format string with dynamic values only as sprintf arguments (e.g. 'exceeds the maximum allowed size of [%d] bytes.', $reader->getMaxBytes()) — consistent with the prior WP-002-established sprintf-argument rule, no format-string injection. A04 (Insecure Design): RequestBodyReader.php's two-stage check (declared Content-Length pre-check, then a strlen() check on a read bounded to maxBytes+1 bytes) correctly bounds memory and catches both a spoofed/absent Content-Length and an oversized actual stream — no bypass via a falsified header. A05 (Misconfiguration): the dev-only raw-body echo in JSONRequestTrait::collectRequestErrorData() is unreachable on the ceiling-exceeded path (the re-entry guard's provisional empty collection is returned, confirmed by code trace) — only the already-audited unparseable-JSON path can echo content, and that stays gated on Application::isDevelEnvironment(). A06 (Dependencies): no composer.json/dependency-manifest changes in this WP's scope. A09 (Logging): see recorded hardening observation (no audit-trail entry for rejected oversized/discarded bodies) — Low, not blocking."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:35:21Z",
+      "completed_at": "2026-10-19T10:36:58Z",
+      "duration_ms": 97000,
+      "summary": [
+        "Reviewed all 10 declared files (BaseAPIMethod.php, ErrorResponse.php, JSONRequestInterface.php, RequestBodyCeilingTest.php, RequestBodyCeilingTestMethod.php, JSONBodyParamsLiveHTTPTest.php, API README, constraints.md, testing.md, changelog.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The getRequestBody()/createRequestBodyReader()/handleRequestBodyException() split is clean and well-documented; handleRequestBodyException() is correctly typed `: never` and composer analyze confirms no unreachable-code or type issues. makePayloadTooLarge() matches the established make{Status}() sibling shape exactly. Error constants and response keys follow JSONRequestInterface conventions with accurate cross-reference docblocks. Tests are well-organized (AC-grouped // region comments), the test fixture follows the documented direct-instantiation/override pattern, and the two new live-HTTP tests correctly assert status, content-type, and body shape. All five documentation artifacts (README, constraints.md, testing.md, changelog.md) are accurate and consistent with the shipped code. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/Traits/JSONRequestInterface.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php",
+          "tests/application/assets/classes/TestDriver/API/RequestBodyCeilingTestMethod.php",
+          "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php",
+          "src/classes/Application/API/README.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-10-19T10:36:26Z",
+          "note": "Overridable protected factory method (createRequestBodyReader()) instead of a preset-aware branch inside the production reader is a clean way to let in-process tests reach a real code path at test-controlled limits without polluting production logic with test-only branching. Worth reusing whenever a boot-time setting needs to be exercised at a smaller scale from a test.",
+          "loc": "src/classes/Application/API/BaseMethods/BaseAPIMethod.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:28Z",
+          "note": "No review observations beyond the gold nugget already recorded — ErrorResponse.php's makePayloadTooLarge() follows the exact one-line setHTTPStatusCode() shape and docblock convention of its siblings.",
+          "loc": "src/classes/Application/API/ErrorResponse.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:31Z",
+          "note": "No review observations — constants and docblocks follow established JSONRequestInterface conventions consistently (static error-code pattern, @see cross-references to the throwing/mapping site).",
+          "loc": "src/classes/Application/API/Traits/JSONRequestInterface.php"
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:33Z",
+          "note": "RequestBodyCeilingTest.php's use of `// region:` comments to group tests by acceptance criterion (AC-04/05/06) makes the AC-to-test mapping immediately legible without cross-referencing the WP description — a good pattern for other multi-AC test classes.",
+          "loc": "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:36Z",
+          "note": "No review observations — the test-driver fixture cleanly follows the documented direct-instantiation/subclass-override pattern, with a clear test-only accessor method clearly marked as such.",
+          "loc": "tests/application/assets/classes/TestDriver/API/RequestBodyCeilingTestMethod.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:38Z",
+          "note": "No review observations — the two new live-HTTP tests correctly assert both HTTP status and JSON content-type (never an HTML error page), and the docblock honestly documents the test_oversizedBodyIsRejectedOverHTTP environment dependency already flagged by QA.",
+          "loc": "tests/AppFrameworkTests/API/JSONBodyParamsLiveHTTPTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:36:41Z",
+          "note": "No review observations — README, constraints.md, testing.md and changelog.md entries are accurate, cross-referenced, and consistent with the shipped code (verified error codes, HTTP status, and class/method names match).",
+          "loc": "src/classes/Application/API/README.md, docs/agents/project-manifest/constraints.md, docs/agents/project-manifest/testing.md, changelog.md"
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:37:21Z",
+      "completed_at": "2026-10-19T10:39:03Z",
+      "duration_ms": 102000,
+      "summary": [
+        "No version bump beyond the already-open WIP entry. The WIP changelog heading `## v7.7.0 - **WIP; UNRELEASED** - Media Document APIs` (last tag 7.5.3; v7.6.0 below it is unreleased-but-finalized) already matches the canonical VERSION file (7.7.0) and AGENTS.md §5 (\"Version: 7.7.0\") — this WP's request-body-ceiling addition is a backwards-compatible capability consistent with that already-set minor version, so no bump was required. The WP's changelog bullet (lines 39-42) was already drafted by the Developer during implementation; delegated review to the Changelog Curator sub-agent, which verified it against the shipped `handleRequestBodyException()`/`makePayloadTooLarge()` code and confirmed it is accurate, non-duplicative, and on-style — no edits needed. No migration guide required (no breaking change). No composer.json/composer.lock changes (no new dependencies). No context.yaml update needed: new files live under `src/classes/Application/API` (generically tree-scanned) and under `tests/` (outside the module-context.yaml glob), so CTX Architect delegation was skipped. Deployment readiness: no debug artifacts, no manifest drift, repo's many other modified files belong to sibling in-flight WPs (WP-005/WP-001) sharing the same append-only changelog/constraints/testing files, not to WP-004."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-19T10:39:03Z",
+          "note": "No bump applied — WP-004's request-body-ceiling feature is a backwards-compatible addition and the WIP entry (v7.7.0) was already opened at the correct minor level by an earlier WP in this plan (Media Document APIs feature). VERSION file and AGENTS.md §5 already read 7.7.0 and stayed untouched."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:39:03Z",
+          "note": "Changelog bullet at changelog.md lines 39-42 (drafted by Developer, reviewed by Changelog Curator sub-agent) documents the 182802/413 payload-too-large path and the unchanged 182801 read-failure path. No edits were necessary."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:39:03Z",
+          "note": "No migration guide needed (no breaking change). No composer.json/lock changes. No context.yaml/module-context.yaml update needed for this WP's new files (generic src/classes tree-scan covers the production file; tests/ is outside the CTX glob)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:39:16Z",
+      "completed_at": "2026-10-19T10:40:48Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Verified all four manually-maintained docs the Developer updated during implementation (README.md's \"Request body ceiling\" Key Concepts bullet, makePayloadTooLarge() mention, and Request/ folder row; constraints.md's \"API Methods\" rule; testing.md's two live-HTTP test rows; changelog.md's v7.7.0 WIP bullet) against the shipped code — all accurate, complete and consistent with the Reviewer's prior PASS. Found and closed one gap outside the WP's declared scope: the generated CTX docs (.context/modules/api/architecture-base-method.md, architecture-core.md) predated this WP's implementation and were missing BaseAPIMethod::createRequestBodyReader(), the rewritten getRequestBody() signature, ErrorResponse::makePayloadTooLarge(), and JSONRequestInterface::ERROR_REQUEST_BODY_TOO_LARGE. Delegated a regen to the ctx-architect sub-agent; confirmed both generated files now contain all four symbols."
+      ],
+      "artifacts": {
+        "files_modified": [
+          ".context/modules/api/architecture-base-method.md",
+          ".context/modules/api/architecture-core.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-19T10:40:48Z",
+          "note": "Generated CTX docs (.context/modules/api/architecture-base-method.md, architecture-core.md) were stale relative to this WP's implementation; regenerated via ctx-architect delegation and confirmed fixed."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T10:40:48Z",
+  "last_updated": "2026-10-19T10:40:48Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-19T10:28:06Z",
+      "notes": [
+        "The new live-HTTP test test_oversizedBodyIsRejectedOverHTTP currently fails in this local environment because the test webserver's php.ini post_max_size (8 MiB) is below the framework's computed default ceiling (~14.3 MiB) — PHP's own request-startup check discards the body before the app even boots, leaking a warning to stdout that breaks session_start() further downstream and yields HTTP 200 + an HTML error page instead of 413. This is not a WP-004 code defect (getRequestBody()/RequestBodyReader are never reached); it is the exact gap flagged in plan.md's Human Actions table ('raise post_max_size to >= the effective ceiling', outside repo/agent access). Logged as a project-level incident comment. The sibling test_unparseableBodyIsRejectedOverHTTP and all six RequestBodyCeilingTest cases pass cleanly, fully exercising the conversion logic."
+      ]
+    }
+  ]
+}

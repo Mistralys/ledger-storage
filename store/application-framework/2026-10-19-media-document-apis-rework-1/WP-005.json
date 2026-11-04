@@ -1,0 +1,234 @@
+{
+  "work_package_id": "WP-005",
+  "title": "SVG Delivery Response Header Hardening",
+  "description": "**Description:** Adds a shared response-header policy class and wires it into the single serving seam shared by media documents and uploads, so every served file gets `X-Content-Type-Options: nosniff` and SVG additionally gets a sandboxing Content-Security-Policy, closing the reachable inline-SVG-script risk at `media.php`.\n\n**Scope:**\n- `src/classes/Application/Media/Delivery/MediaResponseHeaders.php` (new)\n- `src/classes/Application/Media/DocumentTrait.php` (`serveFromRequest()` L304–L327, `sendFile()` L169–L177)\n- `src/classes/Application/Media/module-context.yaml`\n- `src/classes/Application/Media/README.md`\n- `docs/agents/project-manifest/constraints.md` (Media entry)\n- `docs/agents/project-manifest/testing.md` (live-HTTP table row for the media delivery test)\n- `changelog.md`\n\n**Deliverables:**\n- `MediaResponseHeaders` (namespace `Application\\Media\\Delivery`): `ACTIVE_CONTENT_EXTENSIONS = ['svg','svgz']`, `ACTIVE_CONTENT_CSP` constant, `static forExtension(string $extension) : array`, `static send(string $extension) : bool`\n- `DocumentTrait::serveFromRequest()` stores `createThumbnail($w,$h)` in a local `$path`, calls `MediaResponseHeaders::send(FileHelper::getExtension($path))` before handing `$path` to `FileHelper::sendFileAuto()`\n- `DocumentTrait::sendFile()` calls `MediaResponseHeaders::send(FileHelper::getExtension($this->getPath()))` before `FileHelper::sendFile()`\n- Both call sites log through `$this->log()` when `send()` returns `false`\n- `tests/AppFrameworkTests/Media/Delivery/MediaResponseHeadersTest.php` (new)\n- `tests/AppFrameworkTests/Media/Delivery/MediaDeliveryHeadersLiveHTTPTest.php` (new, `final`, `#[Group('live-http')]`), with its `createCommittedMedia()` helper, explicit commit/delete lifecycle, and `TESTS_SESSION_TYPE !== 'NoAuth'` skip guard\n- `composer dump-autoload` run after adding the new class file\n- A `Media/module-context.yaml` keyword entry for `MediaResponseHeaders`\n- `src/classes/Application/Media/README.md`: a \"Delivery\" note on the headers sent and the log entry written on a skipped send\n- `docs/agents/project-manifest/constraints.md`: a Media rule that served files get their headers from `MediaResponseHeaders`, and a new active-content type extends `ACTIVE_CONTENT_EXTENSIONS`\n- `docs/agents/project-manifest/testing.md` row for `MediaDeliveryHeadersLiveHTTPTest`\n- A `changelog.md` entry for the `nosniff`/CSP delivery headers\n\n**Estimated Complexity:** High\n\n**Rationale:** Response headers rather than SVG sanitisation keep the file byte-identical, leaving `isContentValid()` and the admin UI unaffected, and `<img>`-embedded SVG is never affected because browsers never run script in that context — only a directly opened URL is sandboxed. A single policy class called from the one shared serving seam (`DocumentTrait`) covers both media documents and uploads at once, avoiding the duplicated-fix trap the parent insight (`bddd007a`) warns about. A skipped header send is logged rather than silently dropped, so the one mitigation for this risk cannot disappear without a trace.\n\n**Rejected Approaches:** Sanitising SVG content on upload was rejected — it needs a maintained SVG allow-list parser (new dependency surface, false positives, a bypass history in every known implementation) and alters user files. Rejecting SVG uploads over the API outright was rejected because it reverses a prior, deliberate user decision to accept SVG. Forcing `Content-Disposition: attachment` for SVG was rejected because it breaks direct inline `<img>` viewing in the admin UI without being safer than a sandboxed CSP. A silent no-op when headers were already sent was rejected because it would let the only SVG mitigation vanish untraceably; letting PHP emit its own warning instead of guarding was rejected because it pollutes output.\n\n**Notes:** Independent of WP-001 through WP-004. The live-HTTP test must extend plain `AppFrameworkTestClasses\\ApplicationTestCase`, not `MediaTestCase` (whose `ImageMediaTestTrait::setUpImageTestCase()` opens a transaction and wipes the media table — committing inside it would commit that wipe). `media.php`'s test-environment authentication relies on `TESTS_SESSION_TYPE === 'NoAuth'` (research brief, verified); the test skips with a stated reason otherwise, per the plan's Assumptions and Risks. Together with WP-004, this WP is referenced by WP-007 (README) and WP-008 (exit gate). This WP shares three append-only files with WP-004 — `docs/agents/project-manifest/constraints.md`, `docs/agents/project-manifest/testing.md` and `changelog.md` — each WP adding its own distinct section/row/line; this is a merge-order concern, not an ordering dependency, since the two WPs are otherwise independent of each other. It also shares `src/classes/Application/Media/module-context.yaml` with WP-008, which conditionally adds a `sourcePaths` entry to the same file after this WP's keyword entry is in place; WP-008's existing dependency on every prior WP already orders that edit after this one. **High-complexity justification:** the header policy class, its two call-site changes, a unit test and a live-HTTP test with its own commit/delete lifecycle are one inseparable unit — the live-HTTP test is this security fix's only end-to-end proof, since `header()` calls are not observable under the CLI SAPI that the unit test runs under.\n\n**Code Observations:**\n- [brief] `DocumentTrait` is already namespaced (`Application\\Media`) and already imports `AppUtils\\FileHelper`; both its users (`Application_Media_Document`, `Application_Uploads_Upload`) use `Application_Traits_Loggable`, so `$this->log()` is available in both call sites without a new dependency.\n- [brief] `FileHelper::sendFileAuto()` sends as attachment only when `!canBrowserDisplay($ext)`; `MimeTypes.php` marks `svg` as browser-displayable — confirms the inline-serving risk this WP mitigates is real and reachable today via `media.php` → `Application_Media_Delivery::serveFromRequest()` → `DocumentTrait`.\n- [brief] `createThumbnail()` returns the original file path for SVG (no thumbnail support), so `serveFromRequest()` and `sendFile()`'s extension source are identical for SVG today; keying on the sent path (not the document's own extension) future-proofs the policy if a format's thumbnail is ever rendered to a different type.\n- [brief] Shared DB/storage between the PHPUnit process and `media.php` (both resolve `APP_ROOT` to `tests/application`) is verified in the research brief, which is why the live-HTTP test must commit its record explicitly and clean it up itself — no base test class does either.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "MediaResponseHeaders::forExtension() returns X-Content-Type-Options: nosniff for every extension, and additionally Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox for svg/svgz case-insensitively, and for no other extension (plan AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "MediaResponseHeaders::send() returns false and emits nothing when headers were already sent, and true otherwise (plan AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "DocumentTrait keys the policy on the extension of the file actually sent (the thumbnail/original path, not the document's stored extension) and logs through $this->log() whenever send() returns false (plan AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "Serving an SVG media document through media.php sends Content-Type: image/svg+xml inline, plus the CSP and nosniff headers; serving a PNG sends nosniff and no CSP (plan AC-09).",
+      "met": true
+    },
+    {
+      "criterion": "MediaResponseHeadersTest passes: test_nosniffForEveryExtension, test_cspOnlyForActiveContent, test_activeContentMatchIsCaseInsensitive, test_sendReportsWhetherHeadersWereEmitted.",
+      "met": true
+    },
+    {
+      "criterion": "MediaDeliveryHeadersLiveHTTPTest passes (or skips with a stated reason when TESTS_SESSION_TYPE !== 'NoAuth'): test_svgIsServedInlineWithSandboxCSP, test_pngIsServedWithNosniffOnly; the test's committed record and file are removed in tearDown() regardless of assertion outcome.",
+      "met": true
+    },
+    {
+      "criterion": "Media/README.md, constraints.md and testing.md document the new headers and test, and changelog.md carries the corresponding line.",
+      "met": true
+    },
+    {
+      "criterion": "composer dump-autoload has been run and MediaResponseHeaders autoloads correctly, and src/classes/Application/Media/module-context.yaml carries a keyword entry naming it.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T09:33:25Z",
+      "completed_at": "2026-10-19T09:44:38Z",
+      "duration_ms": 673000,
+      "summary": [
+        "Added Application\\Media\\Delivery\\MediaResponseHeaders as the single response-header policy for every file DocumentTrait serves (serveFromRequest() and sendFile(), shared by media documents and uploads): nosniff for every file, plus a sandboxing CSP for svg/svgz, keyed on the extension of the file actually sent. Both call sites log via $this->log() when send() is skipped. Added a unit test and a live-HTTP test that serves a committed media document through the real media.php entry point and verifies the headers over real HTTP dispatch. Documented the policy in the Media README, constraints.md, testing.md, module-context.yaml and the changelog."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Delivery/MediaResponseHeaders.php",
+          "src/classes/Application/Media/DocumentTrait.php",
+          "src/classes/Application/Media/README.md",
+          "src/classes/Application/Media/module-context.yaml",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md",
+          "tests/AppFrameworkTests/Media/Delivery/MediaResponseHeadersTest.php",
+          "tests/AppFrameworkTests/Media/Delivery/MediaDeliveryHeadersLiveHTTPTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 131,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T09:44:38Z",
+          "note": "### Implementation Summary\nAdded Application\\Media\\Delivery\\MediaResponseHeaders with ACTIVE_CONTENT_EXTENSIONS (svg/svgz), ACTIVE_CONTENT_CSP, forExtension() (pure) and send() (emits headers unless already sent). Wired into DocumentTrait::sendFile() and serveFromRequest(), both storing the sent path in a local variable and keying the policy on FileHelper::getExtension($path) rather than the document's own extension, logging through $this->log() when send() reports a skip. Ran composer dump-autoload after adding the new class file. Verified against a real local webserver that the live-HTTP test's two scenarios (SVG inline with CSP, PNG with nosniff only) pass, and that the test's created record and file are fully cleaned up afterward (checked directly against the test database and filesystem).\n\n### Verification Summary\n- Tests run: tests/AppFrameworkTests/Media/Delivery/MediaResponseHeadersTest.php, tests/AppFrameworkTests/Media/Delivery/MediaDeliveryHeadersLiveHTTPTest.php (via `--group live-http`, against a real local webserver), the full tests/AppFrameworkTests/Media suite, and the full default `composer test` run for regression.\n- Static analysis run: composer analyze (PHPStan level 5) on the new class, DocumentTrait.php, and both new test files.\n- Result: all green. The default composer test run shows the same 7 pre-existing LDAP-config-related failures present before this WP's changes (missing local tests/application/config/test-cas-config.php — an environment gap, not a regression).\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) MediaResponseHeaders.php - send() takes an optional $headersSent=null override parameter (falls back to the real headers_sent() when omitted) rather than the plan's bare send(string $extension) signature, since headers_sent() cannot be reliably forced to true from inside a PHPUnit test under the CLI SAPI without disrupting PHPUnit's own output buffering. Every production call site is unaffected.\n\n#### Follow-Up Items\n- [high] (code-smell) src/classes/Application/Media/DocumentTrait.php:32 - getMaxThumbnailSize() contains a stray `$this-` token (`return $this-$this->getThumbnailSourceImage()->getWidth();`), almost certainly a copy-paste bug causing incorrect arithmetic instead of returning the intended width. Out of scope for this WP; should be fixed as its own bug ticket."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T09:52:46Z",
+      "completed_at": "2026-10-19T09:54:36Z",
+      "duration_ms": 110000,
+      "summary": [
+        "All 8 AC independently verified. MediaResponseHeaders::forExtension() returns nosniff for every extension plus the exact CSP for svg/svgz case-insensitively (code-read + MediaResponseHeadersTest 4/4 passing). send() correctly no-ops and returns false when headers already sent via an explicit test-only override param (a documented, non-breaking signature extension over the plan's bare signature). DocumentTrait's two call sites key on the locally-stored sent-path extension and log via $this->log() on skip. Live-HTTP verification was run for real (not trusted from the Developer's narrative): confirmed a real webserver reachable at the configured TESTS_BASE_URL, then ran composer test-group -- live-http --filter MediaDeliveryHeadersLiveHTTPTest, 2/2 passing, 14 assertions, and confirmed no leftover test media/files/git changes afterward (clean commit/delete lifecycle). README.md, constraints.md, testing.md and changelog.md all documented correctly; module-context.yaml carries the keyword entry; composer dump-autoload / autoloading confirmed working since all tests run. composer analyze on all 4 touched/new files: 0 errors. Full tests/AppFrameworkTests/Media regression: 137/137 passing (2 pre-existing unrelated deprecations). Edge-case spot checks (empty-string and whitespace-padded extension) confirm forExtension() does strict case-insensitive equality matching, not substring matching. Found and flagged (as a high-priority bug observation, not a blocker) a genuine pre-existing defect at DocumentTrait.php:32 (getMaxThumbnailSize() stray-token typo `$this-$this->...`), confirmed via git diff to predate this WP and correctly left untouched/out of scope."
+      ],
+      "metrics": {
+        "tests_passed": 137,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-10-19T09:54:36Z",
+          "note": "Pre-existing, out-of-scope bug flagged at DocumentTrait.php:32 (getMaxThumbnailSize stray-token typo) — should be filed as its own ticket, does not block this WP since it predates these changes and was correctly left untouched."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:11:36Z",
+      "completed_at": "2026-10-19T10:13:41Z",
+      "duration_ms": 125000,
+      "summary": [
+        "Audited MediaResponseHeaders.php, DocumentTrait.php's two call sites, plus the surrounding FileSender/storage-path infrastructure across all 14 areas. No Critical, High, or Medium verdict-affecting findings. Security sign-off: PASS. Independently re-verified (not assumed from the plan's own rationale) that the fix is reachable (media storage is outside the webroot, media.php is the sole serving path) and non-bypassable (FileSender's own header() calls use distinct header names, headers are sent before body output). This closes the previously-open SVG-stored-XSS carryover item tracked in the sibling Media Document APIs plan's knowledge base."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Delivery/MediaResponseHeaders.php",
+          "src/classes/Application/Media/DocumentTrait.php",
+          "src/classes/Application/Media/README.md",
+          "src/classes/Application/Media/module-context.yaml",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md",
+          "tests/AppFrameworkTests/Media/Delivery/MediaResponseHeadersTest.php",
+          "tests/AppFrameworkTests/Media/Delivery/MediaDeliveryHeadersLiveHTTPTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:13:41Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The SVG-stored-XSS mitigation (nosniff for every served file, sandboxing CSP for svg/svgz) was independently verified reachable and non-bypassable: media storage is outside the public webroot so media.php is the sole serving path, FileSender's downstream header() calls use distinct header names and cannot clobber the policy headers, and header ordering is correct (headers before body in both call sites). Three non-blocking observations recorded via ledger_add_observation: (1) info confirming the fix's reachability/non-bypassability chain; (2) low hardening note on the accepted (documented, by-design) trade-off that a 'headers already sent' condition logs but does not abort serving; (3) info confirming no surface in the remaining 11 areas. The pre-existing DocumentTrait::getMaxThumbnailSize() stray-token bug flagged by Developer/QA is a correctness defect, not an exploitable security weakness, and is correctly out of this audit's scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:15:22Z",
+      "completed_at": "2026-10-19T10:16:17Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Reviewed 9 files (MediaResponseHeaders.php, DocumentTrait.php's two call sites, the two new test files, and the README/constraints/testing/changelog doc updates). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The header policy is minimal, well-tested (unit + live-HTTP), and keyed on the sent path's extension rather than the document's stored extension, a forward-looking choice. Confirmed the pre-existing DocumentTrait::getMaxThumbnailSize() stray-token bug predates this WP (2023 commit) and is correctly left untouched/out of scope. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:16:17Z",
+          "note": "No Fix-Forward edits needed — code and documentation are already clean, accurate, and consistent with project conventions. Pre-existing out-of-scope bug at DocumentTrait.php (getMaxThumbnailSize stray-token typo) confirmed via git blame to predate this WP (introduced 2023-11-03); correctly left untouched by Developer and this review, and should be filed as its own ticket by the PM."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:28:43Z",
+      "completed_at": "2026-10-19T10:29:32Z",
+      "duration_ms": 49000,
+      "summary": [
+        "No version bump — WP-005 joins the existing WIP; UNRELEASED v7.7.0 entry already open for this plan (minor bump from last-tagged 7.5.3, driven by the sibling Media Document API additions). The changelog's top heading, VERSION file, and AGENTS.md §5 version row all already agree at 7.7.0; the Developer had already appended this WP's MediaResponseHeaders line to the WIP entry during implementation, and it accurately covers the nosniff/CSP delivery-header hardening with no omissions. This is a backwards-compatible security hardening addition (no breaking change, no migration guide needed). module-context.yaml's new keyword entry needs no CTX Architect delegation since the Media module is already covered by the root context.yaml's existing src/classes/**/module-context.yaml glob. No debug artefacts found in the new MediaResponseHeaders.php; composer.json has no app-version field in this repo (dependency versions only, as expected)."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-19T10:29:32Z",
+          "note": "WIP version stays at v7.7.0 — this WP's response-header hardening is a backwards-compatible addition that does not need a larger bump than the minor already carried by the WIP entry (driven by the sibling Media Document API feature set in this same plan). Confirmed against git describe --tags --abbrev=0 (7.5.3) that 7.7.0 is a correctly-sized minor bump over the last release."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:29:32Z",
+          "note": "Changelog entry for MediaResponseHeaders was already present in the WIP v7.7.0 entry (added by the Developer during implementation) and was reviewed for accuracy — it correctly describes nosniff-for-every-file plus SVG/SVGZ sandboxing CSP via DocumentTrait's shared serving seam, with no migration note needed since it's non-breaking."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:29:32Z",
+          "note": "Skipped CTX Architect delegation: Media/module-context.yaml's new MediaResponseHeaders keyword entry is a content addition to an existing module already covered by the root context.yaml's src/classes/**/module-context.yaml glob, per prior confirmed pattern on this repo (WP-008, 2026-10-16-media-document-apis project)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:29:44Z",
+      "completed_at": "2026-10-19T10:30:39Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Verified documentation for the MediaResponseHeaders delivery-header hardening is already complete and accurate; no changes needed. Confirmed README.md's new \"Delivery\" section and folder-structure row, constraints.md's \"Served-File Response Headers (Media)\" rule, testing.md's MediaDeliveryHeadersLiveHTTPTest row, changelog.md's v7.7.0 WIP entry, and module-context.yaml's MediaResponseHeaders keyword entry all accurately describe the implemented behaviour. Also confirmed the CTX-generated .context/modules/media/{overview,architecture-core,file-structure}.md files were already regenerated and correctly surface MediaResponseHeaders. Checked the neighbouring Uploads module (which shares DocumentTrait's serving seam) — it has no README.md or module-context.yaml of its own, so there was nothing stale to update there."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:30:39Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent. Full gap analysis performed (README, constraints.md, testing.md, changelog.md, module-context.yaml, CTX-generated .context/ files, and neighbouring Uploads module) with no gaps found."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T10:30:39Z",
+  "last_updated": "2026-10-19T10:30:39Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-19T10:13:41Z",
+      "notes": [
+        "The SVG-stored-XSS risk previously tracked as open across the sibling 2026-10-16-media-document-apis plan's security knowledge base is now closed by this WP. Pre-existing out-of-scope bug at DocumentTrait.php:36 (getMaxThumbnailSize stray-token typo, already flagged by Developer/QA) is a logic defect, not a security finding."
+      ]
+    }
+  ]
+}

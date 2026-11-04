@@ -1,0 +1,141 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Request Body Size Config",
+  "description": "**Description:** Adds the four-part optional-config setting `APP_API_MAX_REQUEST_BODY_SIZE` and a pure derivation helper that computes a default ceiling from the existing file-content-size limit when the setting is left at `0`.\n\n**Scope:**\n- `src/classes/Application/ConfigSettings/BaseConfigRegistry.php`\n- `src/classes/Application/Bootstrap/Bootstrap.php` (near L273)\n- `src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php`\n- `src/classes/Application/ConfigSettings/AppConfig.php`\n\n**Deliverables:**\n- `BaseConfigRegistry::API_MAX_REQUEST_BODY_SIZE = 'APP_API_MAX_REQUEST_BODY_SIZE'` with a docblock stating `0` means derived\n- `Bootstrap::registerOptionalSetting(API_MAX_REQUEST_BODY_SIZE, 0)` default\n- `SetAppConfigSettingTrait::setAPIMaxRequestBodySize(int $bytes)`\n- `AppConfig::API_REQUEST_BODY_OVERHEAD = 1048576`\n- `AppConfig::deriveAPIMaxRequestBodySize(int $configured, int $fileContentLimit) : int` (pure helper)\n- `AppConfig::getAPIMaxRequestBodySize() : int` delegating to the derivation with booted settings\n- `tests/AppFrameworkTests/API/Request/APIMaxRequestBodySizeTest.php` (new)\n\n**Estimated Complexity:** Low\n\n**Rationale:** Deriving the default ceiling from the existing file-content limit keeps one operator knob meaningful (raising the file limit raises the ceiling automatically), while the explicit override covers installs with other large JSON methods. Boot settings cannot be changed at test time, so the derivation is split into a pure, directly testable helper.\n\n**Rejected Approaches:** A fixed default (e.g. 16 MiB) was rejected because it drifts once operators raise the file-content limit. A ceiling configured per API method was rejected because no consumer needs one yet — only media methods carry large bodies, and they already share the file limit.\n\n**Notes:** This WP's deliverable (`AppConfig::getAPIMaxRequestBodySize()`) is consumed by WP-003 and WP-004, which must be sequenced after it. `boot_constant()` settings are fixed at boot and cannot be lowered from a test, which is why `deriveAPIMaxRequestBodySize()` exists as a separately testable pure function (constraint recorded in the research brief).\n\n**Code Observations:**\n- [brief] The four-part optional-config pattern is demonstrated end to end by `API_MAX_FILE_CONTENT_SIZE`: `BaseConfigRegistry.php` L292–L300, `Bootstrap.php` L273, `SetAppConfigSettingTrait.php` L137–L140, `AppConfig.php` L193–L196.\n- [brief] `Bootstrap.php` L575–L578: `boot_constant()` → `Application_Bootstrap::getSetting()`; settings are fixed at boot, which is why no `tests/AppFrameworkTests/ConfigSettings/` folder exists and why existing size-limit tests use per-instance setters instead of config overrides.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "AppConfig::deriveAPIMaxRequestBodySize($configured, $fileLimit) returns $configured when it is > 0, and otherwise intdiv($fileLimit * 4, 3) + 1048576 (plan AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "AppConfig::getAPIMaxRequestBodySize() returns that derivation for the booted settings: 15029589 with the test application's defaults (plan AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "APIMaxRequestBodySizeTest passes: test_zeroDerivesFromFileLimit, test_derivedCeilingFollowsRaisedFileLimit, test_positiveValueIsReturnedAsIs, test_bootedGetterUsesDerivation.",
+      "met": true
+    },
+    {
+      "criterion": "The new constant and setting follow the existing four-part pattern demonstrated by API_MAX_FILE_CONTENT_SIZE (constant, bootstrap default, setter, getter all present).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T09:31:40Z",
+      "completed_at": "2026-10-19T09:33:19Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Added the four-part APP_API_MAX_REQUEST_BODY_SIZE optional setting (constant, bootstrap default of 0, per-instance setter) plus AppConfig::deriveAPIMaxRequestBodySize() as a pure, directly testable helper and AppConfig::getAPIMaxRequestBodySize() wiring it to booted settings, following the existing API_MAX_FILE_CONTENT_SIZE pattern exactly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/ConfigSettings/BaseConfigRegistry.php",
+          "src/classes/Application/Bootstrap/Bootstrap.php",
+          "src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php",
+          "src/classes/Application/ConfigSettings/AppConfig.php",
+          "tests/AppFrameworkTests/API/Request/APIMaxRequestBodySizeTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 628,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T09:33:19Z",
+          "note": "### Implementation Summary\nAdded BaseConfigRegistry::API_MAX_REQUEST_BODY_SIZE ('APP_API_MAX_REQUEST_BODY_SIZE'), registered with a 0 default in Bootstrap::setupConfig() (treated as \"derive the ceiling\"), and SetAppConfigSettingTrait::setAPIMaxRequestBodySize() for per-instance overrides, mirroring API_MAX_FILE_CONTENT_SIZE's existing four-part pattern exactly. AppConfig::deriveAPIMaxRequestBodySize() is a pure function (no boot_constant() access) so it can be tested with arbitrary inputs; AppConfig::getAPIMaxRequestBodySize() wires it to the booted settings. Created the new tests/AppFrameworkTests/API/Request/ folder for the new test file, since no Request-level API test folder existed yet.\n\n### Verification Summary\n- Tests run: tests/AppFrameworkTests/API/Request/APIMaxRequestBodySizeTest.php and the full tests/AppFrameworkTests/API suite for regression.\n- Static analysis run: composer analyze (PHPStan level 5) on all four modified source files and the new test file.\n- Result: all green (pre-existing PHPUnit notices/warnings in unrelated files untouched by this WP).\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) BaseConfigRegistry.php - Placed API_MAX_REQUEST_BODY_SIZE immediately after API_MAX_FILE_CONTENT_SIZE to keep the two related settings adjacent in the file.\n- [low] (decision) AppConfig.php::deriveAPIMaxRequestBodySize() - Treats any $configured <= 0 (not only === 0) as \"derive the default\", a defensive widening consistent with similar guards elsewhere in the codebase; it does not change behavior for the documented 0/positive cases the acceptance criteria specify.\n\n#### Follow-Up Items\nNone — no additional code smells or debt were surfaced in the touched files during this session."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T09:51:52Z",
+      "completed_at": "2026-10-19T09:52:40Z",
+      "duration_ms": 48000,
+      "summary": [
+        "All 4 AC independently verified. The four-part optional-config pattern (BaseConfigRegistry constant, Bootstrap::registerOptionalSetting default 0, SetAppConfigSettingTrait setter, AppConfig getter) is present and matches API_MAX_FILE_CONTENT_SIZE's existing shape exactly. deriveAPIMaxRequestBodySize() math verified by hand (intdiv(10485760*4,3)+1048576 = 15029589) matching AC-03 and getAPIMaxRequestBodySize()'s booted-default value. APIMaxRequestBodySizeTest.php: 4/4 tests passing. composer analyze on all 5 touched/new files: 0 errors. Full tests/AppFrameworkTests/API regression: 628/628 passing. Edge-case stress test (uncommitted scratch check): negative configured values correctly treated as \"derive\", and a zero file-content limit correctly yields just the overhead constant with no crash."
+      ],
+      "metrics": {
+        "tests_passed": 628,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T09:52:40Z",
+          "note": "No observations beyond those already logged incrementally — clean, minimal, exact-scope implementation."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T09:56:53Z",
+      "completed_at": "2026-10-19T09:57:15Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Reviewed 5 files (BaseConfigRegistry.php, Bootstrap.php, SetAppConfigSettingTrait.php, AppConfig.php, APIMaxRequestBodySizeTest.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The new APP_API_MAX_REQUEST_BODY_SIZE setting follows the existing four-part API_MAX_FILE_CONTENT_SIZE pattern exactly across all four files. deriveAPIMaxRequestBodySize() is correctly pure (no boot_constant access) enabling direct unit testing, and the derivation math matches AC-03 exactly (verified by hand: intdiv(10485760*4,3)+1048576 = 15029589). Tests are minimal and cover all specified cases. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/ConfigSettings/BaseConfigRegistry.php",
+          "src/classes/Application/Bootstrap/Bootstrap.php",
+          "src/classes/Application/ConfigSettings/SetAppConfigSettingTrait.php",
+          "src/classes/Application/ConfigSettings/AppConfig.php",
+          "tests/AppFrameworkTests/API/Request/APIMaxRequestBodySizeTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T09:57:15Z",
+          "note": "No blocking or fix-forward findings. Clean, minimal implementation that mirrors an established pattern precisely."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T10:02:16Z",
+      "completed_at": "2026-10-19T10:02:47Z",
+      "duration_ms": 31000,
+      "summary": [
+        "No documentation changes needed. WP-002 adds internal config plumbing (APP_API_MAX_REQUEST_BODY_SIZE setting, derivation helper, getter) that is not yet consumed by anything user-facing — its own Deliverables list does not include README/changelog updates, and none exist for the prior analogous setting's introduction either (verified no ConfigSettings README exists). Will verify README/changelog coverage lands correctly when WP-003/WP-004 wire this getter into actual request handling."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T10:02:40Z",
+          "note": "No documentation observations — WP-002 adds internal plumbing (new APP_API_MAX_REQUEST_BODY_SIZE optional setting, derivation helper, getter) with no README/changelog entry listed in its own Deliverables, since nothing yet consumes/enforces the setting. Confirmed no existing README documents the config-settings surface area (no ConfigSettings/README.md exists) and no changelog entry references the new setting. Expect the user-facing documentation (README mention, changelog line) to land with WP-003/WP-004, which actually wire getAPIMaxRequestBodySize() into request handling — will verify there."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T10:02:47Z",
+  "last_updated": "2026-10-19T10:02:47Z"
+}

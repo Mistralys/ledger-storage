@@ -1,0 +1,164 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Distinct discarded-body message and rejection logging",
+  "description": "**Plan Context:** This plan closes the follow-up items from rework-1's synthesis — the `DocumentTrait` thumbnail-size defect, the `post_max_size` gap in the request-body ceiling, missing rejection logging, two test coverage gaps, and documentation fixes — building on rework-1's uncommitted implementation for the unreleased v7.7.0 release.\n\n**Description:** Splits `BaseAPIMethod::handleRequestBodyException()` into one branch per rejection type, gives the `post_max_size`-discarded case its own client message (the message specified but never shipped in rework-1), and adds diagnostic logging for every rejected request body, mirroring `authorize()`'s existing logging pattern.\n\n**Scope:**\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` (`handleRequestBodyException()`, L536–L551)\n- `tests/AppFrameworkTests/API/RequestBodyCeilingTest.php`\n\n**Deliverables:**\n- `handleRequestBodyException()` restructured into separate TOO_LARGE / DISCARDED / READ_FAILED branches, each logging via `$this->log()` before sending the error response, using the method name, a reason label (`too large`, `discarded by post_max_size`, `read failed`), the declared length (or `'unknown'`), and the limit — all passed as sprintf arguments, never interpolated into the format string.\n- DISCARDED branch message: `'The request body ([%s] bytes declared) was discarded by the server because it exceeds the server upload limit (post_max_size).'`, with the declared length as the argument; keeps code 182802, HTTP 413, and `maxRequestBodySize` in the data.\n- TOO_LARGE branch keeps its existing message `'The request body exceeds the maximum allowed size of [%d] bytes.'`, code 182802, HTTP 413, and `maxRequestBodySize`.\n- READ_FAILED branch keeps code 182801, unchanged.\n- Method docblock updated to state rejections are logged when logging is enabled.\n- `RequestBodyCeilingTest::test_discardedBodyYields182802And413` extended to assert the new message; `test_oversizedBodyYields182802And413` extended with a negative assertion that its message does not mention `post_max_size`.\n- New tests `test_oversizedBodyIsLogged`, `test_discardedBodyIsLogged`, `test_readFailureIsLogged`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `handleRequestBodyException()` is the single conversion point for all three rejection types and already mirrors `authorize()`'s logging pattern, so logging there uses the method's own logger with no new dependency. These are diagnostic entries only — they exist when logging is enabled and carry the method name but no caller identity (the body is read during parameter validation, before `authorize()` resolves an API key) — so they are documented as diagnostic, never as an audit trail.\n\n**Rejected Approaches:**\n- Write a durable `Application_ErrorLog` entry per rejection — rejected: error-log entries are reserved for unexpected throwables, and a rejected body is an expected client error (insight `af333a25`).\n- Log inside `RequestBodyReader` itself — rejected: gives the I/O class a logging dependency and duplicates the method context already available in `BaseAPIMethod`.\n\n**Notes:** Depends on WP-003: both edit the request-body path, and this WP's tests assume the effective-ceiling semantics WP-003 introduces. No API key ID is logged — `_process()` runs `validate()` (which reads the body) before `authorize()`, so no authenticated caller identity exists yet. The three reason labels stay literals inside the method, not public constants, since nothing outside reads them. `RequestBodyException` must stay internal and never reach a client (constraint carried from the research brief). Scope overlap: this WP edits `BaseAPIMethod.php`'s `handleRequestBodyException()` and `RequestBodyCeilingTest.php`, both also touched by WP-003 (`createRequestBodyReader()` and `test_defaultReaderUsesBootedCeiling()` respectively) — the method and test sets are disjoint.\n\n**Code Observations:**\n- `authorize()` (`BaseAPIMethod.php` L216–L257) already logs each denial via `$this->log()`, with the key ID and method name as sprintf arguments, before sending the error — the pattern this WP mirrors.\n- `Application_Traits_Loggable::log()` (`Loggable.php` L54–L62, L77–L82) returns early when `isLoggingEnabled()` is false, and the enabled state is cached per instance from `AppFactory::createLogger()->isLoggingEnabled()` — so logging must be enabled before the method instance first logs.\n- `_process()` (L309–L317) runs `rejectRemovedParams()`, then `validate()` (which reads the JSON body via `JSONRequestTrait::getRequestData()`), then `authorize()` — confirming no authenticated identity exists at body-rejection time.\n- `Logger.php`: `setLoggingEnabled()` (L99), `getLog()` (L568), `clearLog()` (L193); test precedent for asserting log content is `CASLoggingTest.php` L36.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A DISCARDED body yields 182802/HTTP 413, maxRequestBodySize in the data, and a message naming the declared length and post_max_size (test_discardedBodyYields182802And413).",
+      "met": true
+    },
+    {
+      "criterion": "A TOO_LARGE body keeps its existing message, and that message does not mention post_max_size (test_oversizedBodyYields182802And413).",
+      "met": true
+    },
+    {
+      "criterion": "READ_FAILED keeps code 182801, unchanged behavior.",
+      "met": true
+    },
+    {
+      "criterion": "With logging enabled (AppFactory::createLogger()->setLoggingEnabled(true) then clearLog() before creating the method, restored in tearDown()), each of the three rejection types writes one log entry whose text contains 'Request body rejected', the method name (getMethodName()), the reason label, the declared length or 'unknown', and the limit (test_oversizedBodyIsLogged, test_discardedBodyIsLogged, test_readFailureIsLogged).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:06:09Z",
+      "completed_at": "2026-10-19T13:11:25Z",
+      "duration_ms": 316000,
+      "summary": [
+        "Split BaseAPIMethod::handleRequestBodyException() into three distinct branches (TOO_LARGE, DISCARDED, READ_FAILED), each logging a diagnostic entry via $this->log() before sending its error response, and gave the DISCARDED branch its own client-facing message naming the declared length and post_max_size. Extended RequestBodyCeilingTest with the new message assertions and three new logging tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:11:25Z",
+          "note": "### Implementation Summary\nSplit `handleRequestBodyException()` in `BaseAPIMethod.php` from a single if/else (READ_FAILED vs. everything else, with DISCARDED silently collapsing into the TOO_LARGE branch) into three explicit branches keyed on `RequestBodyException::getCode()`. Each branch now logs a diagnostic entry via `$this->log()` before sending its error response, mirroring `authorize()`'s existing pattern: method name, reason label ('too large' / 'discarded by post_max_size' / 'read failed'), declared length (or 'unknown' when absent), and the limit, all passed as sprintf arguments. The DISCARDED branch gained its own client-facing message naming the declared length and post_max_size, while keeping code 182802, HTTP 413, and maxRequestBodySize in the data. TOO_LARGE and READ_FAILED behavior is otherwise unchanged. The method docblock was updated to document the per-branch logging and that it only fires when isLoggingEnabled() is true.\n\n### Verification Summary\n- Tests run: tests/AppFrameworkTests/API/RequestBodyCeilingTest.php (full file); tests/AppFrameworkTests/API (full directory regression)\n- Static analysis run: composer analyze (PHPStan) scoped to BaseAPIMethod.php and RequestBodyCeilingTest.php\n- Result: PASS — all RequestBodyCeilingTest cases green, no regressions in the API test directory, no PHPStan errors introduced\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) BaseAPIMethod.php handleRequestBodyException(): kept the three reason labels as inline sprintf literals rather than named constants, per the WP's own rationale that nothing outside the method reads them.\n\n#### Follow-Up Items\n- [low] (improvement) RequestBodyCeilingTest.php: added enableRequestBodyLogging()/getLogAsString() helpers mirroring CASLoggingTest's AppFactory::createLogger() pattern; named distinctly from the parent ApplicationTestCase::enableLogging() (which toggles echo-mode logging/request log, not isLoggingEnabled()) to avoid an inherited-method visibility conflict. Pre-test logging state is captured in setUp() and restored in tearDown() so the test suite's global logging flag is never left mutated."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:11:48Z",
+      "completed_at": "2026-10-19T13:13:37Z",
+      "duration_ms": 109000,
+      "summary": [
+        "All 4 AC independently verified by direct code read of BaseAPIMethod::handleRequestBodyException() plus live test runs. Fresh composer test-file on RequestBodyCeilingTest.php: 9/9 passing (32 assertions), including all 3 new logging tests and the extended message assertions. Regression: full tests/AppFrameworkTests/API directory 653/653 (0 failures; pre-existing notices/warnings/skip unrelated). PHPStan scoped to both touched files: 0 errors. git diff confirms only the two WP-scoped files plus .context/ regen artifacts changed. Edge-case stress test (disposable scratch test, deleted after use) confirmed logging is correctly suppressed entirely when logging is disabled (not just correct when enabled), and confirmed the three RequestBodyException codes (ERROR_BODY_TOO_LARGE/DISCARDED/READ_FAILED) map 1:1 to the three distinct branches."
+      ],
+      "metrics": {
+        "tests_passed": 653,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:13:37Z",
+          "note": "No blocking observations. Minor: the three reason labels ('too large'/'discarded by post_max_size'/'read failed') remain inline sprintf literals inside handleRequestBodyException() per the WP's own rationale — fine as-is since nothing outside the method reads them."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:14:21Z",
+      "completed_at": "2026-10-19T13:15:25Z",
+      "duration_ms": 64000,
+      "summary": [
+        "Audited 2 files (BaseAPIMethod.php's handleRequestBodyException() and RequestBodyCeilingTest.php) across all 14 areas. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php",
+          "src/classes/Application/API/Request/RequestBodyReader.php",
+          "src/classes/Application/API/Request/RequestBodyException.php",
+          "src/classes/Application/Traits/Loggable.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:15:25Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The new logging in handleRequestBodyException() follows the codebase's established sprintf-argument-only rule (declaredLength is a validated ?int / 'unknown' literal, getMethodName() is internal — no format-string injection, A03). No secrets/PII/raw body content logged (A02/data handling clean). Lack of caller identity in the log entry is a documented by-design trade-off (body read before authorize() resolves an API key), not a regression."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:15:56Z",
+      "completed_at": "2026-10-19T13:16:52Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Reviewed 2 files (BaseAPIMethod.php's handleRequestBodyException() and RequestBodyCeilingTest.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. The three-branch split cleanly mirrors authorize()'s existing log-before-send pattern, all dynamic values pass as sprintf arguments (no format-string injection), the DISCARDED branch carries its own distinct client message, and READ_FAILED is unchanged. Confirmed against RequestBodyException.php that only 3 codes exist, so the TOO_LARGE fallthrough branch is safe. Tests extended with precise positive/negative message assertions and three new logging tests with proper setUp/tearDown state isolation for the global logging flag."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:16:52Z",
+          "note": "No blocking findings. Confirmed the TOO_LARGE branch's implicit fallthrough (no explicit code check) is safe only because RequestBodyException defines exactly 3 codes — flagged as a gold-nugget observation for future maintainers adding a 4th code."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:17:17Z",
+      "completed_at": "2026-10-19T13:18:10Z",
+      "duration_ms": 53000,
+      "summary": [
+        "No documentation changes needed in this WP. The plan's \"Documentation Updates\" section explicitly batches all narrative doc updates touching this WP's behavior (API/README.md \"Request body ceiling\" section, constraints.md discard-message wording) into the terminal WP-007, which depends on WP-004. The implementation's own docblock update (handleRequestBodyException() now documents per-branch diagnostic logging) was already delivered during the implementation pipeline. No documentation-forward items were raised in code-review."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:18:10Z",
+          "note": "No documentation observations beyond the deferred-to-WP-007 note already recorded via ledger_add_observation. Narrative docs are current pending WP-007's batched pass."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T13:18:10Z",
+  "last_updated": "2026-10-19T13:18:10Z"
+}

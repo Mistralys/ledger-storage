@@ -1,0 +1,184 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Media type registry & per-type content validation",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/Media/Media.php`\n- `src/classes/Application/Media/Document.php`\n- `src/classes/Application/Media/Document/Image.php`\n- `src/classes/Application/Media/Document/PDF.php`\n\n**Deliverables:**\n- `Application_Media::getTypeIDs() : string[]` (sorted, from `loadTypes()`) and `getTypeLabel(string $typeID) : string`\n- Abstract `public static Application_Media_Document::isContentValid(string $content, string $extension) : bool`, declared beside the existing abstract statics\n- `Document/Image.php`: raster check via `getimagesizefromstring()` plus `IMAGETYPE_*` family match (jpg/jpeg→JPEG, png→PNG, gif→GIF); SVG check via `XMLReader::XML($content, null, LIBXML_NONET)` with no entity substitution, first element `svg`\n- `Document/PDF.php`: content starts with `%PDF-` via `str_starts_with()`\n- `DocumentContentValidationTest`\n\n**Estimated Complexity:** Low\n\n**Rationale:** Per-type `isContentValid()` follows \"a registry that finds its own members beats a hand-maintained list\": `Application_Media` already discovers types from `Document/*.php`, so a new type brings its own check and the validator never grows a switch. The check takes the content string and extension rather than a file so validation stays pure, unit-testable without the filesystem, and a dry run never touches disk.\n\n**Rejected Approaches:**\n- A central switch in a validator — must be edited for every new document type.\n- Reusing `Application_Uploads::validate()` — bound to `$_FILES` and lets SVG pass unchecked.\n- `isContentValid(FileInfo $file)` via a temp file — forces an I/O round trip during validation, adding a failure mode and breaking \"dry run never touches disk\".\n\n**Notes:** `Document.php` already declares abstract statics `getLabel()`/`getIcon()`/`getExtensions()` at L326–337; `isContentValid()` is added alongside them, and `loadTypes()` scans only the framework's own `Document/` folder, so only framework-owned subclasses are affected. Implementations must stay pure and in-memory — no filesystem access — because WP-004's validator and the API's dry-run branches depend on that guarantee holding.\n\n**Code Observations:**\n- `Media.php::loadTypes()` (L230) discovers `Document/*.php`; `$types` is protected with no public getter today `[brief]`.\n- `Document.php` already declares abstract statics `getLabel()`/`getIcon()`/`getExtensions()` (L326–337), confirming a new abstract static breaks no external subclass `[brief]`.\n- `Document/Image.php` declares `IMAGE_EXTENSIONS = jpg,jpeg,png,gif,svg` (L20) `[brief]`.\n- `getimagesizefromstring()` and `XMLReader::XML()` are the chosen PHP built-ins for in-memory, string-based content checks `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Each document type validates its own content in memory through isContentValid(string $content, string $extension), with no filesystem access: JPEG/PNG/GIF via image type detection, SVG via its root element, PDF via its signature.",
+      "met": true
+    },
+    {
+      "criterion": "Mismatched content/extension pairs (PNG bytes with .jpg, plain text with .png, non-SVG XML with .svg, non-PDF content with .pdf) are detected invalid; each type's own valid fixture passes.",
+      "met": true
+    },
+    {
+      "criterion": "A reflection check confirms every type class discovered by the registry implements isContentValid() — a new type class without it fails at class level because the static is abstract.",
+      "met": true
+    },
+    {
+      "criterion": "getTypeIDs() returns the registry's type IDs sorted, and getTypeLabel() returns each type's label.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:00:57Z",
+      "completed_at": "2026-10-16T18:04:42Z",
+      "duration_ms": 225000,
+      "summary": [
+        "Added Application_Media::getTypeIDs() (sorted) and getTypeLabel(string $typeID) to the type registry.",
+        "Added the abstract static Application_Media_Document::isContentValid(string $content, string $extension): bool beside the existing abstract statics.",
+        "Implemented it in Document/Image.php: raster check via getimagesizefromstring() + IMAGETYPE_* family match (jpg/jpeg->JPEG, png->PNG, gif->GIF); SVG check via a streaming XMLReader (LIBXML_NONET, no entity substitution) verifying the first element is svg.",
+        "Implemented it in Document/PDF.php via str_starts_with($content, '%PDF-').",
+        "Added DocumentContentValidationTest covering valid fixtures per type, mismatched content/extension pairs, empty content, the type registry, and a reflection check that every discovered type class concretely implements isContentValid()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Media.php",
+          "src/classes/Application/Media/Document.php",
+          "src/classes/Application/Media/Document/Image.php",
+          "src/classes/Application/Media/Document/PDF.php",
+          "tests/AppFrameworkTests/Media/DocumentContentValidationTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-10-16T18:04:42Z",
+          "note": "XMLReader::XML() throws a ValueError (not false) on an empty string input in PHP 8.x -- guarded with an explicit empty-string check in isValidSVG() before calling it."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:04:42Z",
+          "note": "getTypeLabel() falls back to returning the type ID itself for an unknown ID rather than throwing, consistent with getTypeByExtension()'s existing null-safe style elsewhere in Media.php."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:04:42Z",
+          "note": "Full regression pass: phpstan (level 5, full src+tests) clean; full phpunit suite 1368 tests / 4078 assertions, only the 7 pre-existing unrelated LDAP config-file-missing failures remain."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:15:16Z",
+      "completed_at": "2026-10-16T18:16:49Z",
+      "duration_ms": 93000,
+      "summary": [
+        "All 4 AC independently re-verified via code read + execution. Build clean (composer analyze, 0 errors). DocumentContentValidationTest: 15 tests/26 assertions pass, covering valid fixtures per type, mismatched content/extension pairs, empty content, sorted type-ID registry, label lookup, and the reflection check. Full tests/AppFrameworkTests/Media regression: 23 tests/83 assertions, 0 failures (2 deprecations are pre-existing, unrelated vendor imagedestroy() deprecation from an unrelated thumbnail test). Edge-case stress tests: (1) XXE payload in SVG content is accepted as a shape match but confirmed via direct XMLReader probe that the entity is never resolved/expanded -- matches the documented 'file-type check only' scope; (2) the repo's unused animated-GIF fixture also validates correctly, confirming IMAGETYPE_GIF detection doesn't distinguish animated/static."
+      ],
+      "metrics": {
+        "tests_passed": 38,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:16:49Z",
+          "note": "DocumentContentValidationTest does not exercise the already-present example-gif-animated.gif fixture; worth adding alongside example-gif-non-animated.gif for completeness in a future pass."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:21:35Z",
+      "completed_at": "2026-10-16T18:23:12Z",
+      "duration_ms": 97000,
+      "summary": [
+        "Audited the 4 changed source files (Media.php, Document.php, Document/Image.php, Document/PDF.php) across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. The highest-risk surface — SVG parsing via XMLReader — was independently verified (not just trusted from QA's narrative) with a live file:// XXE payload: the entity is never substituted/resolved (nodeType ENTITY_REF, value ''), confirming no file-disclosure or SSRF path through isValidSVG(). One non-blocking hardening observation was raised for the WP(s) that implement the actual upload/serve path: SVG's per-this-WP file-type check does not (and per its documented scope should not) strip script content, so the serving path must ensure SVGs are not rendered inline in a browser context to avoid stored XSS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Media.php",
+          "src/classes/Application/Media/Document.php",
+          "src/classes/Application/Media/Document/Image.php",
+          "src/classes/Application/Media/Document/PDF.php",
+          "tests/AppFrameworkTests/Media/DocumentContentValidationTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:23:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept, including a live XXE probe against the SVG parser; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:25:18Z",
+      "completed_at": "2026-10-16T18:26:04Z",
+      "duration_ms": 46000,
+      "summary": [
+        "Reviewed all 5 changed/added files (Media.php, Document.php, Document/Image.php, Document/PDF.php, DocumentContentValidationTest.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. getTypeIDs()/getTypeLabel() follow existing loadTypes() conventions exactly; the new abstract isContentValid() is documented alongside the existing abstract statics with a clear in-memory/no-filesystem contract. Image.php's SVG check uses a streaming XMLReader with LIBXML_NONET and no entity substitution — a solid in-memory, XXE-safe pattern already independently verified by security-audit. PDF.php's signature check is minimal and correct. Test coverage is thorough, including a reflection-based guard that every registry-discovered type concretely implements isContentValid(). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/Media.php",
+          "src/classes/Application/Media/Document.php",
+          "src/classes/Application/Media/Document/Image.php",
+          "src/classes/Application/Media/Document/PDF.php",
+          "tests/AppFrameworkTests/Media/DocumentContentValidationTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:26:04Z",
+          "note": "No blocking, fix-forward, or documentation-forward findings — code quality, architecture, and test coverage are all sound."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T18:28:06Z",
+      "completed_at": "2026-10-16T18:28:32Z",
+      "duration_ms": 26000,
+      "summary": [
+        "No-op documentation pass by design. WP-003's scope (type registry getters + per-type isContentValid()) declares no documentation deliverables, and the broader Media module README/module-context.yaml creation is explicitly deferred to WP-008's documentation-finalization stage per plan.md (line 421: \"Media module documentation ... Promoted to step 14\"). No code-review documentation-forward items were raised (0 for this WP). Confirmed no existing README/manifest doc currently describes the Media module that would need updating now."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T18:28:24Z",
+          "note": "No documentation observations. The Media module has no README/module-context.yaml yet, by design: plan.md line 421 explicitly promotes \"Media module documentation\" to step 14 (documentation finalization), batched into WP-008 which creates src/classes/Application/Media/README.md and src/classes/Application/Media/API/README.md plus module-glossary.md/modules-overview.md regeneration. WP-003's own scope (type registry + per-type content validation) declares no documentation deliverables, so this pass is a correct no-op."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T18:28:32Z",
+  "last_updated": "2026-10-16T18:28:32Z"
+}

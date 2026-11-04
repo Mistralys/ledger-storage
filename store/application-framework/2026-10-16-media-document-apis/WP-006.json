@@ -1,0 +1,284 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Media API module scaffolding & composable pieces",
+  "description": "**Plan Context:** Give the Application Framework a complete media document API so that API clients (first the HCP Editor's agents) can upload, inspect, list, update and delete media documents without the admin UI, with file content travelling as base64 inside a JSON request body.\n\n**Scope:**\n- `src/classes/Application/API/ErrorResponse.php` (`makeNotFound()`)\n- `src/classes/Application/API/README.md`\n- `src/classes/Application/Media/API/MediaAPIGroup.php`, `MediaAPIResponseInterface.php`, `MediaDocumentSerializer.php` (new)\n- `src/classes/Application/Media/API/MediaDocumentAPIInterface.php`, `MediaDocumentAPITrait.php`, `MediaDocumentParamsContainer.php`, `Params/MediaIDHandler.php`, `Params/MediaIDParam.php` (new)\n- `src/classes/Application/Media/API/MediaMetadataAPIInterface.php`, `MediaMetadataAPITrait.php` (new)\n- `src/classes/Application/Media/API/MediaFileUploadAPIInterface.php`, `MediaFileUploadAPITrait.php` (new)\n- `src/classes/Application/Media/Collection/MediaCollection.php` (`getAPIMethodsFolder()`)\n- `src/classes/Application/API/APIFoldersManager.php` (`register()`)\n- `docs/agents/project-manifest/constraints.md` (Lego Rule section)\n\n**Deliverables:**\n- `ErrorResponse::makeNotFound()` beside the existing `makeBadRequest()`/`makeInternalServerError()`/`makeUnauthorized()`/`makeForbidden()` helpers\n- `MediaAPIGroup` singleton (`media`/\"Media\"/\"Upload and manage media documents\"); `MediaAPIResponseInterface` as a constants-only interface for the document shape; `MediaDocumentSerializer::serialize()`/`serializePreview()`/`buildExample()`\n- `MediaDocumentAPIInterface`/`MediaDocumentAPITrait` + `MediaDocumentParamsContainer` + `Params/MediaIDHandler` + `Params/MediaIDParam`, with `requireValue()` sending 681201 via `makeNotFound()`\n- `MediaMetadataAPIInterface`/`MediaMetadataAPITrait` implementing the HTML rule (681211) via `strip_tags()`, with `registerMediaMetadataParams(bool $clearable)` and `resolveMediaName()`\n- `MediaFileUploadAPIInterface`/`MediaFileUploadAPITrait` implementing `registerMediaFileParams(bool $required)`, `getMediaFileContent()`, `validateMediaFile()`, and the protected `sendWriterValidationError()`\n- `MediaCollection::getAPIMethodsFolder()` registered in `APIFoldersManager::register()`\n- `constraints.md` \"API Trait Composition Model (Lego Rule)\" subsection\n- API README \"Composing methods from pieces\" bullet (pointing to the Lego Rule, naming Countries and Media as the framework references) and the HTTP status passage naming `makeNotFound()` for unknown record IDs\n- `MediaDocumentParamsContainerTest`; the piece-structure portion of `MediaAPICompositionTest` (no media/pagination trait `use`s another trait; every media piece interface extends `APIMethodInterface` directly; no piece owns a code outside its sub-range; the writer-access piece and `MediaAPIException` do not exist)\n\n**Estimated Complexity:** High\n\n**Rationale:** Composable pieces, instead of one module-wide trait, follow the API Lego Rule: a single `MediaAPITrait` would hand every method features it does not use (`GetMediaDocuments` needs none of the three), hide which method depends on which feature, and mix four sub-ranges of validation codes on one interface. Removing the writer-access piece (design review 2, Decision 1) means every remaining piece is usable on its own — error conversion for file validation moved into the upload piece itself, since it is the only piece whose validation produces `MediaWriterException`s.\n\n**Rejected Approaches:**\n- One module-wide `MediaAPIInterface`/`MediaAPITrait` (the plan's own earlier draft) — forced every method to carry unneeded features and mixed unrelated validation code ranges.\n- An abstract `BaseMediaAPIMethod` class — PHP has single inheritance, and `GetMediaDocuments`/`DeleteMediaDocument` need different subsets of behaviour.\n- `registerMediaIDParam()`/`requireMediaRecord()` helper methods instead of the `manage{X}Params()` container shape — departs from the established Countries/HCP record-resolution pattern.\n- `MediaIDParam` with `SelectableValueParamTrait`/`validateByValueExistsCallback()` — would enumerate 10,000+ records and answer an unknown ID with the generic 183401 instead of a domain 404.\n- The default `errorResponse()` status or `makeBadRequest()` (400) for an unknown media ID — a distinct 404 lets HTTP clients tell \"no such record\" from \"bad input\" without parsing the code.\n- The former writer-access piece (`MediaWriterAPIInterface`/`MediaWriterAPITrait`) — its only real justification was a test seam for the columns-absent path, which was dropped; without that seam it had no feature boundary of its own and forced interface inheritance between the metadata and upload pieces.\n\n**Notes:** Depends on WP-004's `MediaWriterException`/`MediaFileValidator` for `sendWriterValidationError()` and `validateMediaFile()`. WP-008 (write methods) and WP-007 (read methods) both depend on this WP's pieces; coordinate `MediaAPICompositionTest` ownership with WP-008, since that test's method-composition assertions need all five method classes to exist — this WP only owns the piece-structure assertions that don't require the methods. This WP is not split further: the three pieces, the module scaffolding and the framework-wide `makeNotFound()` helper are small individually, but the Lego Rule compliance (no piece codes outside its range, no inter-piece inheritance) can only be verified once all three pieces and the scaffolding exist together. Grep-verify the `6812xx` code block is still free immediately before implementation.\n\n**Code Observations:**\n- `AppCountryAPIInterface`/`AppCountryAPITrait`/`AppCountryParamsContainer`/`Params/AppCountryIDHandler`/`Params/AppCountryIDParam` at `Countries/API/` is the followed shape for `MediaDocumentAPIInterface`'s container `[brief]`.\n- `BaseParamsHandlerContainer::requireValue()` sends the generic `APIMethodInterface::ERROR_NO_VALUE_AVAILABLE` (183004) by default, and subclasses may override it `[brief]`.\n- `MailParamsContainer` (HCP Editor) overrides `requireValue()` to send a domain code (`ERROR_MAIL_NOT_RESOLVABLE`) — the direct template for the 681201/404 override `[brief]`.\n- `CountryAPIException` has a real thrower (`AppCountryParamRule::INVALID_PARAM_SET`); the plan's earlier `MediaAPIException` had none, which is why it is not created here `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "ErrorResponse::makeNotFound() sets HTTP status 404, asserted through getHttpStatusCode().",
+      "met": true
+    },
+    {
+      "criterion": "MediaDocumentParamsContainer resolves a MediaRecord from mediaID, accepts a pre-selected record via selectMediaDocument(), and its requireValue() answers an unknown or missing ID with 681201 and HTTP 404 — never the generic 183004 or 183401.",
+      "met": true
+    },
+    {
+      "criterion": "Every media piece interface extends APIMethodInterface directly with no inheritance between media pieces; MediaDocumentAPITrait, MediaMetadataAPITrait and MediaFileUploadAPITrait each declare no traits of their own (ReflectionClass::getTraitNames() empty); no media piece owns a validation code outside its own sub-range (68120x/68121x respectively).",
+      "met": true
+    },
+    {
+      "criterion": "MediaMetadataAPITrait::validateMediaMetadata() rejects HTML in description or keywords with 681211, called identically by dry and real runs.",
+      "met": true
+    },
+    {
+      "criterion": "MediaFileUploadAPITrait::validateMediaFile() is the one validation call used by both dry and real branches; it converts a MediaWriterException via sendWriterValidationError() (an isValidationError() exception is sent as a client error, an internal 6811xx exception is rethrown to the boundary).",
+      "met": true
+    },
+    {
+      "criterion": "Application\\Media\\API\\MediaWriterAPIInterface, MediaWriterAPITrait and MediaAPIException do not exist, and MediaWriterException declares no constant with value 681007.",
+      "met": true
+    },
+    {
+      "criterion": "The framework's docs/agents/project-manifest/constraints.md documents the API Trait Composition Model (Lego Rule), naming Countries/API, API/Traits/DryRun*/Paginated* and Media/API as references.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:06:10Z",
+      "completed_at": "2026-10-16T19:24:43Z",
+      "duration_ms": 1113000,
+      "summary": [
+        "Added ErrorResponse::makeNotFound() (HTTP 404) beside the existing status helpers.",
+        "Built the Media API module scaffolding: MediaAPIGroup, MediaAPIResponseInterface (constants-only), and MediaDocumentSerializer (serialize/serializePreview/buildExample).",
+        "Built the three composable media API pieces per the Lego Rule, each interface extending APIMethodInterface directly with no inter-piece inheritance: MediaDocumentAPIInterface/Trait + MediaDocumentParamsContainer + Params/MediaIDHandler + Params/MediaIDParam (requireValue() sends 681201/404), MediaMetadataAPIInterface/Trait (HTML rule, 681211, resolveMediaName()), and MediaFileUploadAPIInterface/Trait (file registration, validateMediaFile(), sendWriterValidationError()).",
+        "Registered MediaCollection::getAPIMethodsFolder() in APIFoldersManager::register().",
+        "Documented the API Trait Composition Model (Lego Rule) in the framework's constraints.md, and added the 'Composing methods from pieces' bullet plus the makeNotFound() mention to API/README.md.",
+        "Added MediaDocumentParamsContainerTest and the piece-structure portion of MediaAPICompositionTest, plus a direct ErrorResponseTest case for makeNotFound(), and three TestDriver API fixtures (TestMediaDocumentMethod, TestMediaMetadataMethod, TestMediaFileUploadMethod) that exercise each piece end-to-end and satisfy PHPStan's trait-consumer policy."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/APIFoldersManager.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/Media/Collection/MediaCollection.php",
+          "docs/agents/project-manifest/constraints.md",
+          "tests/AppFrameworkTests/API/ErrorResponseTest.php",
+          "src/classes/Application/Media/API/MediaAPIGroup.php",
+          "src/classes/Application/Media/API/MediaAPIResponseInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentSerializer.php",
+          "src/classes/Application/Media/API/MediaDocumentAPIInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentAPITrait.php",
+          "src/classes/Application/Media/API/MediaDocumentParamsContainer.php",
+          "src/classes/Application/Media/API/Params/MediaIDHandler.php",
+          "src/classes/Application/Media/API/Params/MediaIDParam.php",
+          "src/classes/Application/Media/API/MediaMetadataAPIInterface.php",
+          "src/classes/Application/Media/API/MediaMetadataAPITrait.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPIInterface.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPITrait.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaDocumentMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaMetadataMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaFileUploadMethod.php",
+          "tests/AppFrameworkTests/Media/API/MediaDocumentParamsContainerTest.php",
+          "tests/AppFrameworkTests/Media/API/MediaAPICompositionTest.php",
+          "tests/application/storage/api/method-index.json"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:24:43Z",
+          "note": "### Implementation Summary\nBuilt the Media API module scaffolding and its three composable pieces (document lookup, metadata, file upload), following the API Lego Rule: each piece interface extends APIMethodInterface directly, each trait uses no other trait, and each piece's validation codes stay in its own 6812xx sub-range. Added ErrorResponse::makeNotFound() as the shared 404 helper, registered the Media module's API method folder, and documented the composition model in the framework's own constraints.md (adapted from the HCP Editor's copy) plus two targeted API/README.md bullets.\n\n### Verification Summary\n- Tests run: composer test-file (MediaDocumentParamsContainerTest, MediaAPICompositionTest, ErrorResponseTest, ProcessReturnTest, MethodIndexEntryTest), composer test-filter (Media, Parameter, OpenAPI), vendor/bin/phpunit against tests/AppFrameworkTests/Media and tests/AppFrameworkTests/API as a full regression pass (678 tests)\n- Static analysis run: composer analyze (PHPStan, whole codebase)\n- Result: PASS — all new tests green, zero PHPStan errors, zero regressions (pre-existing warnings/notices/deprecations in untouched files only)\n\n### Code Insights\nCompiled from the ledger_add_observation calls made during implementation (see WP-006 comment history for the full text of each):\n\n#### Implementation Decisions\n- [low] (decision) src/classes/Application/API/ErrorResponse.php: makeNotFound() mirrors the existing status helpers' exact shape.\n- [low] (decision) src/classes/Application/Media/Collection/MediaCollection.php: getAPIMethodsFolder() uses dirname(__DIR__) since MediaCollection.php sits one level deeper than CountriesCollection.php relative to its module's API/ folder.\n- [low] (decision) tests/application/assets/classes/TestDriver/API/: added TestMediaMetadataMethod and TestMediaFileUploadMethod (beside the planned TestMediaDocumentMethod) as PHPStan trait.unused consumers, verified end-to-end via an ad hoc smoke run.\n\n#### Follow-Up Items\n- [low] (improvement) src/classes/Application/Media/API/MediaDocumentSerializer.php: animated-image detection is GIF-specific via instanceof; a future animated format would need a second branch.\n- [high] (bug) src/classes/Application/API/Parameters/Type/ClearableStringParameter.php: still reads $_REQUEST directly and was not updated by WP-001/WP-002's JSON-body value-source injection — a real risk for WP-008's UpdateMediaDocumentAPI, which uses clearableString() for description/keywords on a JSONRequestInterface method. Also raised as a high-priority project comment for WP-008's visibility."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:24:59Z",
+      "completed_at": "2026-10-16T19:27:43Z",
+      "duration_ms": 164000,
+      "summary": [
+        "All 7 AC independently re-verified against source (not trusted from Developer narrative): ErrorResponse::makeNotFound()/getHttpStatusCode() direct-read confirmed; MediaDocumentParamsContainer's requireValue() sends 681201/404 via makeNotFound(), never the generic 183004/183401, and selectMediaDocument() bypasses resolution -- confirmed both by code-read and the existing MediaDocumentParamsContainerTest (4 tests covering resolve/select/unknown/missing cases, all passing live). Piece-structure AC (no inter-piece inheritance, no trait-of-a-trait, sub-range-only validation codes, removed writer-piece/MediaAPIException absence) confirmed via MediaAPICompositionTest (10 reflection-based tests, all passing live) plus direct grep/read of each interface's declared constants. constraints.md's Lego Rule section verified to name Countries/API, API/Traits/DryRun*/PaginatedAPIInterface and Media/API as references. Build check: php -l clean on every new/modified file. Regression: tests/AppFrameworkTests/API + tests/AppFrameworkTests/Media full run -> 678 tests/1599 assertions, 0 failures; full-codebase composer analyze (2214 files) -> 0 PHPStan errors. Edge-case stress test closed a real coverage gap: wrote and ran (then deleted) a disposable scratch PHPUnit test exercising the previously-untested TestMediaMetadataMethod/TestMediaFileUploadMethod fixtures end-to-end -- HTML-in-description, HTML-in-keywords, plain-text-accepted, missing-required-file-params, and corrupt-content-behind-png-extension all behaved correctly (681211/generic-error/HTTP 400 respectively, no crashes). No bugs found."
+      ],
+      "metrics": {
+        "tests_passed": 683,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-16T19:27:43Z",
+          "note": "TestMediaMetadataMethod/TestMediaFileUploadMethod fixtures (tests/application/assets/classes/TestDriver/API/) have no committed test exercising them at runtime -- only exist for PHPStan trait.unused satisfaction. Recommend WP-008 add committed tests using these fixtures for AC4/AC5 behavior coverage."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:27:43Z",
+          "note": "No regressions found; full test suite and PHPStan both clean."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:28:22Z",
+      "completed_at": "2026-10-16T19:29:59Z",
+      "duration_ms": 97000,
+      "summary": [
+        "Audited 23 modified/created files across all 14 audit areas (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns). This WP is pure scaffolding (interfaces, traits, a params container, an ID param/handler, a serializer, a 404 helper, and docs) with no API method classes wired up yet, so the two real risks identified are not yet reachable in this WP's own scope: (1) MediaIDParam/MediaDocumentParamsContainer resolve records by ID existence only, with authz deliberately deferred to the future API methods (by design, consistent with the writer's own no-authz pattern); (2) MediaMetadataAPITrait wires description/keywords through ClearableStringParameter, which still reads $_REQUEST directly rather than the JSON-body value source -- a bug the Developer self-reported, reachable only once WP-008's UpdateMediaDocumentAPI exists. No Critical/High/Medium findings against this WP's actual scope. Security sign-off: PASS. Both items recorded as hardening observations and explicitly flagged for re-verification during WP-007/WP-008 security audits."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/APIFoldersManager.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/Media/Collection/MediaCollection.php",
+          "docs/agents/project-manifest/constraints.md",
+          "src/classes/Application/Media/API/MediaAPIGroup.php",
+          "src/classes/Application/Media/API/MediaAPIResponseInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentSerializer.php",
+          "src/classes/Application/Media/API/MediaDocumentAPIInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentAPITrait.php",
+          "src/classes/Application/Media/API/MediaDocumentParamsContainer.php",
+          "src/classes/Application/Media/API/Params/MediaIDHandler.php",
+          "src/classes/Application/Media/API/Params/MediaIDParam.php",
+          "src/classes/Application/Media/API/MediaMetadataAPIInterface.php",
+          "src/classes/Application/Media/API/MediaMetadataAPITrait.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPIInterface.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPITrait.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:29:59Z",
+          "note": "No verdict-affecting findings in WP-006's own scope -- all 14 audit areas swept; no Critical, High, or Medium issues identified. Two forward-looking hardening observations recorded (IDOR-by-design deferral to future API methods, and the pre-existing ClearableStringParameter $_REQUEST bug) for re-verification once WP-007/WP-008 wire real API methods to these pieces."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:30:26Z",
+      "completed_at": "2026-10-16T19:32:01Z",
+      "duration_ms": 95000,
+      "summary": [
+        "Reviewed all 23 implementation files (3 composable media API pieces + scaffolding + docs + tests). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The Lego Rule composition is followed cleanly: each piece interface extends APIMethodInterface directly with no inter-piece inheritance, each trait declares no traits of its own, validation codes stay in their declared sub-ranges, and the removed writer-access piece/MediaAPIException are confirmed absent. ErrorResponse::makeNotFound() mirrors the existing status-helper shape exactly. MediaDocumentParamsContainer's requireValue()/selectMediaDocument() follow the established MailParamsContainer override template. Non-obvious design decisions (MediaIDParam avoiding SelectableValueParamTrait, upload piece owning no validation codes) are documented inline with their rationale. Tests use a reusable reflection-based helper (assertOwnIntConstantsInRange) well-suited for reuse in WP-007/WP-008. constraints.md and API/README.md updates accurately document the Lego Rule and naming the required references. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/APIFoldersManager.php",
+          "src/classes/Application/API/README.md",
+          "src/classes/Application/Media/Collection/MediaCollection.php",
+          "docs/agents/project-manifest/constraints.md",
+          "tests/AppFrameworkTests/API/ErrorResponseTest.php",
+          "src/classes/Application/Media/API/MediaAPIGroup.php",
+          "src/classes/Application/Media/API/MediaAPIResponseInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentSerializer.php",
+          "src/classes/Application/Media/API/MediaDocumentAPIInterface.php",
+          "src/classes/Application/Media/API/MediaDocumentAPITrait.php",
+          "src/classes/Application/Media/API/MediaDocumentParamsContainer.php",
+          "src/classes/Application/Media/API/Params/MediaIDHandler.php",
+          "src/classes/Application/Media/API/Params/MediaIDParam.php",
+          "src/classes/Application/Media/API/MediaMetadataAPIInterface.php",
+          "src/classes/Application/Media/API/MediaMetadataAPITrait.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPIInterface.php",
+          "src/classes/Application/Media/API/MediaFileUploadAPITrait.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaDocumentMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaMetadataMethod.php",
+          "tests/application/assets/classes/TestDriver/API/TestMediaFileUploadMethod.php",
+          "tests/AppFrameworkTests/Media/API/MediaDocumentParamsContainerTest.php",
+          "tests/AppFrameworkTests/Media/API/MediaAPICompositionTest.php",
+          "tests/application/storage/api/method-index.json"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:32:01Z",
+          "note": "No blocking issues, no fix-forward edits needed, no documentation gaps found — code is clean, well-documented, and consistent with the established Countries/API pattern."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T19:32:25Z",
+      "completed_at": "2026-10-16T19:34:24Z",
+      "duration_ms": 119000,
+      "summary": [
+        "Verified the implementation pipeline's own doc updates (API/README.md 'Composing methods from pieces' bullet and makeNotFound() HTTP-status passage; constraints.md's 'API Trait Composition Model (Lego Rule)' section) against the current code — both accurate, no drift.",
+        "Found and fixed a real gap: src/classes/Application/Media/README.md (the Media module's own README) had not been updated for this WP's new API/ subfolder. Added an 'API/ pieces' Key Concepts entry describing MediaAPIGroup, MediaAPIResponseInterface, MediaDocumentSerializer and the three composable pieces (document lookup, metadata, file upload) with their 681201/681211 codes and Lego Rule compliance; added an API/ row to the Folder Structure table; and replaced the ambiguous 'see API/README.md' Integration Points reference with an unambiguous pointer to src/classes/Application/API/README.md.",
+        "No code-review documentation-forward items were raised for this WP (0), so there was nothing to address from that channel.",
+        "Checked module-glossary.md and modules-overview.md for Media mentions: neither tracks the Media module at all (pre-existing condition, out of this WP's scope) — recorded as a low-priority improvement observation for a future manifest pass rather than fixed here.",
+        "No context.yaml exists for the Media module, so the CTX regeneration step was skipped."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Media/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-16T19:33:37Z",
+          "note": "src/classes/Application/Media/README.md's Folder Structure table and Key Concepts/Integration Points did not mention the new API/ subfolder added by this WP (MediaAPIGroup, MediaAPIResponseInterface, MediaDocumentSerializer, and the three composable pieces). Added an \"API/ pieces\" Key Concepts entry, an API/ row in the Folder Structure table, and clarified the ambiguous \"see API/README.md\" Integration Points reference to point unambiguously at src/classes/Application/API/README.md.",
+          "loc": "src/classes/Application/Media/README.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T19:34:07Z",
+          "note": "The Media module has no row in docs/agents/project-manifest/modules-overview.md and is not tracked in the root context.yaml, unlike markdown-renderer and other modules. This predates this WP (the module itself, not just its new API/ subfolder, is simply absent from the manifest) so it's out of this WP's scope, but a future manifest-curator pass should consider adding a Media entry now that it has grown a sizeable API surface.",
+          "loc": "docs/agents/project-manifest/modules-overview.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T19:34:24Z",
+  "last_updated": "2026-10-16T19:34:24Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-16T19:27:43Z",
+      "notes": [
+        "WP-006 QA PASS. Flagging forward for WP-008: (1) the high-priority bug the Developer raised themselves -- ClearableStringParameter still reads $_REQUEST directly, unaffected by WP-001/WP-002's JSON-body value-source injection, a real risk for UpdateMediaDocumentAPI's clearable description/keywords params; (2) add committed tests for MediaMetadataAPITrait/MediaFileUploadAPITrait runtime behavior using the existing TestDriver fixtures (currently PHPStan-only consumers)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-16T19:29:59Z",
+      "notes": [
+        "WP-006 security-audit PASS. Carry forward to WP-007/WP-008 security audits: (1) verify each new API method (Get/List/Add/Update/Delete MediaDocument) calls manageMediaDocumentParams()->requireValue() only after enforcing the API-key + rights gate -- MediaIDParam/MediaDocumentParamsContainer themselves perform no authz by design; (2) verify whether UpdateMediaDocumentAPI's use of MediaMetadataAPITrait's clearableString()-backed description/keywords params (via ClearableStringParameter, which reads $_REQUEST directly, not the JSON body) is fixed, mitigated, or remains exploitable -- escalate to a verdict-affecting Medium/High finding if it is reachable and unmitigated in WP-008."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-16T19:32:01Z",
+      "notes": [
+        "WP-006 code-review PASS, 0 blocking issues. Carrying forward the Security Auditor's flags for WP-007/WP-008: (1) verify each new API method enforces the API-key + rights gate before calling manageMediaDocumentParams()->requireValue(); (2) verify whether ClearableStringParameter's $_REQUEST-only read (vs JSON body) is fixed/mitigated for UpdateMediaDocumentAPI's description/keywords params — escalate if unmitigated. Also carrying forward QA's coverage-gap note: TestMediaMetadataMethod/TestMediaFileUploadMethod fixtures currently have no committed runtime test, only PHPStan trait-consumer value; WP-008 should add committed tests for them."
+      ]
+    }
+  ]
+}

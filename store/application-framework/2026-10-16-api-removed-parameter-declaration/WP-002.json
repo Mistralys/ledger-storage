@@ -1,0 +1,238 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Lifecycle Rejection Step & Standard Error Code",
+  "description": "**Plan Context:** Add a framework-level removed-parameter declaration to the API module so a method can declare request parameter names it has removed, and have the framework reject requests that use them, instead of applications hand-writing guards.\n\n**Scope:**\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php`\n- `src/classes/Application/API/APIMethodInterface.php`\n- `src/classes/Application/API/ErrorResponsePayload.php`\n- `tests/application/assets/classes/TestDriver/API/TestRemovedParamMethod.php` (new)\n- `tests/application/storage/api/method-index.json` (regenerated)\n- `tests/AppFrameworkTests/API/RemovedParamRejectionTest.php` (new — all test methods except `test_documentationRendersRemovedParamSection`, which is WP-004's deliverable in this same file; see Notes)\n- `tests/AppFrameworkTests/API/ProcessReturnTest.php` (modified)\n- `src/classes/Application/API/README.md`\n- `docs/agents/project-manifest/constraints.md`\n- `changelog.md`\n\n**Deliverables:**\n- `APIMethodInterface::ERROR_REMOVED_PARAMETER_USED = 183009` and `RESPONSE_KEY_REMOVED_PARAMETERS = 'removedParameters'`, each with a docblock documenting HTTP 400, the pre-validation timing, and the data key.\n- `ErrorResponsePayload`: new private `int $httpStatusCode` property captured from `$response->getHttpStatusCode()` in the constructor, exposed via `getHttpStatusCode() : int`, not added to the serialized array data.\n- `BaseAPIMethod::addRemovedParam()` shortcut (mirrors `addParam()`) and private `rejectRemovedParams()`, called in `_process()` immediately after `$this->time = Microtime::createNow();` and before `$this->validate();`. It sends `errorResponse(ERROR_REMOVED_PARAMETER_USED)->makeBadRequest()` with the composed message passed as `setErrorMessage('%s', $message)` (never as the format string) and `removedParameters` data from `addData()`.\n- `TestRemovedParamMethod.php` fixture (`METHOD_NAME = 'TestRemovedParam'`, versions `1.0`/`2.0`, current `2.0`): required `newName`, removed `oldName` (replacement `newName`, `removedSince('2.0')`, a note containing literal `%` and `%s`), removed `legacyFlag` (no replacement/version/note).\n- `RemovedParamRejectionTest.php` lifecycle-level suite covering standard code/status, empty-value rejection, message composition, error-data shape, pre-validation precedence, cache bypass, `apiVersion` interaction, and the unaffected success path.\n- `ProcessReturnTest::test_errorPayloadExposesHttpStatusCode`.\n- `API/README.md` Key Concepts bullet \"Removed parameters\" and the `Response Payload` bullet extended with `getHttpStatusCode()`.\n- `constraints.md` \"API Methods\" rule: declare removed/renamed parameters with `addRemovedParam()`, never a hand-written `getParam()` guard in `collectRequestData()`.\n- `changelog.md` new top entry (proposed `v7.6.0 - API Removed-Parameter Declaration`), house style.\n\n**Estimated Complexity:** High — justification: this WP carries the plan's central behavioural change (a new pre-validation lifecycle step touching the shared execution boundary), a non-breaking but security-relevant getter addition, a multi-case test fixture, and the full lifecycle-level test suite; splitting the lifecycle step from its fixture or its tests would leave either without a verifiable gate.\n\n**Rationale:** Running the rejection before `validate()` is the only placement that is both stable (never collapsed into `183001`/`183008`, since it is sent directly like `authorize()`) and actionable (never overshadowed by `183003` for a now-required replacement). It reuses the proven direct-send pattern of `authorize()`. One standard code across every method and application gives clients a predictable contract, while the structured `removedParameters` data gives machine-readable detail without message parsing.\n\n**Rejected Approaches:** Placing the check after `validate()` and before `authorize()`, or inside `validate()` as a `ParamValidationResults` entry, were both rejected because they produce `183003` or mix the error into generic validation, losing the stable code when the replacement is required. A hook in `collectRequestData()` was rejected because thrown errors there collapse into `183001`, repeating the HCP Editor's hand-written-guard workaround. A per-declaration custom error code (e.g. keeping HCP's `185603`) was rejected because it defeats the \"standard error\" goal and keeps codes scattered across applications. For message composition, a fully custom message replacing the framework sentence was rejected because it lets a method drop the replacement hint, breaking the guarantee that the message always names it.\n\n**Notes:** Depends on WP-001 (`RemovedParamCollection`, `APIParamManager::addRemovedParam()`/`getRemovedParams()`). Shares `tests/AppFrameworkTests/API/RemovedParamRejectionTest.php` with WP-004, which adds `test_documentationRendersRemovedParamSection` to the same file — WP-004 should land after this WP merges that file. No second `try`/`catch` may be added around `_process()` (manifest constraint). The composed message must be passed as `setErrorMessage('%s', $message)`, never as the format string, because `ErrorResponse::setErrorMessage()` runs `sprintf()` on it and the composed text contains author-supplied note/version/name text.\n\n**Code Observations:**\n- `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` L259–L313: `_process()` order (`time` → `validate()` → `authorize()` → …); L212–L253: `authorize()` private, direct-send pattern; L126–L135: `executeWithThrowableReporting()` re-throws `APIResponseDataException` unchanged, routes other throwables to 183008; L553–L570: `sendErrorResponse()` throws in return mode, writes HTTP status otherwise [brief].\n- `src/classes/Application/API/ErrorResponse.php` L74–L78: `setErrorMessage()` runs `sprintf($message, ...$args)` — author-supplied `%` text must be passed as an argument [brief, verified during audit integration].\n- `src/classes/Application/API/ErrorResponse.php` L129–L141: `getErrorData()` always adds `validationMessages`/`validationErrors`, so building any error payload runs and memoizes validation as a side effect [brief, verified during audit integration].\n- `src/classes/Application/API/ErrorResponsePayload.php` L12–L60: current payload does not retain `ErrorResponse::getHttpStatusCode()` (`ErrorResponse.php` L183) [brief].\n- `tests/application/assets/classes/TestDriver/API/TestCacheableMethod.php`: non-final subclass, `getCollectCount()` counts `collectResponseData()` calls; `tests/AppFrameworkTests/API/Cache/APICacheIntegrationTest.php` L20–L56 shows the warm/assert/`APICacheManager::clearAll()` pattern to reuse [brief, verified during audit integration].\n- `docs/agents/project-manifest/testing.md` L364–L376: `processReturn()` stubs must live in `tests/application/assets/classes/TestDriver/API/`; L235–L237: `method-index.json` is wiped by `composer dump-autoload` and rebuilt via `MethodIndexEntryTest` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A request containing a declared removed name (including an empty value) is rejected with `183009` and HTTP 400 via `process()`, and via `processReturn()` with an `ErrorResponsePayload` whose `getErrorCode()` is `183009` and `getHttpStatusCode()` is `400`.",
+      "met": true
+    },
+    {
+      "criterion": "The error message names the removed parameter, names the replacement when declared (\"Use `newName` instead.\"), includes `removedSince` and the note when declared, and a note containing literal `%`/`%s` appears verbatim with the response still `183009` (never `183008`).",
+      "met": true
+    },
+    {
+      "criterion": "The error data contains `removedParameters` (one entry per offending name, with `name`/`replacement`/`removedSince`/`note`) and never a submitted value; tests assert on this key only, not on exact `errorData` equality.",
+      "met": true
+    },
+    {
+      "criterion": "A request sending only the removed name while the replacement is required receives `183009`, not `183003`; a request with a removed name is never served from a cache entry (`TestCacheableMethod`-based test: `getCollectCount()` stays unaffected on the rejected call).",
+      "met": true
+    },
+    {
+      "criterion": "Requests without any declared removed name behave exactly as before, including `183003` for an invalid/dropped `apiVersion` alone; a removed-parameter request takes precedence over an invalid `apiVersion` when both are present.",
+      "met": true
+    },
+    {
+      "criterion": "`composer dump-autoload` followed by `composer test-file -- tests/AppFrameworkTests/API/Collection/MethodIndexEntryTest.php` leaves `tests/application/storage/api/method-index.json` containing the `TestRemovedParam` fixture entry.",
+      "met": true
+    },
+    {
+      "criterion": "`API/README.md`, `constraints.md`, and `changelog.md` document the feature, including error code `183009` and the \"declare, don't hand-write a guard\" authoring rule.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:50:06Z",
+      "completed_at": "2026-10-16T14:58:01Z",
+      "duration_ms": 475000,
+      "summary": [
+        "Implemented the framework-level removed-parameter lifecycle rejection step: a new standard error code (183009) and response key, an ErrorResponsePayload HTTP status accessor, a pre-validation rejection step in BaseAPIMethod, a dedicated test fixture and lifecycle test suite, and the accompanying README/constraints/changelog documentation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/APIMethodInterface.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "src/classes/Application/API/ErrorResponsePayload.php",
+          "src/classes/Application/API/README.md",
+          "docs/agents/project-manifest/constraints.md",
+          "changelog.md",
+          "tests/AppFrameworkTests/API/ProcessReturnTest.php",
+          "tests/application/storage/api/method-index.json",
+          "tests/AppFrameworkTests/API/RemovedParamRejectionTest.php",
+          "tests/application/assets/classes/TestDriver/API/TestRemovedParamMethod.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 566,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T14:58:01Z",
+          "note": "### Implementation Summary\nAdded APIMethodInterface::ERROR_REMOVED_PARAMETER_USED (183009) and RESPONSE_KEY_REMOVED_PARAMETERS ('removedParameters'). Gave ErrorResponsePayload a getHttpStatusCode() accessor captured from ErrorResponse in its constructor. Added BaseAPIMethod::addRemovedParam() (mirrors addParam()) and a private rejectRemovedParams() lifecycle step, invoked in _process() immediately after `$this->time = Microtime::createNow();` and before `$this->validate();`, using the same direct-send pattern as authorize(). Built a dual-purpose test fixture (TestRemovedParamMethod, also CacheableAPIMethodInterface) and a lifecycle-level test suite covering code/status, empty-value rejection, message composition (including literal %/%s), error-data shape, pre-validation precedence over both validate() and a now-required replacement, cache bypass, apiVersion interaction, and the unaffected success path. Added ProcessReturnTest::test_errorPayloadExposesHttpStatusCode. Documented the feature in the API README, constraints.md, and a new changelog.md v7.6.0 entry.\n\n### Verification Summary\n- Tests run: composer test-file against tests/AppFrameworkTests/API (full directory, including the new RemovedParamRejectionTest and the updated ProcessReturnTest) and tests/AppFrameworkTests/API/Collection/MethodIndexEntryTest.php after composer dump-autoload; also ran the full tests/AppFrameworkTests suite to check for regressions.\n- Static analysis run: phpstan analyse (project configuration) against all new/modified PHP files in scope.\n- Result: all API-suite and full-suite tests pass (the only failures in the full suite are 7 pre-existing AppFrameworkTests\\LDAP\\ConfigTest failures caused by a missing local tests/application/config/test-cas-config.php, unrelated to this change and present before this session). PHPStan reports no errors on the touched files.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) src/classes/Application/API/APIMethodInterface.php: Placed the new constants alongside the existing 183005-183008 error-code group with matching docblock density.\n- [low] (decision) src/classes/Application/API/ErrorResponsePayload.php: Captured httpStatusCode eagerly in the constructor rather than retaining a reference to the mutable ErrorResponse builder.\n- [medium] (decision) src/classes/Application/API/BaseMethods/BaseAPIMethod.php: rejectRemovedParams() composes one setErrorMessage('%s', $joined) call from all offending parameters' messages, keeping the lifecycle step a single errorResponse()->send() (matching authorize()'s pattern) while still naming every offending parameter when more than one is submitted at once.\n- [medium] (decision) tests/application/assets/classes/TestDriver/API/TestRemovedParamMethod.php: Made the one fixture also implement CacheableAPIMethodInterface (mirroring TestCacheableMethod's getCollectCount() pattern) rather than adding a second combo fixture, since the WP's scope names only this one new fixture file.\n\n#### Follow-Up Items\n- [low] (improvement) src/classes/Application/API/README.md, docs/agents/project-manifest/constraints.md, changelog.md: Documentation updated per the WP deliverables; no further action needed."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T14:58:16Z",
+      "completed_at": "2026-10-16T15:00:29Z",
+      "duration_ms": 133000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build check (php -l) clean on all 9 new/modified files. All 7 AC independently re-verified against code, not just trusted from the Developer narrative: (1) 183009/HTTP 400 via processReturn confirmed, (2) message composition with replacement/removedSince/note (including literal %/%s) confirmed verbatim, (3) removedParameters error-data shape confirmed to never leak the submitted value, (4) precedence over a required-but-missing replacement and cache bypass (getCollectCount stays 0) confirmed, (5) unaffected apiVersion/183003 path and removed-param-takes-precedence-over-invalid-apiVersion confirmed, (6) live re-ran composer dump-autoload + MethodIndexEntryTest and reproduced the identical method-index.json diff (idempotent), (7) README.md/constraints.md/changelog.md content verified byte-accurate against the 183009 constant and the declare-don't-guard rule. Regression: full tests/AppFrameworkTests/API suite green (550 tests/1278 assertions/0 failures); full repo-wide suite shows only the 7 pre-existing, environment-caused AppFrameworkTests\\LDAP\\ConfigTest failures (missing local test-cas-config.php), unrelated to this WP. Edge-case stress test: two ad-hoc scenarios (3 simultaneous removed-param triggers producing a readable composed message; an array-shaped submitted value for a removed param name) both correctly rejected with 183009, no bug found."
+      ],
+      "metrics": {
+        "tests_passed": 550,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:00:29Z",
+          "note": "No blocking issues found. Minor non-blocking observation: the composed multi-parameter rejection message (implode(' ', $messages)) reads fine for 2 offending params in testing but has no explicit separator test asserting readability at 3+ — low priority, not a functional defect."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T15:01:00Z",
+      "completed_at": "2026-10-16T15:02:58Z",
+      "duration_ms": 118000,
+      "summary": [
+        "Audited 10 files across all 14 areas (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns): BaseAPIMethod.php, APIMethodInterface.php, ErrorResponsePayload.php, ErrorResponse.php, RemovedParameter.php, RemovedParamCollection.php, APIParamManager.php (relevant sections), TestRemovedParamMethod.php, RemovedParamRejectionTest.php, ProcessReturnTest.php. No Critical, High, or Medium severity findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "src/classes/Application/API/APIMethodInterface.php",
+          "src/classes/Application/API/ErrorResponsePayload.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/API/Parameters/Removed/RemovedParameter.php",
+          "src/classes/Application/API/Parameters/Removed/RemovedParamCollection.php",
+          "src/classes/Application/API/Parameters/APIParamManager.php",
+          "tests/application/assets/classes/TestDriver/API/TestRemovedParamMethod.php",
+          "tests/AppFrameworkTests/API/RemovedParamRejectionTest.php",
+          "tests/AppFrameworkTests/API/ProcessReturnTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:02:58Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Key design strengths verified: (1) the composed rejection message is always passed through setErrorMessage('%s', $composed) rather than as the format string, closing a format-string-injection vector that ErrorResponse::setErrorMessage()'s sprintf() call would otherwise create; (2) the error response data (removedParameters) is built exclusively from declared, method-author-controlled metadata, never from the submitted request value, so no attacker-controlled or sensitive data reaches the client; (3) rejectRemovedParams() runs before authorize()/cache read/collectRequestData(), consistently enforced for every API method with no opt-out. One non-blocking hardening observation (Low, A09): rejectRemovedParams() does not log the rejection the way authorize() logs every denial, which would aid detecting removed-parameter-name probing/scanning; recorded via ledger_add_observation, not blocking. All other 13 areas closed as Not Applicable or confirmed-safe (see security-audit pipeline comments/observations for area-by-area detail)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T15:03:11Z",
+      "completed_at": "2026-10-16T15:04:08Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Reviewed all 10 files in scope (APIMethodInterface.php, BaseAPIMethod.php, ErrorResponsePayload.php, TestRemovedParamMethod.php, RemovedParamRejectionTest.php, ProcessReturnTest.php, README.md, constraints.md, changelog.md, method-index.json). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/API/APIMethodInterface.php",
+          "src/classes/Application/API/BaseMethods/BaseAPIMethod.php",
+          "src/classes/Application/API/ErrorResponsePayload.php",
+          "tests/application/assets/classes/TestDriver/API/TestRemovedParamMethod.php",
+          "tests/AppFrameworkTests/API/RemovedParamRejectionTest.php",
+          "tests/AppFrameworkTests/API/ProcessReturnTest.php",
+          "src/classes/Application/API/README.md",
+          "docs/agents/project-manifest/constraints.md",
+          "changelog.md",
+          "tests/application/storage/api/method-index.json"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:04:08Z",
+          "note": "The new rejectRemovedParams() lifecycle step faithfully mirrors the authorize() direct-send pattern, is wired at the exact position required by the plan, and is clearly documented with cross-references explaining the ordering rationale. ErrorResponsePayload's httpStatusCode capture is a defensive copy (eager capture in constructor rather than holding a reference to the mutable builder), correctly excluded from serialized data per the docblock. The test fixture (TestRemovedParamMethod) and lifecycle suite (RemovedParamRejectionTest, using // region blocks) are thorough, well-organized, and verified independently (errorData never leaks the submitted value, cache bypass confirmed, apiVersion precedence confirmed). Documentation deliverables (README, constraints.md, changelog.md) are present, accurate, and match house style — no documentation-forward gaps identified."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-16T15:04:19Z",
+      "completed_at": "2026-10-16T15:05:46Z",
+      "duration_ms": 87000,
+      "summary": [
+        "Verified the release-ready state of WP-002 (minor version bump, v7.5.3 -> v7.6.0, non-breaking feature add). The Developer had already authored the canonical changelog.md entry in house style; no package manifest version field exists for this library (composer.json has no top-level version; version of record is the changelog.md heading, which the repo's gitignored/auto-generated VERSION file already mirrors at 7.6.0). No migration guide required (backwards-compatible addition, no breaking change). No CTX context.yaml/module-context.yaml structural update needed for this WP's scope -- BaseAPIMethod.php, APIMethodInterface.php, and ErrorResponsePayload.php are existing files already covered by existing module-context.yaml sourcePaths, and no new folders/modules were introduced (the sibling Removed/ folder CTX entry was already added under WP-001). Deployment readiness check: no debug artifacts (var_dump/print_r/die/TODO/FIXME) in the diff of the three core source files, README/constraints.md documentation verified byte-consistent with the 183009 code and behavior, no stray uncommitted debug configuration."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-16T15:05:46Z",
+          "note": "Minor bump (7.5.3 -> 7.6.0): new addRemovedParam()/rejectRemovedParams() lifecycle capability and ErrorResponsePayload::getHttpStatusCode() getter are both additive and backwards-compatible (no existing API method is forced to declare removed params, and the new getter is not serialized into existing payload data). No breaking-change tier applies; no migration guide required.",
+          "loc": "changelog.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:05:46Z",
+          "note": "This library has no package-manifest version field (composer.json has no top-level version key) -- changelog.md's top heading is the canonical version source, already correctly set to v7.6.0 by the Developer. The gitignored root VERSION file (auto-generated by tooling outside this repo's own composer scripts) already mirrors 7.6.0, so no manual sync action was needed.",
+          "loc": "changelog.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:05:46Z",
+          "note": "Skipped CTX Architect delegation: context.yaml exists at the workspace root, but this WP's scope (BaseAPIMethod.php, APIMethodInterface.php, ErrorResponsePayload.php edits plus new test-only files) introduces no new src/ folders or modules requiring module-context.yaml structural changes -- the sibling Removed/ parameter-type folder's CTX entry was already added under WP-001's module-context.yaml diff.",
+          "loc": "context.yaml"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T15:06:00Z",
+      "completed_at": "2026-10-16T15:06:20Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Verification-only documentation pass: README.md, constraints.md, and changelog.md were already written accurately by the Developer during implementation (confirmed clean, 0 documentation-forward items from code review). Independently re-verified all three against the merged code: APIMethodInterface::ERROR_REMOVED_PARAMETER_USED (183009) and RESPONSE_KEY_REMOVED_PARAMETERS match the README/constraints text; ErrorResponsePayload::getHttpStatusCode() matches the Response Payload bullet; changelog.md's v7.6.0 entry matches the feature description and house style. No edits were needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T15:06:20Z",
+          "note": "No documentation observations — adjacent documentation (README.md, constraints.md, changelog.md) is current and consistent with the implementation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T15:06:20Z",
+  "last_updated": "2026-10-16T15:06:20Z"
+}
