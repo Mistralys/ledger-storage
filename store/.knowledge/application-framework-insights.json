@@ -1,62 +1,207 @@
 {
   "version": "2.0.0",
-  "last_updated": "2026-09-28T09:29:36Z",
+  "last_updated": "2026-10-23T13:48:53Z",
   "insights": [
     {
       "id": "af333a25-0c2e-4463-93d4-7afa13031704",
       "scope": "repository",
       "repository_name": "application-framework",
       "origin_plan": "2026-08-27-api-write-path-transaction-and-artifact-integrity",
-      "title": "API dispatcher JSON error boundary with ErrorEnvelopeBuilder",
-      "content": "APIBootstrap::_boot() wraps $api->process() in a try/catch that rolls back open transactions and emits a structured JSON error envelope (HTTP 500) via ErrorEnvelopeBuilder. The builder was extracted as a standalone utility class (not a trait method) because APIBootstrap cannot implement the API method interface required by JSONResponseTrait. Two private helper methods were extracted: logThrowable() (wraps and logs the exception via convertException()->log()) and buildErrorEnvelope() (selects message based on isDevelEnvironment() — generic 'Internal server error' in production, original message in development). All three deferred defence-in-depth items are now resolved: (1) production message sanitization via isDevelEnvironment() and (2) server-side logging via logThrowable(), both from the parent plan (2026-08-27-api-write-path-transaction-and-artifact-integrity); and (3) a secondary try/catch inside buildErrorEnvelope() around the logThrowable() call — resolved by plan 2026-08-28-api-error-boundary-hardening-rework-2 — so a logging failure (e.g. disk full, DB unreachable) can never prevent the API error boundary from returning a well-formed JSON response. Not directly unit-testable in isolation (logThrowable()/convertException() have no injection point to simulate a logging failure); documented as a reviewed invariant in APIBootstrapErrorBoundaryTest's class docblock.",
+      "title": "API unexpected-throwable JSON boundary lives in BaseAPIMethod, not APIBootstrap (ErrorEnvelopeBuilder design never shipped)",
+      "content": "Released line (v7.5.2+): the JSON error boundary for unexpected failures is per method, not per dispatcher. BaseAPIMethod::executeWithThrowableReporting() wraps _process() for both process() and processReturn(). It also covers failures raised before the data collectors run (validate(), authorize(), updateLastUsed(), getActiveVersion()). Every other Throwable goes to reportUnexpectedThrowable(). That method logs via Application_ErrorLog_Log_Entry_Exception::logThrowable() and sends ERROR_UNEXPECTED_THROWABLE (HTTP 500), whose only data is the opaque RESPONSE_KEY_ERROR_LOG_REFERENCE: no message, no trace, no HTML page. Hard rule: APIResponseDataException is the return-mode success/error transport and must be re-thrown unchanged before the generic Throwable catch. Any new try/catch inside an API method must do the same, or processReturn() breaks.\n\nDivergence warning: the origin plans (2026-08-27 write-path integrity, 2026-08-28 error-boundary-hardening rework-2) ran in the nexus-plugins/DEV checkout, which is still on v7.5.1. That checkout has a different design: a try/catch in APIBootstrap::_boot() with transaction rollback, plus an ErrorEnvelopeBuilder utility class and a secondary try/catch around logThrowable(). None of that exists on the released line. Do not port it or cite it as current. Check which checkout you are in before relying on either design.",
       "category": "architecture",
       "tags": [
         "api",
         "error-handling",
         "security",
-        "dispatcher"
+        "dispatcher",
+        "checkout-divergence"
       ],
       "source": "",
       "created_at": "2026-08-27T16:55:40Z",
-      "updated_at": "2026-08-28T13:33:39Z",
-      "confidence": 1
+      "updated_at": "2026-10-19T07:17:10Z",
+      "confidence": 0.8
     },
     {
-      "id": "1a8715bc-7d59-48f8-b841-8f9158ffcf7e",
+      "id": "ea2df729-ec33-4517-b1d3-7c028edb974b",
       "scope": "repository",
       "repository_name": "application-framework",
-      "origin_plan": "2026-08-28-api-error-boundary-hardening-rework-1",
-      "title": "ResponseKeySorter: canonical JSON response key ordering utility",
-      "content": "ResponseKeySorter (Application\\API\\Response\\ResponseKeySorter) is the single source of truth for JSON response key ordering. KEY_WEIGHTS defines the canonical order: state(1) → code(2) → message(3) → data(4) → api(5). sortKeys() sorts known keys by weight, unknown keys alphabetically after known keys, and the api key always last. Both ErrorEnvelopeBuilder::build() and JSONResponseTrait::_sendJSONData() delegate to ResponseKeySorter::sortKeys(). Never duplicate KEY_WEIGHTS or sorting logic elsewhere — always call ResponseKeySorter::sortKeys().",
-      "category": "architecture",
+      "origin_plan": "2026-10-16-api-removed-parameter-declaration",
+      "title": "Composed error messages must be passed as sprintf arguments, never as the format string itself",
+      "content": "`ErrorResponse::setErrorMessage(string $message, ...$args)` passes its first argument to `sprintf()` as the format string. Any author-declared or request-derived text must therefore go in as an argument (`setErrorMessage('%s', $composed)`), never as the first parameter and never pre-built with `sprintf()` in a way that puts untrusted text into the outer format string. If a `%` in that text is read as a format specifier, PHP 8 throws `ArgumentCountError`/`ValueError` instead of failing quietly. The boundary then turns the client-facing 4xx into a generic 500 unexpected-throwable response. `rejectRemovedParams()` in `src/classes/Application/API/BaseMethods/BaseAPIMethod.php` shows the correct pattern, and the WP-002 security audit validated it. Make this a standing audit check for any new code that sends dynamic text to `setErrorMessage()` or other sprintf-based API surfaces.",
+      "category": "security",
       "tags": [
+        "php",
+        "security",
+        "sprintf",
+        "format-string",
         "api",
-        "response",
-        "sorting",
-        "utility",
-        "single-responsibility"
+        "error-handling"
       ],
-      "source": "",
-      "created_at": "2026-08-28T08:54:57Z",
-      "confidence": 1
+      "source": "synthesis (Strategic Recommendations, Code Insights — Security Auditor, WP-002)",
+      "created_at": "2026-10-16T15:32:35Z",
+      "updated_at": "2026-10-19T07:17:14Z",
+      "confidence": 0.85
     },
     {
-      "id": "7097dd32-8abb-4d1f-a24f-75def23d416d",
+      "id": "fa91ac46-9bfd-478e-865e-647aff58919c",
       "scope": "repository",
       "repository_name": "application-framework",
-      "origin_plan": "2026-08-28-api-error-boundary-hardening-rework-1",
-      "title": "Dynamic key-ordering assertion pattern for API response tests",
-      "content": "When testing JSON response key ordering, assert against ResponseKeySorter::sortKeys() output rather than hardcoding expected key positions. This makes tests resilient to future key additions: $expected = array_keys(ResponseKeySorter::sortKeys($data)); $this->assertSame($expected, array_keys($actual)). Used in APIBootstrapErrorBoundaryTest. Adopt this pattern in any test that validates response shape.",
+      "origin_plan": "2026-10-16-api-removed-parameter-declaration",
+      "title": "UI_DataGrid::$ids is a process-wide static registry that blocks rendering the same template twice in one PHPUnit run",
+      "content": "`UI_DataGrid::$ids` is a static array with no reset method, so grid IDs stay registered for the whole PHPUnit process. Constructing a second grid with the same ID throws `Application_Exception` ('Duplicate datagrid ID'). As a result, a test cannot fully render the same grid-bearing template twice in one run. WP-004's test for `APIMethodDetailTmpl`'s removed-parameter section hit this: it creates grids `api-method-headers`, `api-method-params` and `api-method-removed-params` via `$this->ui->createDataGrid($id)`. That test fell back to an accessor-only assertion for the 'section absent' case. An opt-out already exists: both `UI_DataGrid::__construct()` and `UI::createDataGrid(string $id, bool $allowDuplicateID = false)` accept `$allowDuplicateID`, and `Application_Admin_Wizard_Step::createDataGrid()` already passes `true`. A template test that needs two renders can pass the flag at the call site. A test-only reset for the static registry would also work, but none exists yet.",
       "category": "testing",
       "tags": [
-        "api",
-        "testing",
-        "pattern",
-        "assertions"
+        "php",
+        "phpunit",
+        "testability",
+        "ui-datagrid",
+        "static-state",
+        "templates"
       ],
-      "source": "",
-      "created_at": "2026-08-28T08:54:57Z",
+      "source": "synthesis (Deferred & Follow-Up Items, WP-004)",
+      "created_at": "2026-10-16T15:32:40Z",
+      "updated_at": "2026-10-19T07:17:18Z",
+      "confidence": 0.8
+    },
+    {
+      "id": "dfd00d1a-ab39-4907-9ea3-51d7ac76809c",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-16-media-document-apis",
+      "title": "API parameter types must resolve through the injected value source, never $_REQUEST, or JSON-body methods silently ignore them",
+      "content": "Parameters for JSONRequestInterface API methods come from an injected ParamValueSourceInterface (JSONBodyValueSource for body-delivered fields, RequestValueSource otherwise). A parameter type that reads `$_REQUEST` directly will only honour the query string. Values sent in the JSON body are silently ignored, with no error. This happened once: ClearableStringParameter (three-state absent / empty '' / value, used by e.g. registerMediaMetadataParams(true)) originally read `$_REQUEST`. Clearing a field through the JSON body did nothing until WP-008 of the media-document-apis plan fixed it before release. The correct seam for raw, unprocessed access is BaseAPIParameter::hasRawRequestValue() / getRawRequestValueUnprocessed(). Both delegate to the value source (hasKey() / getRawValue()) and fall back to `$_REQUEST` only when no source is injected (standalone instantiation in unit tests). Note that RequestParam::get() discards empty strings, so it cannot carry absent-vs-empty semantics. Rule: any new parameter type, or any override of resolveValue(), must go through these helpers. Test it with a JSON-body method, not only the query string.",
+      "category": "architecture",
+      "tags": [
+        "php",
+        "api",
+        "clearable-parameter",
+        "json-body",
+        "value-source",
+        "application-framework",
+        "parameter-types"
+      ],
+      "source": "synthesis (WP-006 → WP-008)",
+      "created_at": "2026-10-16T20:38:36Z",
+      "updated_at": "2026-10-19T07:17:24Z",
+      "confidence": 0.85
+    },
+    {
+      "id": "08921e90-d1ea-4971-b0d7-974084d8a35e",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-19-media-document-apis-rework-1",
+      "title": "Base64FileParameter::resolveValue() treats an empty decoded value as absent before the validator ever sees it",
+      "content": "Base64FileParameter::resolveValue() resolves an empty decoded file (empty string after base64_decode) to \"absent\" rather than passing it through as an empty value, so a validator written to reject an explicitly-empty file (e.g. expecting a VALIDATION_EMPTY_FILE / 681004 response) never actually receives the empty value through the normal parameter-resolution path — the same limitation is already documented for an identical sibling trait elsewhere in the codebase, so this is a repeated pattern, not a one-off. To prove the empty-file validation response end-to-end in a test, bypass resolveValue() with a ReflectionProperty-based injection of the empty value directly, rather than trying to trigger it through the normal request-parsing flow. Any new file-parameter type built on the same base should be checked for this same absent-vs-empty collapse before writing tests that assume the validator sees every declared-but-empty value.",
+      "category": "testing",
+      "tags": [
+        "php",
+        "api",
+        "file-upload",
+        "validation",
+        "base64fileparameter",
+        "parameter-types",
+        "application-framework"
+      ],
+      "source": "WP-006",
+      "created_at": "2026-10-19T10:55:26Z",
+      "confidence": 0.7
+    },
+    {
+      "id": "39be45c5-f4ab-4e66-8043-d6b0144b4679",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "title": "Verify plan.md doc-file scoping before editing in multi-WP rework plans",
+      "content": "In multi-WP rework plans that batch narrative documentation edits (README sections, testing.md rows, changelog bullets) into a single terminal WP, a per-WP documentation pass can mistakenly edit a doc file that is explicitly scoped to the later batched WP — producing a stale/inaccurate files_modified declaration and summary in the ledger once the edit is reverted. This happened twice in the media-document-apis rework lineage (rework-1 and rework-2): once caught before pipeline completion (WP-003, rework-2), once caught only after the documentation pipeline had already PASSed and auto-finalized the WP (WP-005, rework-2) — requiring a corrective project comment instead of a clean retraction.\n\nWhy: ledger_complete_pipeline has no built-in way to retract a declared files_modified/summary once a WP transitions to COMPLETE; a documentation agent that edits-then-reverts a file after completing the pipeline leaves a ledger record describing a change that no longer exists on disk.\n\nHow to apply: before editing any README/manifest/changelog file during a documentation pass on a multi-WP plan, grep plan.md for that file's name (e.g. `grep -n \"testing.md\\|WP-00N\" plan.md`) as a mandatory pre-edit step, every WP — not only when something seems batched. If the file is named in a later WP's scope/step list, skip the edit entirely and record files_modified: [] with a comment noting the deferral, rather than editing first and checking after.",
+      "category": "workflow",
+      "tags": [
+        "documentation",
+        "ledger",
+        "multi-wp-plan",
+        "batched-documentation",
+        "pre-edit-verification"
+      ],
+      "source": "2026-10-19-media-document-apis-rework-2 synthesis",
+      "created_at": "2026-10-19T13:47:55Z",
       "confidence": 1
+    },
+    {
+      "id": "99fa6e05-e41c-4120-a165-4ccf107ac5b2",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-19-media-document-apis-rework-2",
+      "title": "handleRequestBodyException()'s TOO_LARGE branch relies on RequestBodyException having exactly 3 codes, with no explicit code check",
+      "content": "In application-framework's request-body handling, `handleRequestBodyException()` implicitly falls through to the `TOO_LARGE` branch without an explicit code check — this is only safe because `RequestBodyException` currently defines exactly three codes. If a fourth rejection code is ever added to `RequestBodyException`, this method must be revisited to add an explicit check rather than relying on the implicit fallthrough, or the new code will be silently misreported as `TOO_LARGE`. Flagged by code review as a gold-nugget observation during the WP-004 logging/message work (which added the three distinct rejection-reason labels: too large, discarded by post_max_size, read failed).",
+      "category": "architecture",
+      "tags": [
+        "php",
+        "application-framework",
+        "request-body",
+        "exception-handling",
+        "fallthrough",
+        "fragility"
+      ],
+      "source": "WP-004 code-review",
+      "created_at": "2026-10-19T13:48:05Z",
+      "confidence": 0.7
+    },
+    {
+      "id": "f0aa8700-2592-4037-b289-bd9adf133a88",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-22-mail-content-write-apis-rework-1",
+      "title": "API-dispatched changelog entries attribute to the session user, not the requesting API key",
+      "content": "Under `APIBootstrap::_boot()`, every API-dispatched request calls `disableAuthentication()`, so `Application::getUser()` resolves to a fixed no-login session user for the rest of the request. `RevisionableChangelogTrait`/`Application_Changelog::commitQueueEntry()` always stamps a changelog entry's `changelog_author` column from that globally active user at commit time, never from the write's actual actor — so a changelog entry's own `getAuthorID()` can never attribute an API-dispatched write to a specific API key's pseudo-user, confirmed empirically (it stayed constant across distinct API keys with different pseudo-user IDs). The pseudo-user IS correctly attributed one level down: `$revisionable->startTransaction($user->getID(), ...)` sets the revision's owner, readable via `getRevisionAuthorID()`, which matched the pseudo-user ID exactly in every test. When a test or feature needs to attribute an API-dispatched write, read `getRevisionAuthorID()` on the revisionable object, not `getAuthorID()` on its changelog entry.",
+      "category": "architecture",
+      "tags": [
+        "php",
+        "changelog",
+        "audit-trail",
+        "api",
+        "authentication",
+        "application-framework"
+      ],
+      "source": "synthesis (WP-011)",
+      "created_at": "2026-10-22T18:43:15Z",
+      "confidence": 0.75
+    },
+    {
+      "id": "cbdbfe14-2e3c-4f2f-8ffd-b02e98f182c1",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-22-mail-content-write-apis-rework-1",
+      "title": "Cache-clear can delete committed, runtime-required generated artefacts unless opted out",
+      "content": "A blanket `CacheManager` clear-all-locations path deleted a generated-but-committed artefact (the API method index) that the running application needs at runtime, because `CacheLocationInterface` gave no implementer a way to signal \"don't fully delete me, regenerate me in place\" — every clear produced a window where the artefact was simply absent until something happened to regenerate it. Fixed by adding `RegeneratingCacheLocationInterface`, which extends `CacheLocationInterface` rather than standing beside it, checked via a single `instanceof` in `CacheManager`; implementers opt in to regenerate-in-place semantics while every other cache location (including application-specific ones) stays source-compatible with no change required. Any future cache location backing a file the application reads directly off disk at boot or request time should implement this interface rather than relying on lazy regeneration after a full clear.",
+      "category": "architecture",
+      "tags": [
+        "php",
+        "caching",
+        "application-framework",
+        "generated-artifacts"
+      ],
+      "source": "synthesis (WP-002)",
+      "created_at": "2026-10-22T18:43:20Z",
+      "confidence": 0.7
+    },
+    {
+      "id": "beb82098-7305-436e-ac6f-1644c5fc4ad2",
+      "scope": "repository",
+      "repository_name": "application-framework",
+      "origin_plan": "2026-10-23-mail-content-write-apis-rework-3",
+      "title": "FolderInfo::factory() misreads a uniqid('', true)-derived temp path as a file due to the dot in its output",
+      "content": "`uniqid('', true)` includes a dot in its output (the \"more entropy\" suffix), and when that string is used as a path segment, `FolderInfo::factory()`'s `is_file()` heuristic misreads the dot as a file extension, throwing a `FileHelper_Exception` before the temp folder can even be created. The fix is to call `uniqid('', false)` (no extra entropy / no dot) when generating a directory name that will be passed through `FolderInfo::factory()` or similar file-vs-folder heuristics in this framework. This was discovered while adding API example checker test coverage for empty-folder discovery and has since been documented in testing.md.",
+      "category": "testing",
+      "tags": [
+        "php",
+        "application-framework",
+        "uniqid",
+        "FolderInfo",
+        "filesystem",
+        "test-fixtures"
+      ],
+      "source": "synthesis (WP-005)",
+      "created_at": "2026-10-23T13:48:53Z",
+      "confidence": 0.8
     }
   ]
 }
