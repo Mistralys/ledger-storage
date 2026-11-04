@@ -1,0 +1,267 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Implement Fail-Route Coverage Validation (`findFailRoutingGaps`), Tests, Docs and Release Prep",
+  "description": "**Plan Context:** A work package whose pipeline chain contains a verifier stage but no stage able to fix what that verifier flags is a decomposition defect; this plan adds a mechanical backstop — `validateActiveStages()` rejecting such chains at creation time — so a persona slip surfaces as a bootstrap error rather than a runtime loop.\n\n**Description:** Implement the manifest-derived `findFailRoutingGaps()` helper and wire it into `validateActiveStages()` as Hard Reject 5, realign the drifted manifest `spec_version`, update the WP-creation schema description, extend the test suite to prove the rule and the legacy-routing invariant, and carry the by-product tool-help, MCP-manifest-doc, changelog/version-bump and regenerated-document updates that follow directly from this single change.\n\n**Scope:**\n- `shared/workflow-manifest.json` (`spec_version` field only)\n- `mcp-server/src/utils/pipeline-maps.ts`\n- `mcp-server/src/tools/work-package.ts` (`active_pipeline_stages` schema `.describe()` text only)\n- `mcp-server/tests/utils/pipeline-maps.test.ts`\n- `mcp-server/tests/tools/work-package.test.ts`\n- `mcp-server/src/tools/help-content.ts`\n- `mcp-server/docs/agents/project-manifest/constraints-workflow.md`\n- `mcp-server/docs/agents/project-manifest/api-surface.md`\n- `mcp-server/docs/agents/project-manifest/data-flows.md`\n- `mcp-server/changelog.md`\n- `mcp-server/package.json`\n- `build/workflow-specification.md`, `.context/` (regenerated, never hand-edited)\n\n**Deliverables:**\n- `shared/workflow-manifest.json` `spec_version` set to `\"2.6.0\"`\n- New exported `FailRoutingGap` interface `{ stage: PipelineType; failAgent: string; fixStage: PipelineType }` and exported `findFailRoutingGaps(stages: readonly PipelineType[]): FailRoutingGap[]` in `pipeline-maps.ts`, taking only a stage array, using no stage or role literals, and reading `FAIL_AGENT_MAP`/`AGENT_PIPELINE_MAP`/`getOrderedActiveStages` directly\n- `validateActiveStages()` calls `findFailRoutingGaps()` after the canonical-order block and before the soft warnings, pushing one error grouped by `fixStage` and returning early when gaps exist; `validateActiveStages` and `resolveFailAgent` docblocks rewritten (five hard errors + three soft warnings; fallback marked legacy-only)\n- `work-package.ts` `active_pipeline_stages` `.describe()` text states the fail-route-coverage rule\n- Updated/added tests per the plan's Test Plan: the rejecting case for `['qa','code-review']`; the changed `['qa','code-review','documentation']` expectation plus new accepting cases (`['documentation']`, `['release-engineering','documentation']`, `['implementation','code-review']`); a derived `fail-route coverage invariant` describe block (accepted ⇔ fallback unreachable, no stage/role literals); a separate named snapshot case for the current 28-rejected/35-accepted split; a `findFailRoutingGaps` describe block (derived assertions + example cases); `resolveFailAgent` fallback cases relabelled \"legacy chain (pre-v2.6.0)\"; the standalone-import single-stage case extended to assert empty errors; `work-package.test.ts`'s verification-only acceptance test inverted to assert rejection (and that the WP count is unchanged), and its single-stage warning test changed from `['qa']` to `['documentation']`\n- `help-content.ts`: create-WP entry's \"contiguous subsequence\" replaced with \"subsequence (gaps allowed)\" plus the rule 5 sentence; common mistake 8 limited to documentation/release-only chains with a note that verifier-without-implementation chains are rejected; the `[\"qa\",\"code-review\"]` example replaced with `[\"implementation\",\"qa\",\"code-review\"]`; the \"Rework After Pipeline FAIL\" section gains a sentence that verifier stages always have an active Developer stage upstream, enforced at creation\n- `constraints-workflow.md`, `api-surface.md`, `data-flows.md` updated: fifth hard guardrail added to the hard-guardrail list and to the creation-flow guardrails; the \"A Chain With a Verifier Stage Must Include `implementation`\" entry's Enforcement paragraph rewritten to describe the new hard reject (dropping \"planned but not implemented\"), its \"Why the chain cannot recover\" list marked legacy-only; composability rule qualified; `resolveFailAgent` fallback example annotated legacy-only; new `findFailRoutingGaps`/`FailRoutingGap` entry added next to the `validateActiveStages` entry\n- `mcp-server/changelog.md` gains a `v2.12.0 - Fail-Route Coverage Validation` entry in house style; `mcp-server/package.json` version bumped to `2.12.0`\n- `build/workflow-specification.md` and `.context/` regenerated via `node scripts/bundle-docs.js` and `node scripts/cli.js ctx-generate`\n\n**Estimated Complexity:** High\n\n**Rationale:** A manifest-derived rule (via `fail_routing`, role ownership and canonical order) covers every stage uniformly and stays correct if the manifest adds a stage, re-routes a verifier, or gives a verifier self-rework; it also mirrors `resolveFailAgent`'s own lookup path (`FAIL_AGENT_MAP` → `AGENT_PIPELINE_MAP`), so validation and routing cannot disagree about who fixes what. The \"at or upstream\" condition (rather than merely \"active\") is a prefix-membership check that costs nothing extra and already covers a FAIL target whose stage is active but downstream of the failure, even though the current manifest cannot produce that case. `resolveFailAgent`'s fallback and the P4b self-rework path are left behaviourally unchanged because any change would alter in-flight behaviour of existing projects and re-open the deadlock P4b was built to fix; the change here is limited to documentation and an invariant test, with removal deferred until no ledger holds such a chain.\n\n**Rejected Approaches:**\n- Hard-coded \"if qa/security-audit/code-review then implementation required\" — shorter, but silently drifts when `fail_routing` or the canonical order changes; the manifest-derived form costs the same and cannot drift.\n- Soft guardrail (warning) severity — a warning is exactly today's custom-composition warning that personas already ignore; the user's decision is a bootstrap error.\n- A separate check inside `createWorkPackage` rather than inside `validateActiveStages` — every current and future writer (including the 09-22 plan's `ledger_update_pipeline_stages`) already funnels through `validateActiveStages`; a call-site check would have to be duplicated.\n- Removing the `resolveFailAgent` fallback, routing it to Developer, or blocking on FAIL — any of these would hit only pre-existing WPs, exactly the ones the user wants to keep working as today; deferred instead.\n- An injectable `{ failAgentMap, agentPipelineMap }` parameter plus a `reason: 'inactive' | 'downstream'` field on `findFailRoutingGaps` (design review, Decision 4) — both serve behaviour the current manifest cannot produce, and no sibling helper (`getOrderedActiveStages`, `firstActiveStage`, `lastActiveStage`) takes injection; the single prefix check covers the same ground on one code path without an unreachable branch.\n\n**Notes:** Depends on WP-001 landing first, since the workflow specification is authoritative and is revised before implementation per root `AGENTS.md`'s \"Change workflow logic\" row — flagged for the Ledger Dependency Sequencer v1.4.5 to order, not resolved here. The rule must reference no stage or role names in code (manifest-derived only); no migration of existing ledgers; no validation is added on any read path (`project-reset.ts`, `gui/api.ts` and all `?? DEFAULT_PIPELINE_STAGES` read sites stay untouched — verified in the research brief, not re-verified here). Tool-help, MCP-manifest-doc, changelog/version-bump and regenerated-doc updates are kept inside this WP's own documentation/release-engineering stages rather than split into standalone WPs, because they are by-products of this single change (per the Operating Philosophy's constraint against standalone test/changelog/version-bump/documentation WPs); this is also why the complexity is rated High rather than split further — the code change and its tests are inseparable (tests travel with implementation), and the remaining files are documentation/release work on the same change, handled by later pipeline stages rather than later WPs. Out of scope per the plan: persona changes (already landed via plan P01; deployment is Human Action 1, not part of this WP), any change to `resolveFailAgent` behaviour, the P4b self-rework path, or orchestrator routing, `spec_version`-drift validators, and editing the 2026-09-22 plan (P04) — its own renumbering is a listed Deferred Item.\n\n**Code Observations:** [brief] `pipeline-maps.ts` L20–L34 (`_roleById`, `_SYNTHESIS_ROLE`, `_DEVELOPER_ROLE`), L43–L44/L64/L72–L73 (`PIPELINE_TYPES`, `CANONICAL_PIPELINE_ORDERING`, `DEFAULT_PIPELINE_STAGES`), L108–L112 (`PIPELINE_AGENT_MAP`), L160–L163 (`AGENT_PIPELINE_MAP`), L171–L175 (`FAIL_AGENT_MAP`), L261–L279 (`resolveFailAgent`: base-agent/base-stage lookup, fallback does not check upstream order), L285–L289 (`getOrderedActiveStages`), L335/L346 (sibling helper names `firstActiveStage`/`lastActiveStage`), L360–L429 (`validateActiveStages` early-return error order, then warnings), L412–L423 (custom-composition warning insertion point) [added by Plan Architect Reviewer, unverified]. [brief] `work-package.ts` L223–L232 (`.describe()` text), L361–L368 (validation call site, throws `errors[0]`). [brief] `ledger-store.ts` L835/L855 (`importStandaloneProject` hard-codes `['implementation']`); `project-reset.ts` L132–L334 (read-only diagnosis objects); `gui/api.ts` L1331 (read-only). [brief] Test locations: `pipeline-maps.test.ts` L200–L242 (`resolveFailAgent` block), L390–L476 (`validateActiveStages` block; L401–L404 is the case to change), L452/L460 (existing `['implementation']` cases); `work-package.test.ts` L1653–L1667 (single-stage warning via `['qa']`), L1716–L1735 (verification-only acceptance, to invert); fixture-based legacy suites to leave unchanged: `pipeline.test.ts` L1832, `begin-work.test.ts` L587, `workflow-next-action.test.ts` L1941–L2158, `workflow-handoff.test.ts` L2344/L2907–L2957/L3096/L3112, `auto-handoff.test.ts` L1067–L1100; `workflow-manifest.test.ts` L335 (`SPEC_VERSION` parity, compares against the constant so needs no edit). [brief] `help-content.ts` L62 (common mistake 8), L66, L74 (`[\"qa\",\"code-review\"]` example), L77–L82 (rework section), L228–L267 (create-WP entry, \"contiguous subsequence\" wording). [brief] `constraints-workflow.md` L359–L367/L371–L389 (hard list of 4, soft list of 2); note: amended 2026-10-06 by the Manifest Curator with a new \"A Chain With a Verifier Stage Must Include `implementation`\" entry whose Enforcement paragraph currently says \"planned but not implemented\" — locate by heading, line numbers have shifted. [brief] `api-surface.md` L262–L269 (create-WP guardrails), L3640–L3660 (`resolveFailAgent` entry, example `resolveFailAgent('qa', ['documentation'])`), L3715–L3722 (`validateActiveStages` entry). [brief] `data-flows.md` L158–L170 (creation-flow guardrails); Flow 4/Flow 5 also touched by the same 2026-10-06 Manifest Curator pass — locate by heading. [brief] `changelog.md` top entry `v2.11.0`; `package.json` L3 `\"version\": \"2.11.0\"`; `scripts/check-version-sync.js` compares the two.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "validateActiveStages(['qa','code-review']) returns exactly one error naming implementation, Developer, the failing stages (qa, code-review) and pipelines.fail_routing, and returns no warnings.",
+      "met": true
+    },
+    {
+      "criterion": "Every canonical subsequence containing qa, security-audit or code-review without implementation is rejected by validateActiveStages; every chain containing implementation, and every chain made only of release-engineering/documentation, passes rule 5.",
+      "met": true
+    },
+    {
+      "criterion": "For every canonical subsequence accepted by validateActiveStages, resolveFailAgent(stage, chain) === FAIL_AGENT_MAP[stage] for every stage in it, so the fallback is unreachable; for every chain rejected only by rule 5, at least one stage hits the fallback.",
+      "met": true
+    },
+    {
+      "criterion": "findFailRoutingGaps(stages) takes only a stage array; for every canonical subsequence each returned gap's failAgent/fixStage equal the FAIL_AGENT_MAP/AGENT_PIPELINE_MAP lookups, and the set of gap stages equals the expectation computed from those maps plus CANONICAL_PIPELINE_ORDERING (fix stage absent from the active prefix ending at the stage); stages whose FAIL target owns that same stage never produce a gap.",
+      "met": true
+    },
+    {
+      "criterion": "ledger_create_work_package called with active_pipeline_stages: ['qa','code-review'] returns an error result and writes no WP (root index total_work_packages unchanged).",
+      "met": true
+    },
+    {
+      "criterion": "Existing WPs whose stored chain lacks implementation keep today's routing: resolveFailAgent('qa', ['qa','code-review']) === 'QA'; the fixture-based legacy test suites (pipeline.test.ts, begin-work.test.ts, workflow-next-action.test.ts, workflow-handoff.test.ts, auto-handoff.test.ts) pass unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "Standalone import still produces a WP with ['implementation'], which passes validateActiveStages with no errors.",
+      "met": true
+    },
+    {
+      "criterion": "shared/workflow-manifest.json spec_version is \"2.6.0\" (the workflow-specification-document half of Plan AC-08 is covered by WP-001).",
+      "met": true
+    },
+    {
+      "criterion": "help-content.ts, the work-package.ts schema description, constraints-workflow.md, api-surface.md and data-flows.md describe the fifth hard rule, and help-content.ts no longer contains the word \"contiguous\"; the validateActiveStages and resolveFailAgent docblocks in pipeline-maps.ts list all five hard errors and three soft warnings and mark the fallback as legacy-only.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/changelog.md and mcp-server/package.json agree on version 2.12.0; node scripts/check-version-sync.js passes; npm test and npm run build pass in mcp-server/; build/workflow-specification.md and .context/ are regenerated via their documented scripts.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T08:44:51Z",
+      "completed_at": "2026-10-08T08:53:36Z",
+      "duration_ms": 525000,
+      "summary": [
+        "Implemented the manifest-derived findFailRoutingGaps() helper and wired it into validateActiveStages() as Hard Reject 5 (fail-route coverage), rejecting any active_pipeline_stages chain whose verifier stage has no active fix stage at or before it. Realigned shared/workflow-manifest.json spec_version to 2.6.0, updated the WP-creation schema description, tool help, and the three MCP project-manifest docs (constraints-workflow.md, api-surface.md, data-flows.md) to describe the new rule and mark the resolveFailAgent fallback as legacy-only. Extended the pipeline-maps and work-package test suites with the exhaustive fail-route-coverage invariant (derived from the real manifest, no stage/role literals), a findFailRoutingGaps describe block, and updated the two tests that previously exercised the now-invalid [\"qa\",\"code-review\"] composition through the creation tool. Bumped mcp-server to v2.12.0 with a changelog entry, confirmed version sync, and regenerated build/workflow-specification.md, build/notebooklm-bundle.md, and .context/."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "shared/workflow-manifest.json",
+          "mcp-server/src/utils/pipeline-maps.ts",
+          "mcp-server/src/tools/work-package.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/utils/pipeline-maps.test.ts",
+          "mcp-server/tests/tools/work-package.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/changelog.md",
+          "mcp-server/package.json",
+          "build/workflow-specification.md",
+          "build/notebooklm-bundle.md",
+          ".context/generated-at.txt",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/manifest-constraints.md",
+          ".context/mcp-server/manifest-data-flows.md",
+          ".context/mcp-server/workflow-spec-edge-cases.md",
+          ".context/mcp-server/workflow-spec-operations.md",
+          ".context/mcp-server/workflow-spec-state.md",
+          ".context/shared-manifest.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-08T08:53:36Z",
+          "note": "findFailRoutingGaps uses a single prefix-membership check with no injectable parameters and no stage/role literals, matching the plan's rejected-alternatives decision and the sibling helper convention (getOrderedActiveStages, firstActiveStage, lastActiveStage).",
+          "loc": "mcp-server/src/utils/pipeline-maps.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:53:36Z",
+          "note": "resolveFailAgent's function body is unchanged; only its docblock and the spec cross-references mark the fallback legacy-only, per the plan's explicit no-behaviour-change decision for pre-existing WPs.",
+          "loc": "mcp-server/src/utils/pipeline-maps.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:53:36Z",
+          "note": "Beyond the plan's explicit edit list, fixed two incidental [\"qa\",\"code-review\"] examples in help-content.ts (wrong-terminal-agent mistake entry, Auto-Finalize section) to [\"implementation\",\"qa\",\"code-review\"] for internal consistency with the new rule.",
+          "loc": "mcp-server/src/tools/help-content.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:53:36Z",
+          "note": "Flagged pre-existing, unrelated uncommitted changes (a deleted 2026-10-06 plan folder superseded by this 2026-10-08 one, and modified personas/changelog.md, 9-synthesis persona files, name-mapping.json) that were not touched this session.",
+          "loc": "docs/agents/plans/"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T08:53:54Z",
+      "completed_at": "2026-10-08T08:55:12Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Verified the fail-route-coverage implementation (findFailRoutingGaps + validateActiveStages Hard Reject 5) end to end. Build (tsc) and full test suite pass (146 files / 4195 tests, 0 failures). Confirmed live (not just test-asserted) behavior via compiled dist: validateActiveStages(['qa','code-review']) rejects with a message naming implementation, Developer, qa, code-review, and pipelines.fail_routing, with zero warnings; findFailRoutingGaps is empty for both the default 4-stage and full 6-stage chains and for self-fixing-only chains (['documentation'], ['release-engineering']); legacy fallback behavior is preserved — resolveFailAgent('qa', ['qa','code-review']) still returns 'QA'. Reviewed the work-package.test.ts creation-tool test: it asserts an error result AND that total_work_packages is unchanged after the rejected create call, matching AC #5 exactly. Confirmed version/changelog sync (package.json 2.12.0, changelog.md v2.12.0 entry, spec_version 2.6.0, check-version-sync.js passes) and that build/workflow-specification.md and .context/ were regenerated (generated-at timestamp matches the implementation pipeline's completion time) with the new Rule 5 content. Spot-checked all three MCP manifest docs (constraints-workflow.md, api-surface.md, data-flows.md) and confirmed help-content.ts no longer contains 'contiguous' and documents the new rule."
+      ],
+      "metrics": {
+        "tests_passed": 4195,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:55:12Z",
+          "note": "No observations — test infrastructure and coverage are adequate for the verified scope. The implementation's test suite already exhaustively covers all canonical subsequences via allNonEmptyCanonicalSubsequences(), which is stronger than hand-picked edge cases I would otherwise add."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T08:55:28Z",
+      "completed_at": "2026-10-08T08:56:48Z",
+      "duration_ms": 80000,
+      "summary": [
+        "Reviewed all 11 hand-edited files plus the regenerated build/.context artifacts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Independently re-ran `tsc` build and the full vitest suite (146 files / 4195 tests, 0 failures) and `node scripts/check-version-sync.js` (passes) to corroborate QA's results rather than take them on faith."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "shared/workflow-manifest.json",
+          "mcp-server/src/utils/pipeline-maps.ts",
+          "mcp-server/src/tools/work-package.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/utils/pipeline-maps.test.ts",
+          "mcp-server/tests/tools/work-package.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/changelog.md",
+          "mcp-server/package.json"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:56:48Z",
+          "note": "findFailRoutingGaps() and its wiring into validateActiveStages() exactly matches the plan's design decisions (manifest-derived, no stage/role literals, early-return error grouped by fixStage, prefix-membership check). resolveFailAgent's function body is correctly left untouched — only docblocks/spec cross-references were updated, matching the plan's explicit no-behaviour-change decision for pre-existing WPs."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:56:48Z",
+          "note": "Test suite changes are thorough and well-targeted: the new fail-route-coverage invariant and findFailRoutingGaps describe blocks derive expectations from the real manifest maps rather than hard-coding stage lists, so they will correctly track future manifest edits. The two updated work-package.test.ts tests correctly invert expectations for the now-rejected [\"qa\",\"code-review\"] composition and substitute [\"documentation\"]/[\"implementation\",\"qa\",\"code-review\"] where [\"qa\"] alone would now fail Rule 5."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:56:48Z",
+          "note": "Documentation updates (help-content.ts, constraints-workflow.md, api-surface.md, data-flows.md, changelog.md) are consistent with each other and with the code: \"contiguous\" is gone from help-content.ts, all three manifest docs list the fifth hard guardrail and mark the resolveFailAgent fallback as legacy-only, and the changelog/package.json agree on v2.12.0. No documentation gaps found that need forwarding."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-08T08:58:33Z",
+      "completed_at": "2026-10-08T08:59:59Z",
+      "duration_ms": 86000,
+      "summary": [
+        "Release prep verified complete: mcp-server bumped to v2.12.0 (minor — new backward-compatible validation rule, no existing ledger data migrated), changelog.md carries a house-style v2.12.0 entry, shared/workflow-manifest.json spec_version realigned to 2.6.0, and build/workflow-specification.md plus .context/ were regenerated by the implementation stage. Independently re-verified: npm run build (tsc, clean), npm test (146 files / 4195 tests, 0 failures), and node scripts/check-version-sync.js (passes, reports all module versions in sync). No migration guide required (not a breaking change — pre-existing WPs keep routing through the legacy resolveFailAgent fallback unchanged). No context.yaml edits required (no modules added/removed, only content edits to already-mapped files). Changelog entry reviewed against the v2.11.0 entry immediately below it for format/style parity — matches exactly (bold lede paragraph + category-prefixed bullets); no re-delegation to the Changelog Curator was needed since the entry was already correct and had already passed QA/code-review scrutiny. Deployment readiness confirmed: no debug artefacts, dependencies unchanged (no new deps), git status shows only the in-scope WP files plus pre-existing unrelated changes already flagged by the Developer (deleted superseded 2026-10-06 plan folder, personas/name-mapping.json) which are out of this WP's scope and were left untouched."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/package.json",
+          "mcp-server/changelog.md",
+          "shared/workflow-manifest.json",
+          "build/workflow-specification.md",
+          "build/notebooklm-bundle.md",
+          ".context/generated-at.txt",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/manifest-constraints.md",
+          ".context/mcp-server/manifest-data-flows.md",
+          ".context/mcp-server/workflow-spec-edge-cases.md",
+          ".context/mcp-server/workflow-spec-operations.md",
+          ".context/mcp-server/workflow-spec-state.md",
+          ".context/shared-manifest.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-08T08:59:59Z",
+          "note": "Confirmed minor bump (2.11.0 -> 2.12.0) is correct per semver: the new findFailRoutingGaps/Hard-Reject-5 validation is a new capability that only affects future ledger_create_work_package calls; no existing WP data is migrated or reinterpreted, and resolveFailAgent's runtime behavior for pre-existing chains is explicitly unchanged. Not a breaking change, so no migration guide was authored."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:59:59Z",
+          "note": "Verified mcp-server/changelog.md v2.12.0 entry matches house style (bold lede + Tools/Docs category bullets) by direct comparison against the v2.11.0 entry immediately preceding it. Entry is accurate: covers the new rejection rule, the findFailRoutingGaps helper, doc updates, and the spec_version bump."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T08:59:59Z",
+          "note": "node scripts/check-version-sync.js (run from the ai-insights workspace root) passes: reports root and personas modules skipped due to an unrelated pre-existing UNRELEASED changelog entry, and confirms 'All module versions are in sync' for the modules this WP touches."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:00:18Z",
+      "completed_at": "2026-10-08T09:01:20Z",
+      "duration_ms": 62000,
+      "summary": [
+        "No documentation changes were needed. All required documentation deliverables for this WP — shared/workflow-manifest.json spec_version, help-content.ts, the work-package.ts active_pipeline_stages schema description, the three MCP manifest docs (constraints-workflow.md, api-surface.md, data-flows.md), mcp-server/changelog.md, mcp-server/package.json, and the regenerated build/workflow-specification.md and .context/ outputs — were already written during the implementation stage and independently corroborated by QA, code-review, and release-engineering. I independently verified: the word \"contiguous\" is absent from help-content.ts; all three manifest docs and help-content.ts describe the new fail-route-coverage rule and findFailRoutingGaps() consistently; the resolveFailAgent fallback is marked legacy-only everywhere it's documented; changelog.md v2.12.0 and package.json 2.12.0 agree; and .context/ reflects the new rule (generated-at timestamp matches the implementation pipeline). I also spot-checked the root README.md and mcp-server/README.md for stale references to this internal validation rule — found none, since neither documents it. No adjacent documentation gaps were found."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:01:20Z",
+          "note": "No documentation observations beyond what was already captured mid-pass — all documentation for this change is current and consistent across help-content.ts, the MCP manifest docs, the changelog, and regenerated .context/ output."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T09:01:20Z",
+  "last_updated": "2026-10-08T09:01:20Z"
+}

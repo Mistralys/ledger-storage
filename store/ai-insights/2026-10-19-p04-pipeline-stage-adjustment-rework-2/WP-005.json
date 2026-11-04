@@ -1,0 +1,129 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Add the Root Scripts CI Job",
+  "description": "**Plan Context:** This plan fixes PM-only guard ordering, makes `ctx-generate` failure reporting truthful, clears orchestrator lint debt and widens its gate, and adds CI coverage for the root scripts suite — the actionable, non-authorisation follow-ups from rework-1.\n\n**Description:** Add a new CI job that runs the root scripts suite — including the new `ctx-generate` regression suites — which no job runs today, and verify its install steps are sufficient in a clean copy of the working tree.\n\n**Scope:**\n- `.github/workflows/ci.yml` (new `root-scripts-tests` job)\n\n**Deliverables:**\n- New `root-scripts-tests` (\"Root Scripts Tests\") job modelled on `orchestrator-tests`: `actions/checkout` and `actions/setup-node` pinned to the same SHAs as the existing jobs, `node-version: '20'`, npm cache over `package-lock.json` and `personas/package-lock.json`, root `npm ci`, `cd personas && npm ci`, root `npm test` — plus any additional install step (a personas build, an `mcp-server` install) the clean-copy rehearsal shows is needed.\n- A rehearsal record (command list and result) from running the job's commands against a fresh copy of `git ls-files -co --exclude-standard`.\n\n**Estimated Complexity:** Low\n\n**Rationale:** The root scripts suite holds the regression tests for rework-1's most consequential fix (`ctx-generate`) and runs nowhere automatically today.\n\n**Rejected Approaches:**\n- Adding `npm test` as a step inside the existing `mcp-server-tests` job — rejected because the existing jobs are one concern each and a separate job reports independently, which `docs/references/development.md` describes as the intended design.\n\n**Notes:** `docs/references/development.md`'s CI job table (six jobs instead of five, new Root Scripts Tests row) is updated by WP-006 together with WP-004's ruff-row change, to avoid two WPs editing the same shared table independently; this WP's job definition is the source of truth that new row reflects. Network access is required for `npm ci` during both the rehearsal and CI itself (plan Dependencies, External).\n\n**Code Observations:**\n- [brief] No job currently runs `npm test` → `vitest run scripts/tests/`; several root tests (`agent-slug-validation`, `health-checks`, `philosophy-tone`) reference `@mistralys/persona-builder`, installed under `personas/`.\n- [brief, Plan Architect Reviewer, unverified] `mcp-server-tests` already runs `cd personas && npm ci` (L35–L36) via a pretest hook, and `orchestrator-tests` builds personas via `node scripts/build-personas.js` (L57–L58) — both existing jobs already handle a personas dependency, which the new job's rehearsal should check against.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`.github/workflows/ci.yml` has a `root-scripts-tests` job that installs what the root suite needs and runs root `npm test`, with actions SHA-pinned to match the existing jobs. (AC-11)",
+      "met": true
+    },
+    {
+      "criterion": "The job's final command list was verified by running it, in order, against a clean copy of the working tree created from `git ls-files -co --exclude-standard`, and the command list plus the rehearsal's result are recorded in the pipeline summary; the temporary copy is removed afterward.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:03:52Z",
+      "completed_at": "2026-10-19T13:05:50Z",
+      "duration_ms": 118000,
+      "summary": [
+        "Added a new root-scripts-tests (\"Root Scripts Tests\") CI job to .github/workflows/ci.yml, modelled on the existing jobs with the same pinned actions/checkout and actions/setup-node SHAs and node-version '20'. Rehearsed the job's command list against a clean copy of the tracked+untracked working tree (built via `git ls-files -co --exclude-standard` piped through tar into a scratch directory, removed afterward). The plan's baseline install set (root npm ci, personas npm ci, root npm test) left 7 tests failing with exit 127 in scripts/tests/backfill-duration.test.js, because that suite spawns scripts/lib/ledger-dirs.js, which rebuilds mcp-server/dist/ via `tsc` when stale — requiring mcp-server/node_modules. Adding a third install step, `cd mcp-server && npm ci`, made the full clean-copy rehearsal pass (27/27 files, 483/483 tests). The job's final install order is root -> personas -> mcp-server, then `npm test`, with cache-dependency-path covering all three lockfiles."
+      ],
+      "artifacts": {
+        "files_modified": [
+          ".github/workflows/ci.yml"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:05:49Z",
+          "note": "### Implementation Summary\nAdded a new root-scripts-tests CI job modelled on the existing mcp-server-tests/orchestrator-tests jobs (same pinned actions/checkout and actions/setup-node SHAs, node-version '20'). The install order discovered necessary by rehearsal is: root npm ci, personas npm ci, mcp-server npm ci, then root npm test.\n\n### Verification Summary\n- Clean-copy rehearsal: built a fresh copy of the tracked+untracked tree via `git ls-files -co --exclude-standard` piped through tar into a scratch directory under the session's scratchpad; ran the job's commands in order (npm ci; cd personas && npm ci; cd mcp-server && npm ci; npm test).\n  - Rehearsal command list and result:\n    1. `npm ci` (root) — succeeded\n    2. `cd personas && npm ci` — succeeded\n    3. `npm test` (root, before adding the mcp-server install) — FAILED: 2 test files / 7 tests failed in scripts/tests/backfill-duration.test.js and scripts/tests/ledger-plugin.test.js with exit 127 (missing js-yaml, then missing tsc)\n    4. `cd mcp-server && npm ci` (added) — succeeded\n    5. `npm test` (root, re-run) — PASSED: 27/27 files, 483/483 tests\n  - Temporary clean-copy directory removed after the rehearsal completed.\n- Sanity re-run in the main working tree: `npx vitest run scripts/tests/` — 27/27 files, 483/483 tests passed.\n- Static analysis: validated `.github/workflows/ci.yml` parses as YAML via js-yaml and lists all 6 expected job keys.\n- Result: PASS\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) .github/workflows/ci.yml: the job needs a third install step (mcp-server npm ci) beyond the plan's listed root+personas baseline, discovered only by the clean-copy rehearsal — backfill-duration.test.js's dependency on ensureMcpDistFresh()'s tsc rebuild was not otherwise visible from reading the test file alone.\n\n#### Follow-Up Items\nNone — this WP's scope was limited to the CI job definition itself; the shared docs/references/development.md CI job table update is WP-006's responsibility per the plan's Notes.",
+          "loc": ".github/workflows/ci.yml"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:09:24Z",
+      "completed_at": "2026-10-19T13:10:24Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Both ACs verified. AC-11: .github/workflows/ci.yml's new root-scripts-tests job installs root, personas, and mcp-server dependencies (in that order) before running root `npm test`; its actions/checkout and actions/setup-node SHAs are byte-identical to the existing mcp-server-tests and orchestrator-tests jobs; YAML parses cleanly via js-yaml and lists all 6 expected job keys. AC-12: independently repeated the clean-copy rehearsal from scratch (separate tar extraction of `git ls-files -co --exclude-standard` into a new scratch directory) — confirmed that root+personas npm ci alone leaves 7 tests failing with exit 127 in backfill-duration.test.js (ensureMcpDistFresh's tsc rebuild needs mcp-server/node_modules), and that adding mcp-server npm ci as a third step produces a clean pass (27/27 files, 483/483 tests). Rehearsal directory removed afterward."
+      ],
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:10:24Z",
+          "note": "Independent rehearsal reproduced both the failure without the third install step and the pass with it — strong confidence in the job definition's correctness."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:14:39Z",
+      "completed_at": "2026-10-19T13:14:58Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Reviewed the single declared file (.github/workflows/ci.yml). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The new root-scripts-tests job uses actions/checkout and actions/setup-node pinned to the exact same SHAs as the existing jobs, node-version '20', and a three-step install order (root, personas, mcp-server) that was discovered necessary through a genuine clean-copy rehearsal rather than assumed from the plan's baseline — both implementation and QA independently reproduced the failure without the mcp-server step and the pass with it. Well-verified, correctly scoped, no changes to other jobs beyond the clean addition. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          ".github/workflows/ci.yml"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:14:58Z",
+          "note": "No Blocking or Fix-Forward findings. The rehearsal-driven discovery of the needed mcp-server install step is a good practice worth repeating for future CI job additions."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:19:50Z",
+      "completed_at": "2026-10-19T13:20:09Z",
+      "duration_ms": 19000,
+      "summary": [
+        "No documentation changes were in scope for this WP — its deliverable is purely the new root-scripts-tests CI job in .github/workflows/ci.yml (already validated by QA and Code Review). The one documentation artifact this change touches, docs/references/development.md's CI job table, is explicitly and correctly deferred to WP-006 per this WP's own plan Notes (to avoid two WPs editing the same shared table alongside WP-004's ruff-row change). Confirmed via a repo-wide search that no other current documentation references the CI job list in a way that would now be stale."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:20:09Z",
+          "note": "No observations beyond the single verification entry already recorded via ledger_add_observation — no documentation work was in scope for this WP."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T13:20:09Z",
+  "last_updated": "2026-10-19T13:20:09Z"
+}

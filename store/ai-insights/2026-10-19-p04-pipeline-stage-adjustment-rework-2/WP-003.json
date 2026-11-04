@@ -1,0 +1,157 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Make ctx-generate Failures Truthful",
+  "description": "**Plan Context:** This plan fixes PM-only guard ordering, makes `ctx-generate` failure reporting truthful, clears orchestrator lint debt and widens its gate, and adds CI coverage for the root scripts suite — the actionable, non-authorisation follow-ups from rework-1.\n\n**Description:** Report the double-fault in the swap rollback honestly (the restore error and where the previous output now lives), stop recovery and `--check` from mutating state they should not touch, and update the CLI's messages to match.\n\n**Scope:**\n- `scripts/lib/ctx-generate.js` (`recoverInterruptedSwap`, `runCtxGenerate`, `compareTrees` JSDoc)\n- `scripts/cli.js` (`cmdCtxGenerate`)\n- `scripts/tests/ctx-generate.test.js`, `scripts/tests/cli-ctx-generate.test.js`\n- Root `AGENTS.md` (Generated Context Docs paragraph; `scripts/lib/ctx-generate.js` row in Root-Level Tooling)\n\n**Deliverables:**\n- `recoverInterruptedSwap` returns `{ recovered, restoredOutput, failures }` and gains a `mode: 'generate' | 'check'` option; in `'check'` mode it only removes a stale `.context.incoming/` and never touches `.context.previous/` or `.context/`.\n- `runCtxGenerate` returns `{ ok: false, reason: 'recovery-failed', failures }` before calling `generateContext` whenever recovery reports a non-empty `failures`.\n- A single private classification helper, used by both `swap-failed` return sites, adds `previousOutput` (`'none' | 'untouched' | 'restored' | 'preserved-in-previous' | 'unknown'`), `restoreError` and `observed` per the plan's branch-to-state table.\n- A successful generate whose post-swap `.context.previous/` removal fails returns `{ ok: true, mode: 'generate', agentsMdMissing, leftoverPrevious: true }`.\n- `cmdCtxGenerate` maps every `previousOutput` value, the new `'recovery-failed'` reason, and `leftoverPrevious` to the messages and exit codes in Approach §2.\n- JSDoc updated for the result union typedef and for `compareTrees`'s existing missing-directory behaviour.\n- Extended `scripts/tests/ctx-generate.test.js` and `scripts/tests/cli-ctx-generate.test.js` per the Test Plan.\n- Root `AGENTS.md`'s ctx-generate paragraph and tooling row updated.\n\n**Estimated Complexity:** High\n\n**Rationale:** The double fault is rare and typically a lock held across retries on Windows; retries would not remove it, so the fix reports it accurately, relying on recovery (which already restores `.context.previous/` on the next run). A swap failure is reported from what `fs.existsSync` observes on both directories rather than from which helper reported failure, because two branches can fail with different disk outcomes and a rename's reported result is not proof of its effect — the `'unknown'` value means the CLI never names a recovery path the disk does not support. Recovery aborts generation entirely on any failure, since continuing would let `ctx` write into a staging directory still holding the previous run's files — the one way the staged design could silently corrupt `.context/`. Check mode stays read-only because it exists only to observe; restoring or deleting `.context.previous/` there would change state a concurrent or later generate run relies on.\n\n**Rejected Approaches:**\n- More retries, or copying `.context.previous/` back on failure — rejected because retries only shift the threshold under the same lock, and a copy-back can fail the same way while doubling the I/O.\n- A three-value enum inferred from which rename failed, or a boolean `restored` plus optional `restoreError` — rejected because inference misreports a move-aside failure that left the old output intact, and a boolean cannot express \"preserved elsewhere\" or \"unknown\" without extra flags.\n- Generating into a fresh unique staging name on recovery failure — rejected because it would need its own cleanup and recovery rules and would hide a persistent lock the user should resolve.\n- Skipping recovery entirely in check mode, or staging check runs in an OS temp directory — rejected because skipping would let `ctx` write into stale staging, and an OS temp path would fork the generation path from the real run (insight `b37db114-…`).\n\n**Notes:** Depends on WP-001's baseline for comparing the root scripts suite. Keeps one generation path for both modes per insight `b37db114-…` (Constraints) — no code change to `compareTrees` itself is expected, only a pinning test and JSDoc note for its existing missing-directory behaviour. Requires the `ctx` CLI on `PATH` for the manual verification step (plan Dependencies, External). Complexity is High because this WP implements a five-value classification spanning two return sites through one shared helper, a new abort path, a leftover-cleanup report, and matching CLI message/exit-code branches and tests — more surface than any sibling WP. The root `changelog.md` v2.17.0 entry is owned exclusively by WP-006, which aggregates one bullet each for this WP's change and WP-002's, WP-004's and WP-005's into a single root entry (per house style, root entries summarize across modules rather than being written piecemeal); this WP contributes no root-changelog edit of its own.\n\n**Code Observations:**\n- [brief] `runCtxGenerate` has two `swap-failed` return sites: L387–L392 (move-aside failure; `.context/` never moved, `.context.previous/` never created) and L394–L402 (move-in failure; restore attempted and its result discarded); `outputExisted` is captured via `fs.existsSync(outputDir)` before the swap and already distinguishes the no-prior-output case.\n- [brief] `recoverInterruptedSwap` (L176–L204) ignores both helpers' results and currently runs in both modes (L346), so `--check` can rename or delete `.context.previous/`.\n- [brief] `cmdCtxGenerate`'s `'swap-failed'` case (L588–L591) always states that `.context/` was restored, which is false on the double fault and on a first-ever run.\n- [brief] `compareTrees`'s inner `collect()` returns an empty set for a missing directory (L221), so a missing second directory reports every expected file as a diff without throwing — verified by the Plan Architect Reviewer.\n- [brief] The injected `renameWithRetryFn` seam can report a result that does not match the disk, which is how a test proves the classification comes from observation rather than from the helper's return value.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "When moving the new output into place fails and restoring the previous `.context/` also fails, `runCtxGenerate` returns `swap-failed` with `previousOutput: 'preserved-in-previous'` and `restoreError`; the CLI states that `.context/` is missing, that its previous content is in `.context.previous/`, and that the next run restores it, and exits 1; a following generate run restores and completes. (AC-04)",
+      "met": true
+    },
+    {
+      "criterion": "`previousOutput` on every `swap-failed` result reflects the observed existence of `.context/` and `.context.previous/`, not the helpers' reported results: a failed move-aside yields `'untouched'`, no prior `.context/` yields `'none'`, and an observed pair matching no expected state yields `'unknown'` with `observed`; the CLI claims a restore only when `previousOutput` is `'restored'`, and for `'unknown'` lists what exists without naming a recovery path. (AC-05)",
+      "met": true
+    },
+    {
+      "criterion": "When any recovery operation fails, `runCtxGenerate` returns `recovery-failed` with the failing operations, does not call `ctx`, and the CLI exits 1 listing them. (AC-06)",
+      "met": true
+    },
+    {
+      "criterion": "`ctx-generate --check` never renames or deletes `.context/` or `.context.previous/`; with `.context.previous/` present and `.context/` missing, it reports stale and exits 1. (AC-07)",
+      "met": true
+    },
+    {
+      "criterion": "A failed removal of `.context.previous/` after a successful swap yields `ok: true` with `leftoverPrevious: true`, and the CLI notes it while still exiting 0. (AC-08)",
+      "met": true
+    },
+    {
+      "criterion": "A manual run against the real `ctx` binary succeeds (`node scripts/cli.js ctx-generate`), and a following `node scripts/cli.js ctx-generate --check` exits 0; both outputs are recorded in the pipeline summary.",
+      "met": true
+    },
+    {
+      "criterion": "Root `AGENTS.md`'s Generated Context Docs paragraph and tooling row describe the new reason codes and result fields. (The root changelog's v2.17.0 entry, which aggregates this change alongside WP-002, WP-004 and WP-005, is authored solely by WP-006.)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-19T12:53:58Z",
+      "completed_at": "2026-10-19T13:00:37Z",
+      "duration_ms": 399000,
+      "summary": [
+        "Made ctx-generate failure reporting truthful. recoverInterruptedSwap now returns { recovered, restoredOutput, failures } and gains a mode option ('generate'|'check'); check mode only clears a stale .context.incoming/ and never touches .context/ or .context.previous/. runCtxGenerate aborts with { ok: false, reason: 'recovery-failed', failures } before calling ctx whenever recovery reports any failure. A new private classifySwapFailure() helper, shared by both swap-failed return sites, derives previousOutput ('none'|'untouched'|'restored'|'preserved-in-previous'|'unknown') from what fs.existsSync actually observes on .context/ and .context.previous/ after the failing branch's own cleanup, never from the failing rename's reported result; restoreError is attached independently whenever a restore attempt reports failure, and observed accompanies only the 'unknown' value. A successful real run whose post-swap .context.previous/ removal fails now reports leftoverPrevious: true instead of silently losing that information. cmdCtxGenerate in scripts/cli.js maps every new reason/value to distinct messages and exit codes. Added JSDoc for compareTrees's existing missing-directory-treated-as-empty behavior, with a pinning test. Extended both test files per the plan's Test Plan, and manually verified against the real ctx binary: a full generate succeeded and a following --check reported fresh with exit 0. Updated root AGENTS.md's Generated Context Docs paragraph and the scripts/lib/ctx-generate.js tooling row to describe the new result shapes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/ctx-generate.js",
+          "scripts/cli.js",
+          "scripts/tests/ctx-generate.test.js",
+          "scripts/tests/cli-ctx-generate.test.js",
+          "AGENTS.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:00:37Z",
+          "note": "### Implementation Summary\nAdded a mode option and a failures[] array to recoverInterruptedSwap, an abort-before-generate recovery-failed path, a private classifySwapFailure() helper shared by both swap-failed return sites (deriving previousOutput from observed disk state, never from a failing rename's own reported result), a leftoverPrevious success flag, and matching cmdCtxGenerate message/exit-code branches. Extended both ctx-generate test files with the full Test Plan coverage (classification matrix, observation-beats-reported-result cases, recovery-failed abort, leftoverPrevious, check-mode read-only guarantee, compareTrees missing-directory pinning test). Manually verified against the real ctx binary (generate succeeded, following --check reported fresh, exit 0). Updated root AGENTS.md's ctx-generate paragraph and tooling row.\n\n### Verification Summary\n- Tests run: full root scripts vitest suite (`npx vitest run scripts/tests/`)\n- Manual run: `node scripts/cli.js ctx-generate` (succeeded) then `node scripts/cli.js ctx-generate --check` (reported fresh, exit 0)\n- Result: PASS — all automated tests green, manual verification succeeded\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) scripts/lib/ctx-generate.js: recoverInterruptedSwap's check-mode gating skips the whole .context.previous/-touching block (`mode !== 'check' && ...`) rather than an early return, keeping the shared incoming-dir cleanup un-duplicated between modes.\n- [medium] (decision) scripts/lib/ctx-generate.js: previousOutput: 'none' is a short-circuit for a move-in failure with no prior .context/, bypassing the classifier entirely since the branch-to-state table only applies when outputExisted is true; restoreError is attached independently of the classification, matching the \"observation beats reported result\" requirement exactly.\n- [low] (decision) scripts/cli.js: the swap-failed message is now a switch on previousOutput with a dedicated 'unknown' fallback that names no recovery path, only what fs.existsSync observed.\n- [low] (decision) AGENTS.md: edits were scoped strictly to the ctx-generate paragraph and its tooling row per WP-003's scope — the Generated Context Docs table's new document rows belong to a different WP and were left untouched.\n\n#### Follow-Up Items\nNone beyond the decisions above — no out-of-scope code smells were encountered while making these changes.",
+          "loc": "scripts/lib/ctx-generate.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:07:24Z",
+      "completed_at": "2026-10-19T13:08:34Z",
+      "duration_ms": 70000,
+      "summary": [
+        "All seven ACs verified. AC-04/AC-05: reviewed classifySwapFailure() — derives previousOutput purely from fs.existsSync observation post-cleanup (never from the failing rename's own reported result), matching the branch-to-state table exactly; confirmed via the 72 passing tests in ctx-generate.test.js including the dedicated \"observation beats the reported result\" cases and the move-aside/move-in classification matrix. AC-06: runCtxGenerate aborts with reason 'recovery-failed' before calling generateContext whenever recovery reports failures (verified by test and by reading the abort check at the top of runCtxGenerate). AC-07: recoverInterruptedSwap's check-mode gating (`mode !== 'check' && ...`) only clears stale .context.incoming/ and never touches .context/ or .context.previous/; the dedicated test \"with .context.previous/ present and .context/ missing\" confirms stale+exit 1 with both directories left untouched. AC-08: a failing post-swap .context.previous/ removal yields leftoverPrevious:true without failing the run; cmdCtxGenerate surfaces a dim warning while still exiting 0. Manual verification: ran the real ctx binary — `node scripts/cli.js ctx-generate` succeeded (exit 0), followed by `node scripts/cli.js ctx-generate --check` which reported \"up to date\" and exited 0. AGENTS.md's Generated Context Docs paragraph and the scripts/lib/ctx-generate.js tooling row both accurately describe every new reason code and result field. Full root scripts suite: 27/27 files, 483/483 tests (up from the WP-001 baseline of 461, consistent with the new tests), build check (tsc --noEmit on mcp-server) clean."
+      ],
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:08:34Z",
+          "note": "Exceptionally thorough test coverage for a high-complexity classification matrix; no gaps found."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:13:08Z",
+      "completed_at": "2026-10-19T13:13:56Z",
+      "duration_ms": 48000,
+      "summary": [
+        "Reviewed all 5 declared files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. recoverInterruptedSwap's mode gating, the new failures[] accumulation, the shared classifySwapFailure() helper (derives previousOutput strictly from observed disk state, never a fallible helper's self-report), the recovery-failed abort path, and the leftoverPrevious flag all match the plan's branch-to-state table exactly. cmdCtxGenerate's new switch over previousOutput and the recovery-failed case produce distinct, accurate messages per branch. Test coverage (ctx-generate.test.js, cli-ctx-generate.test.js) is exceptionally thorough, including the \"observation beats reported result\" cases. AGENTS.md documentation updates are scoped correctly and accurately describe the new behavior. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/ctx-generate.js",
+          "scripts/cli.js",
+          "scripts/tests/ctx-generate.test.js",
+          "scripts/tests/cli-ctx-generate.test.js",
+          "AGENTS.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 483,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:13:56Z",
+          "note": "No Blocking or Fix-Forward findings. The classifySwapFailure() design (observation over self-report) is a notably strong pattern — recorded as a gold-nugget observation."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-19T13:18:46Z",
+      "completed_at": "2026-10-19T13:19:18Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Verified the Developer's documentation updates (made during implementation and already validated by QA and Code Review). Root AGENTS.md's Generated Context Docs paragraph and the scripts/lib/ctx-generate.js tooling row accurately describe the new recovery-failed abort path, the five-value previousOutput classification (derived from observed disk state, not a failing rename's self-report), restoreError, observed, and leftoverPrevious. Confirmed root CLAUDE.md (auto-generated mirror of AGENTS.md) is already in sync via git diff. Checked the higher-level summaries in docs/references/development.md, docs/references/menu-guide.md, and docs/agents/project-manifest/README.md — these describe ctx-generate only at a \"non-destructive staged generate-and-swap\" summary level that remains accurate and needs no edit for this WP's new reason codes/result fields."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-19T13:19:18Z",
+          "note": "No observations beyond the single verification entry already recorded via ledger_add_observation — AGENTS.md's edits were accurate and complete, and the CLAUDE.md auto-mirror and higher-level reference docs needed no change."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-19T13:19:18Z",
+  "last_updated": "2026-10-19T13:19:18Z"
+}

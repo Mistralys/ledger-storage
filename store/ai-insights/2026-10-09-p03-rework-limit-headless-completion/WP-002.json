@@ -1,0 +1,160 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Persist the rework counter on a refused start (ledger)",
+  "description": "**Plan Context:** This plan fixes how the rework limit behaves in a headless run: the ledger persists the counter on a refused start, the orchestrator supervisor cancels limited WPs itself per spec §16.3c, `ledger_begin_work` is aligned with `ledger_start_pipeline`, and stale documentation is corrected.\n\n**Description:** In `startPipeline` and `beginWork`, a start whose incremented rework count reaches `MAX_REWORK_COUNT` from below still fails with the existing circuit-breaker error but now persists the counter (and, for `beginWork`, the claim) with no pipeline appended.\n\n**Scope:**\n- `mcp-server/src/tools/pipeline.ts` (step 6b circuit breaker, L238-L247 comment)\n- `mcp-server/src/tools/begin-work.ts` (Guard 5)\n- `mcp-server/src/tools/help-content.ts` (L292 and the `ledger_start_pipeline` entry)\n- `mcp-server/tests/tools/rework-circuit-breaker.test.ts`, `mcp-server/tests/tools/begin-work.test.ts`\n- `mcp-server/docs/agents/project-manifest/constraints-workflow.md` (circuit-breaker paragraph under \"Rework Count Increments on Pipeline Retry\"; \"Unfixable failures\" and the last bullet of \"Why the chain cannot recover\" in the verifier-chain entry)\n- `mcp-server/docs/agents/project-manifest/api-surface.md` (L421, L445)\n- `mcp-server/docs/agents/project-manifest/data-flows.md` (Flow 4 step 5)\n\n**Deliverables:**\n- Both start handlers capture the breaker message outside the updater, persist `rework_counts[type]` (and the claim for a READY WP in `beginWork`) and `last_updated`, append no pipeline, leave `assigned_to` unchanged beyond the claim, and return the same prefixed `isError` text after the lock releases.\n- When the stored count is already at or above the maximum, the call throws as today and writes nothing.\n- Updated comment in `pipeline.ts` describing the persisted trip.\n- Extended tests: the `rework-circuit-breaker.test.ts` cases, and a new `begin-work.test.ts` describe \"circuit breaker persists the trip\".\n- Updated tool help text and manifest docs describing the persisted trip, the limit actions and the PM-review path.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The refused call is the only moment the ledger learns a needed rework cannot run; persisting it makes the stored state honest, so every existing recommendation check (`>= MAX_REWORK_COUNT`) becomes correct without engine changes. The fix is keyed on pipeline type, so legacy verifier-only chains are covered with no special code.\n\n**Rejected Approaches:** (a) Predictive predicate in the recommendation engine (\"count = MAX-1 and a rework pending\"): `hasDownstreamFail` stays true while a rework is in flight and after it PASSes, so it would block re-verification of the 4th rework unless every role reproduced the Developer's re-engagement logic. (b) Checking the pre-increment count so the 5th rework runs: it flags the WP while the 5th rework is still running, preempts `CONTINUE_PIPELINE` and leaves that rework unverified. Persist-on-refusal changes two handlers and no engine code.\n\n**Notes:** Depends on WP-001 (spec first). Must land in the same run as WP-005: this WP alone makes `REVIEW_REWORK_LIMIT` reachable, and without the supervisor handling it would dispatch the plan-only PM node in a loop. `begin-work.ts` is also edited by WP-004 (Guard 3 prerequisite filter, a different guard): overlap on the same file, no shared lines; the Sequencer should order the two. Guards 4-5 edits are made identically in both files (no shared helper extraction, per plan Out of Scope). Deliberate departure from other tools: a tool call returning `isError` now also writes a counter (idempotent once the limit is stored). The constraints-workflow \"Pipelines Can Only Be Started for an Active Stage\" divergence paragraph (L370) belongs to WP-004. Locate doc edits by heading, not line number. Scope overlaps stated for the Sequencer: `begin-work.test.ts` (WP-004 adds a different describe), `constraints-workflow.md`, `api-surface.md` (WP-003 also edits the PM P2 block; WP-004 adds the `beginWork` prerequisite note) and `data-flows.md` Flow 4 (WP-004 edits step 3, this WP step 5) are each shared with WP-004 and/or WP-003 in different sections.\n\n**Code Observations:** `[brief]` `pipeline.ts` L221-L235 rework detection, L237-L246 post-increment check and throw (comment says increment is never persisted). `[brief]` `begin-work.ts` L198-L209 Guard 4, L211-L218 Guard 5, claim phase L76-L120 with `claimed` captured outside the updater (L71/L120/L245). `[brief]` `ledger-store.ts` L360-L398 `updateWorkPackageWithSync`: a throw aborts before the write. `[brief]` writers of `rework_counts` are only `pipeline.ts` L234, `begin-work.ts` L208, `work-package.ts` reset/reopen paths and legacy migration. `[brief]` catch blocks in both tools wrap guard errors with a prefix (`Error starting pipeline: ...`); `_internal` exports exist for tests. `[brief]` `help-content.ts` L292 \"Rework circuit breaker - rejects if per-type rework count is at maximum\".",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "For both `ledger_start_pipeline` and `ledger_begin_work`, a rework start that would reach `MAX_REWORK_COUNT` returns the existing circuit-breaker error text, persists `rework_counts[type] = MAX_REWORK_COUNT`, leaves `pipelines` unchanged and leaves `assigned_to` unchanged (asserted in tests).",
+      "met": true
+    },
+    {
+      "criterion": "`ledger_begin_work` on a READY WP with a FAIL history at `MAX-1` returns `isError`, leaves the WP IN_PROGRESS and claimed, and persists counter `MAX` with no new pipeline.",
+      "met": true
+    },
+    {
+      "criterion": "A further refused start with the stored counter already at or above `MAX` writes nothing: the WP file's `last_updated` is unchanged (asserted for `startPipeline`).",
+      "met": true
+    },
+    {
+      "criterion": "The L238-L240 comment in `pipeline.ts` describes the persisted trip, and `help-content.ts` (L292 and the `ledger_start_pipeline` entry) describes a refused start that records the limit.",
+      "met": true
+    },
+    {
+      "criterion": "`constraints-workflow.md` (circuit-breaker paragraph, \"Unfixable failures\", and the reworded last bullet of \"Why the chain cannot recover\"), `api-surface.md` (L421, L445) and `data-flows.md` Flow 4 step 5 describe the persisted trip; P02's \"Enforcement (v2.6.0)\" paragraph and heading are untouched.",
+      "met": true
+    },
+    {
+      "criterion": "`npm test` and `npm run build` pass in `mcp-server/`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-09T07:57:59Z",
+      "completed_at": "2026-10-09T07:59:33Z",
+      "duration_ms": 94000,
+      "summary": [
+        "startPipeline and beginWork now persist the rework counter (and the claim in beginWork) when the increment reaches MAX_REWORK_COUNT from below, append no pipeline, and return the same prefixed circuit-breaker isError after the lock releases; stored count already >= MAX still throws and writes nothing.",
+        "Updated pipeline.ts comment, help text, manifest docs; added tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/pipeline.ts",
+          "mcp-server/src/tools/begin-work.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/rework-circuit-breaker.test.ts",
+          "mcp-server/tests/tools/begin-work.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-10-09T07:59:33Z",
+          "note": "Rework detection/increment/breaker logic is duplicated in pipeline.ts and begin-work.ts; a shared helper would remove drift risk (out of plan scope)."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-09T07:59:33Z",
+          "note": "Breaker message captured outside the updater and thrown after lock release so the counter write commits; the persist condition is stored count < MAX and post-increment >= MAX."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-09T07:59:58Z",
+      "completed_at": "2026-10-09T08:00:29Z",
+      "duration_ms": 31000,
+      "summary": [
+        "npm run build (tsc) clean; npm test: 146 files, 4227 tests pass.",
+        "Reviewed source diff: both startPipeline and beginWork capture breaker message, persist counter (and claim) with no pipeline appended, throw after lock release; stored count >= MAX still throws pre-write. Tests added for both handlers including last_updated unchanged case. Help text and comments updated; P02 Enforcement (v2.6.0) paragraph intact."
+      ],
+      "metrics": {
+        "tests_passed": 4227,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-09T08:00:29Z",
+          "note": "No test covers a beginWork refusal when stored count is already >= MAX on a READY WP (claim should not persist, since throw aborts write). Behavior follows from code but is unasserted.",
+          "loc": "mcp-server/src/tools/begin-work.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-09T08:00:29Z",
+          "note": "Breaker logic duplicated in pipeline.ts and begin-work.ts (as implementer noted); drift risk.",
+          "loc": "mcp-server/src/tools/pipeline.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-09T08:00:47Z",
+      "completed_at": "2026-10-09T08:01:04Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed pipeline.ts and begin-work.ts. The breaker persists the counter, and the claim in beginWork, when the increment reaches the limit from below. No pipeline is appended and the error is thrown after the lock releases. A stored count at or above the limit still throws before any write. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "medium",
+          "timestamp": "2026-10-09T08:01:04Z",
+          "note": "Rework increment and breaker logic is duplicated in pipeline.ts and begin-work.ts. Consider a shared helper in a follow-up."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-09T08:01:32Z",
+      "completed_at": "2026-10-09T08:01:49Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Verified the project-manifest docs (constraints-workflow.md, api-surface.md, data-flows.md) and help text already describe the persisted circuit-breaker trip, as updated during implementation; no reviewer documentation-forward items. No further edits needed. CHANGELOG is release-engineering scope and the .context/ files are generated."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-09T08:01:49Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-09T08:01:49Z",
+  "last_updated": "2026-10-09T08:01:49Z"
+}

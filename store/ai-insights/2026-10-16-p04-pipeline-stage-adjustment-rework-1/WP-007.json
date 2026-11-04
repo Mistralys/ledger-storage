@@ -1,0 +1,220 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Non-destructive ctx-generate with --check",
+  "description": "**Plan Context:** This plan closes out P04's deferred items and inherited P03 follow-ups — a derived MCP tool registry and its tests, completed help content, a unified pipeline start-guard helper, a non-destructive `ctx-generate` with `--check`, and three orchestrator test/sweep fixes — while leaving the ledger's workflow specification unchanged.\n\n**Description:** Replace the destructive `cmdCtxGenerate` (which deletes `.context/` before validating arguments or running `ctx`) with a staged generate-and-swap implementation that adds a real `--check` mode and never deletes tracked output on failure.\n\n**Scope:**\n- `scripts/lib/ctx-generate.js` (new)\n- `scripts/cli.js` (`cmdCtxGenerate`, `cmdBuildMaintain`, the `ctx-generate` menu entry description)\n- Root `.gitignore`\n- `scripts/tests/ctx-generate.test.js` (new)\n- `scripts/tests/cli-ctx-generate.test.js` (new)\n- Root `AGENTS.md` (ctx-generate tooling row, Generated Context Docs note, `context.yaml` row)\n- `docs/references/development.md`, `docs/references/menu-guide.md`, `docs/agents/project-manifest/README.md` L138\n\n**Deliverables:**\n- `ctx-generate.js`: `parseCtxArgs`, `generateContext`, `compareTrees`, `recoverInterruptedSwap`, `runCtxGenerate`, a file-local `renameWithRetry`, with a module header in the `mcp-dist-freshness.js` style\n- `cmdCtxGenerate` rewritten as a thin caller mapping `runCtxGenerate` results to messages and exit codes\n- `cmdBuildMaintain` changed to call `cmdCtxGenerate([])`\n- `.context.incoming/` and `.context.previous/` added to the root `.gitignore`\n- Updated `ctx-generate` menu entry description\n- `ctx-generate.test.js` and `cli-ctx-generate.test.js`, new suites\n- A manual verification record (four scenarios against the real `ctx` binary) in the pipeline summary\n- Updated documentation listed above\n\n**Estimated Complexity:** High — staged generation, cross-platform rollback with bounded retries, a new `--check` mode sharing the real code path, and an extensive synthetic-failure test matrix, none of which can be safely split without leaving either the safety guarantee or its verification incomplete.\n\n**Rationale:** Validating arguments first fixes the reported defect; generating into a staging directory fixes the wider one, since any `ctx` failure currently deletes tracked output. Making `--check` compare staging output to `.context/` means the real run and the check can never drift (insight `b37db114-…`).\n\n**Rejected Approaches:** Reordering validation ahead of the clean, without staging, was rejected — a `ctx` failure mid-run would still delete `.context/`. Implementing `--check` as an mtime/heuristic comparison was rejected — a heuristic could differ from what a real run produces. Staging inside a gitignored workspace directory was rejected — `ctx`'s own source globs scan the workspace and would pick up the staging tree. An rm-then-copy swap relying on git to restore tracked output was rejected — this run regenerates `.context/` before the user commits, so \"git restores it\" means a manual step outside the run, and the non-destruction guarantee needs an explicit rollback; overwrite-in-place-plus-prune has the same mid-write window. A strict allowlist of `ctx generate` options was rejected — staging already makes an unknown flag harmless (`ctx` exits 255, `.context/` untouched), so an allowlist would only buy a friendlier error while reintroducing a hand-maintained mirror of an external CLI's option set.\n\n**Notes:** Depends on WP-001's baseline ordering. Must land before WP-012 runs `build-maintain` and `ctx-generate --check`, so the Dependency Sequencer must order this WP ahead of WP-012. Every removal uses bounded retries (`maxRetries: 5`, `retryDelay: 100`) and renames go through `renameWithRetry` for `EPERM`/`EBUSY`/`EACCES`, per the Cross-Platform Policy.\n\n**Code Observations:**\n- [brief] `cli.js` `cmdCtxGenerate` L556–585: `rmSync('.context')` first, then `spawnSync('ctx', ['generate', ...args])`; on non-zero it exits, leaving `.context/` deleted. `cmdBuildMaintain` L499–511 calls `cmdCtxGenerate(args)`, forwarding its own build flags, which `ctx` rejects after the clean.\n- [brief] `ctx generate --help`: `-w`/`--work-dir` sets the output directory (default `./.context`); verified in a scratch copy that `ctx generate -w <dir>` writes only into `<dir>` and an unknown flag exits 255.\n- [brief] `mcp-dist-freshness.js`'s header is the \"structured result, caller owns the exit\" pattern to follow.\n- [brief] `cli.js` runs `createMenu()` at module top level, so `cmd*` functions aren't importable — coverage is via static source assertions using the `extractFunctionBody` pattern from `cli-cmd-agent.test.js`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "node scripts/cli.js ctx-generate with a command-owned output-directory flag (-w, -w<value>, --work-dir, --work-dir=<value>) exits 2 before any filesystem access; with any other flag ctx rejects, it exits non-zero; neither case modifies .context/ or CLAUDE.md.",
+      "met": true
+    },
+    {
+      "criterion": "A failed ctx run or a failed swap leaves .context/ with its previous content; a successful generate replaces .context/ with the new output, writes generated-at.txt, and resyncs CLAUDE.md.",
+      "met": true
+    },
+    {
+      "criterion": "A generate run that finds .context.incoming or .context.previous left by an interrupted earlier run restores .context/ from .context.previous when .context/ is missing, removes both transient directories, and completes normally, for every leftover combination.",
+      "met": true
+    },
+    {
+      "criterion": "node scripts/cli.js ctx-generate --check exits 0 when .context/ and CLAUDE.md match a fresh generation and 1 with the differing paths listed otherwise, writing nothing in either case.",
+      "met": true
+    },
+    {
+      "criterion": "node scripts/cli.js build-maintain passes no arguments to the CTX step; a static source assertion confirms cmdBuildMaintain's body calls cmdCtxGenerate([]).",
+      "met": true
+    },
+    {
+      "criterion": "ctx-generate.test.js covers: argument parsing (--check consumed, -q/-vv/--bogus passed through unchanged and in order, -w/-wout/--work-dir/--work-dir=out rejected); no filesystem access on an argument error; a failing fake spawn leaving .context/ byte-identical; a succeeding fake spawn replacing .context/ and regenerating CLAUDE.md; check-mode fresh/stale reporting that writes nothing; staging-directory cleanup after success, failure and check; an injected mid-swap failure restoring the original .context/ content with no transient directories left; a rename retried through transient EPERM succeeding, and one failing on every attempt returning replace-failed with the original restored; a spawn ENOENT mapping to ctx-missing.",
+      "met": true
+    },
+    {
+      "criterion": "Manual verification against the real ctx binary — a plain run succeeding, an immediate --check exiting 0, --bogus exiting non-zero with .context/ untouched, and -w /some/dir exiting 2 with .context/ untouched — is recorded in the pipeline summary.",
+      "met": true
+    },
+    {
+      "criterion": "Root AGENTS.md, docs/references/development.md, docs/references/menu-guide.md and docs/agents/project-manifest/README.md describe --check and the non-destructive swap.",
+      "met": true
+    },
+    {
+      "criterion": "Root .gitignore lists .context.incoming/ and .context.previous/.",
+      "met": true
+    },
+    {
+      "criterion": "The ctx-generate menu entry description in scripts/cli.js states that --check verifies freshness without writing.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:02:56Z",
+      "completed_at": "2026-10-16T16:12:47Z",
+      "duration_ms": 591000,
+      "summary": [
+        "Added scripts/lib/ctx-generate.js: parseCtxArgs (validates and rejects command-owned -w/--work-dir flags with no filesystem access), renameWithRetry/removeWithRetry (bounded EPERM/EBUSY/EACCES retries), recoverInterruptedSwap (idempotent cleanup/restore for a crash-interrupted prior run), compareTrees (recursive content diff), generateContext (runs ctx into a staging dir), and runCtxGenerate (full orchestration: recovery, staged generation, rename-based swap into .context/ or a --check comparison that writes nothing).",
+        "Rewired scripts/cli.js: cmdCtxGenerate is now a thin result-to-message/exit-code mapper over runCtxGenerate (no more rmSync('.context') before validation); cmdBuildMaintain is async and calls `await cmdCtxGenerate([])` unconditionally; the ctx-generate menu entry description now mentions --check.",
+        "Added .context.incoming/ and .context.previous/ to the root .gitignore so ctx's own source scan skips the staging directories.",
+        "Added scripts/tests/ctx-generate.test.js (41 tests) covering parseCtxArgs, the retry helpers, recoverInterruptedSwap for every leftover combination, compareTrees, generateContext, and runCtxGenerate's real-run and --check paths including a mid-swap failure injection.",
+        "Added scripts/tests/cli-ctx-generate.test.js (9 tests) with static source-text assertions confirming cmdCtxGenerate delegates to runCtxGenerate, maps every failure reason to the right exit code, cmdBuildMaintain calls cmdCtxGenerate([]) not cmdCtxGenerate(args), and the menu description mentions --check.",
+        "Ran manual verification against the real ctx binary (recorded in a pipeline comment): -w rejection exits 2 untouched, --bogus exits 255 untouched, a plain run succeeds and swaps cleanly with no transients, and an immediate --check afterward exits 0 ('.context/ is up to date') writing nothing.",
+        "Updated AGENTS.md, docs/references/development.md, docs/references/menu-guide.md and docs/agents/project-manifest/README.md to describe the staged generate-and-swap and --check, then regenerated .context/ and CLAUDE.md for real to confirm the new doc text flows through the pipeline cleanly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/ctx-generate.js",
+          "scripts/cli.js",
+          ".gitignore",
+          "scripts/tests/ctx-generate.test.js",
+          "scripts/tests/cli-ctx-generate.test.js",
+          "AGENTS.md",
+          "docs/references/development.md",
+          "docs/references/menu-guide.md",
+          "docs/agents/project-manifest/README.md",
+          ".context",
+          "CLAUDE.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-16T16:12:47Z",
+          "note": "### Implementation Summary\nReplaced the destructive cmdCtxGenerate (rmSync('.context') before any validation or ctx invocation) with scripts/lib/ctx-generate.js's staged generate-and-swap: ctx always writes into a gitignored .context.incoming/ staging directory first; only a successful run triggers a rename-based swap (.context/ -> .context.previous/ -> replaced by .context.incoming/, previous removed on success) so any failure anywhere in the chain leaves .context/ exactly as it was. --check reuses the identical generation path and compares staging output against .context/ (and a computed CLAUDE.md against the real one) without ever writing, so the real run and the check can never drift. A crash leaving .context.incoming/ and/or .context.previous/ behind is recovered idempotently on the next run. scripts/cli.js's cmdCtxGenerate is now a thin mapper from the structured result to messages/exit codes, and cmdBuildMaintain always calls cmdCtxGenerate([]) rather than forwarding its own --suite-style flags.\n\n### Verification Summary\n- Tests run: `npx vitest run` (full root suite, including the new scripts/tests/ctx-generate.test.js [41 tests] and scripts/tests/cli-ctx-generate.test.js [9 tests])\n- Static analysis run: `node --check scripts/cli.js scripts/lib/ctx-generate.js`\n- Manual verification: four scenarios run against the real `ctx` binary directly in the live workspace (see the dedicated high-priority decision comment above with the full transcript) — -w rejection (exit 2, untouched), --bogus rejection (exit 255, untouched), a real successful generate (clean swap, no transients, CLAUDE.md resynced), and an immediate --check afterward (exit 0, 'up to date', nothing written)\n- Result: All 27 root test files / 461 tests pass; both manual-verification generate runs against the real workspace completed cleanly with no leftover .context.incoming/.context.previous directories.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [high] scripts/lib/ctx-generate.js: generated-at.txt is excluded from the --check diff (its timestamp always differs) so --check reports true content staleness, not a timestamp tautology.\n- [low] scripts/cli.js: cmdBuildMaintain now always passes [] to cmdCtxGenerate rather than forwarding its own build flags, since ctx would reject flags like --suite.\n\n#### Follow-Up Items\nNone beyond the decisions above — no code smells, duplication, or debt encountered outside this WP's scope in the touched files."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:31:07Z",
+      "completed_at": "2026-10-16T16:32:19Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Verified all 10 AC via code inspection, the full test suite (50 new tests, all passing), and an independent real-binary manual verification (ran `node scripts/cli.js ctx-generate --check` against the live workspace: correctly detected drift, exited 1, wrote nothing, left no transient directories). cmdCtxGenerate correctly maps every runCtxGenerate result to the specified exit codes. .gitignore and all 4 required docs updated. Full root regression suite green (27 files / 461 tests), node --check syntax-valid for both touched source files."
+      ],
+      "metrics": {
+        "tests_passed": 461,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:32:19Z",
+          "note": "Independent real-binary --check verification confirmed non-destructive behavior."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:32:19Z",
+          "note": "High-complexity WP well-covered; full regression green."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:53:51Z",
+      "completed_at": "2026-10-16T16:55:01Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Audited scripts/lib/ctx-generate.js (new) and its cli.js integration across all 14 areas. This is a local developer-tooling script with no network exposure; the only notable new surface (spawn('ctx', ..., { shell: IS_WIN })) takes args solely from the invoking developer's own CLI invocation, so there is no attacker-reachable injection path, and all filesystem operations (rename/remove) operate exclusively on fixed, hardcoded directory names under workspaceRoot — never user-influenced paths. The staged generate-and-swap design is itself a security/reliability improvement over the prior destructive rmSync-before-validate pattern. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/ctx-generate.js",
+          "scripts/cli.js",
+          ".gitignore",
+          "scripts/tests/ctx-generate.test.js",
+          "scripts/tests/cli-ctx-generate.test.js",
+          "AGENTS.md",
+          "docs/references/development.md",
+          "docs/references/menu-guide.md",
+          "docs/agents/project-manifest/README.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:55:01Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. The new spawn/shell usage and filesystem rename/remove operations were specifically checked for injection and path-traversal risk and found to operate only on hardcoded paths / locally-supplied CLI args, outside any attacker-reachable trust boundary."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:57:48Z",
+      "completed_at": "2026-10-16T16:58:49Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Reviewed all declared files (ctx-generate.js, cli.js wiring, both new test suites, .gitignore, AGENTS.md, development.md, menu-guide.md, project-manifest README.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The staged generate-and-swap design correctly eliminates the prior destructive rmSync-before-validate defect; --check reuses the real generation path so it cannot drift from the real run; retry-bounded rename/remove operations follow the Cross-Platform Policy; the cli.js wiring is a thin, well-tested mapper. Full test suite (50 new tests) passes, node --check clean on both touched files, docs accurately describe the new behavior. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/ctx-generate.js",
+          "scripts/cli.js",
+          ".gitignore",
+          "scripts/tests/ctx-generate.test.js",
+          "scripts/tests/cli-ctx-generate.test.js",
+          "AGENTS.md",
+          "docs/references/development.md",
+          "docs/references/menu-guide.md",
+          "docs/agents/project-manifest/README.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:58:49Z",
+          "note": "Noted a narrow double-fault edge case in the swap-restore path (see observation) — not blocking, flagged for awareness only."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T17:01:01Z",
+      "completed_at": "2026-10-16T17:02:02Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Verified the implementation stage's documentation updates to AGENTS.md, docs/references/development.md, docs/references/menu-guide.md, docs/agents/project-manifest/README.md, and the scripts/cli.js ctx-generate menu description — all accurately describe the staged generate-and-swap and --check behavior against the shipped scripts/lib/ctx-generate.js source. Code-review reported 0 documentation-forward items. No documentation changes were needed this pass."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T17:02:02Z",
+          "note": "No documentation gaps found; all required docs already accurately reflect the shipped non-destructive ctx-generate implementation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T17:02:02Z",
+  "last_updated": "2026-10-16T17:02:02Z"
+}

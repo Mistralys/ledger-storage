@@ -1,0 +1,281 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Implement `ledger_update_pipeline_stages`",
+  "description": "**Plan Context:** This plan adds a PM-only `ledger_update_pipeline_stages` tool and closes the root cause with a stage-parity check in the Ledger Bootstrapper and Project Manager personas, so a mis-transcribed pipeline stage list can be fixed in place instead of leaving a work package permanently missing a required stage.\n\n**Description:** Implement the new PM-only `ledger_update_pipeline_stages` tool with its seven ordered guards, wire it into startup registration and schema-integrity tracking, document it in `ledger_help`, and cover it with unit and tool-driven integration tests.\n\n**Scope:**\n- `mcp-server/src/tools/work-package-admin.ts` (new tool added)\n- `mcp-server/src/index.ts` (`Registered tools:` literal)\n- `mcp-server/tests/tools/schema-integrity.test.ts`\n- `mcp-server/src/tools/help-content.ts`\n- `mcp-server/tests/tools/update-pipeline-stages.test.ts` (new)\n- `mcp-server/tests/integration/update-pipeline-stages-recovery.test.ts` (new)\n- `mcp-server/tests/tools/knowledge-help.test.ts`\n\n**Deliverables:**\n- `UpdatePipelineStagesSchema` (`project_path?`, `cwd_path?`, `work_package_id`, `agent_role`, `stages: z.array(z.string()).min(1)`, `reason`) and the `updatePipelineStages` handler: `requirePmRole` → `resolveProjectPath` → `validateActiveStages` (rejects on `errors[0]`) → `getOrderedActiveStages` canonicalisation → one `updateWorkPackageWithSync` call applying, in order, the CANCELLED guard, the COMPLETE guard, the no-IN_PROGRESS-pipeline guard, the no-removal-of-an-executed-stage guard, then the `assigned_to`-nulling companion mutation on removal, then the dual-document write, the `pipeline_stages_updated` audit comment, and `root.last_updated`. Response carries `message`, `work_package_id`, `previous_stages`, `new_stages`, `warnings`, and a next-step line (naming `ledger_get_next_action` and, where a `rework_counts` entry is at or above `MAX_REWORK_COUNT`, also `ledger_reset_rework_count`).\n- Tool registered in `work-package-admin.ts`'s `register()` and added to its `_internal` export.\n- `ledger_update_pipeline_stages` added to `index.ts`'s `Registered tools:` literal.\n- `EXPECTED_TOOL_NAMES` in `schema-integrity.test.ts` updated; its two hardcoded \"all 29\" comments reworded count-free.\n- `help-content.ts`: new `TOOL_HELP['ledger_update_pipeline_stages']` entry (parameters, guards in evaluation order, the reopen-then-restage recovery sequence, the rework-limit caveat, a worked example) plus an overview-table row, and the three missing overview-table rows for the pre-existing PM-only tools.\n- `update-pipeline-stages.test.ts` covering the full guard and response surface.\n- `update-pipeline-stages-recovery.test.ts`, a tool-driven end-to-end recovery test modelled on `rework-limit.test.ts`.\n- `knowledge-help.test.ts` extended to assert the new `TOOL_HELP` entry.\n\n**Estimated Complexity:** High — justified: this is one cohesive deliverable (a single tool with seven ordered guards, one dual-document write, and one response contract), and its ACs cannot be split across guards without fracturing a single reviewable code path.\n\n**Rationale:** The tool replaces the whole stage list rather than offering add/remove operations because the list is authored as a whole in `pipeline-configuration.md`; replacement is idempotent, reuses `validateActiveStages` unchanged, and produces a self-describing audit entry. Reopen is deliberately not folded into the tool, since `updateWorkPackageStatus`'s COMPLETE → IN_PROGRESS path already carries five coupled effects that a second implementation would duplicate and risk drifting from. The removal guard is asymmetric on purpose — adding a stage is always safe, while removing an executed one erases visible history — and guard 7 (the `assigned_to`-nulling mutation) exists because removal otherwise strands the WP invisibly to every role's `ledger_get_next_action` handler. Restricting the tool to `Project Manager` matches the three existing admin tools and needs no new role concept, since the Ledger Doctor already repairs as that role by convention.\n\n**Rejected Approaches:**\n- An operation list (`add_stage`/`remove_stage`) instead of full-list replacement — rejected: it would need its own post-application re-validation and produce a less legible audit entry than a complete-array replacement.\n- A `reopen_if_complete: true` flag performing the reopen inline — rejected: it would duplicate `updateWorkPackageStatus`'s five coupled effects (`revision`, rework reset, synthesis invalidation, pending counter, cascade reblock) in a second place and drift from them.\n- A new `active_pipeline_stages` parameter on `ledger_update_work_package_status` instead of a separate tool — rejected: that tool is already the most overloaded in the surface (nine guard blocks), and a PM-only field on it would need a role check applying to one parameter only.\n- Allowing removal of an executed stage with a `force` flag, or silently — rejected: the GUI derives its stage chips from the stored list, so a removed executed stage's pipelines would become invisible while remaining on disk, a hidden audit trail.\n- Allowing mutation while a pipeline runs, with auto-cancellation — rejected: auto-cancelling would silently discard an agent's in-flight work; requiring an explicit `ledger_cancel_pipeline` keeps the discard deliberate.\n- A new \"admin role\" set including Ledger Doctor — rejected: the Doctor already repairs as `agent_role: \"Project Manager\"` by convention, so a new role concept would add a second authorisation vocabulary for no additional capability.\n\n**Notes:** Depends on WP-003 (the admin module must exist first). Guard 2 inherits P02's Rule 5 fail-route coverage through `validateActiveStages` with no added code. The tool never modifies `rework_counts` and never auto-reopens a COMPLETE WP (both stay separate, deliberate PM calls). No `.refine()`/`.transform()`/`.superRefine()` on the outer schema — guards 3–6 are imperative checks inside the handler, enforced by `schema-integrity.test.ts`. The plan's exit gate (originally drafted against this WP) is hosted on WP-009 instead — WP-009 is the last WP in the critical path that still carries authoring work, and hosting the gate here would have created a dependency cycle with WP-005 through WP-008, each of which depends on this WP's tool existing.\n\n**Code Observations:**\n- `validateActiveStages` (`pipeline-maps.ts`) now includes Rule 5 fail-route coverage via `findFailRoutingGaps`; `PIPELINE_AGENT_MAP` and `AGENT_PIPELINE_MAP` (the reverse lookup) both exist `[brief]`.\n- `updateWorkPackageWithSync` (`ledger-store.ts` L360–L398) takes one lock, recomputes `passed_stages` from the summary's `active_pipeline_stages` after the updater runs, validates and writes both documents, and refreshes `.meta.json` progress — a mutator that writes the new list to both documents gets this bookkeeping for free `[brief]`.\n- The Security Auditor's P6 first-run branch (`workflow-next-action.ts`) fires on an existing `qa` PASS and the absence of a prior `security-audit` pipeline without consulting `assigned_to`; the Reviewer and Documentation branches re-engage on a newer upstream PASS `[brief]`.\n- `rework_counts` is lazily keyed per pipeline type (`pipeline.ts` L221–L240) — a newly added stage needs no counter initialisation; `MAX_REWORK_COUNT` is exported from `workflow-helpers.ts` `[brief]`.\n- Precedent for nulling `assigned_to` on a stage-invalidating mutation exists at `reopenCancelledWp` (`work-package.ts` L1399) and the IN_PROGRESS → READY transition (L891–L922) `[brief]`.\n- `help-content.ts` (1294 lines) overview table (L22–L51) omits all three existing PM-only tools; `TOOL_HELP` has no entry for any of them `[brief]`.\n- `rework-limit.test.ts` is the P03 pattern for tool-driven integration tests: real handlers through each module's `_internal`, no seeded counters, a temp-dir ledger `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The tool appears in tools/list with non-empty properties and in the Registered tools: startup literal (AC-01).",
+      "met": true
+    },
+    {
+      "criterion": "A call with agent_role other than Project Manager returns isError and the WP file is byte-identical afterward (AC-02).",
+      "met": true
+    },
+    {
+      "criterion": "One case each for an empty list, an unknown stage name, a duplicate stage, an out-of-canonical-order list, and a fail-route gap (e.g. ['qa', 'code-review'], no implementation) returns isError with validateActiveStages's corresponding error (the fail-route case carrying Rule 5's message), and the WP is unchanged (AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "A valid call on an IN_PROGRESS WP writes the canonicalised list to both the WP detail and the root-index summary, and passed_stages matches computePassedStages for the new list (AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "Every successful call appends exactly one pipeline_stages_updated project comment naming the previous list, the new list, and the reason (AC-05).",
+      "met": true
+    },
+    {
+      "criterion": "A call on a CANCELLED WP is rejected (AC-06).",
+      "met": true
+    },
+    {
+      "criterion": "A call on a WP with an IN_PROGRESS pipeline is rejected, naming the running pipeline type (AC-07).",
+      "met": true
+    },
+    {
+      "criterion": "Removing a stage with a non-auto_cancelled pipeline record is rejected; removing a never-run stage succeeds (AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "Removing a never-run stage currently owned (via PIPELINE_AGENT_MAP) by wp.assigned_to's role nulls assigned_to and the matching root summary field in the same write; removing a different never-run stage while assigned_to owns another stage leaves assigned_to unchanged (AC-08b).",
+      "met": true
+    },
+    {
+      "criterion": "A COMPLETE WP whose requested list also removes an already-passed stage is rejected with the COMPLETE/reopen message naming ledger_update_work_package_status, not the removal-guard message, proving guard 4 (COMPLETE) is evaluated ahead of guard 6 (removal) (AC-09).",
+      "met": true
+    },
+    {
+      "criterion": "Soft warnings from validateActiveStages (e.g. a single-stage list) are returned in the response without blocking the write (AC-11).",
+      "met": true
+    },
+    {
+      "criterion": "A WP whose rework_counts.qa is at MAX_REWORK_COUNT is re-staged successfully with the counters byte-identical afterward and the response naming ledger_reset_rework_count; a WP with no counters at the limit gets no such line (AC-18).",
+      "met": true
+    },
+    {
+      "criterion": "A seeded pre-v2.6.0 ['qa', 'code-review'] WP re-staged to ['implementation', 'qa', 'code-review'] yields a Developer recommendation of IMPLEMENT (AC-03, AC-04).",
+      "met": true
+    },
+    {
+      "criterion": "Validation order: a non-PM caller with an invalid list gets the PM-only error (guard 1 before guard 2); an invalid list on a CANCELLED WP gets the validation error (guard 2 before guard 3) (AC-02, AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "The tool-driven recovery sequence — create a 4-stage WP, walk it to COMPLETE via beginWork/completePipeline, reopen via updateWorkPackageStatus (COMPLETE → IN_PROGRESS, Project Manager), add security-audit through this tool, confirm the Security Auditor's recommendation is RUN_SECURITY_AUDIT and startPipeline('security-audit') is accepted, confirm the audit PASS re-engages code-review then documentation, and confirm the WP finalizes COMPLETE — passes end to end with no seeded stage list or counters (AC-10).",
+      "met": true
+    },
+    {
+      "criterion": "ledger_help lists ledger_update_pipeline_stages plus the three previously-missing PM-only tools in its overview table, and TOOL_HELP carries a # ledger_update_pipeline_stages entry (AC-13).",
+      "met": true
+    },
+    {
+      "criterion": "EXPECTED_TOOL_NAMES includes ledger_update_pipeline_stages, the captured schema is a ZodObject (not ZodEffects), and schema-integrity.test.ts contains no hardcoded tool-count comment (AC-01, AC-12).",
+      "met": true
+    },
+    {
+      "criterion": "knowledge-help.test.ts is extended with an assertion that TOOL_HELP['ledger_update_pipeline_stages'] exists, is non-empty, and contains a # ledger_update_pipeline_stages heading (AC-13).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:39:14Z",
+      "completed_at": "2026-10-16T06:49:32Z",
+      "duration_ms": 618000,
+      "summary": [
+        "Implemented the PM-only ledger_update_pipeline_stages tool with its seven ordered guards (PM-role, structural validation, CANCELLED, COMPLETE, no-running-pipeline, no-removal-of-executed-stage, assigned_to clean-up), registered it in work-package-admin.ts and index.ts's Registered tools literal, documented it in help-content.ts (plus the three previously-missing PM-only tool overview rows), and covered it with unit/guard tests, help-content tests, and a tool-driven end-to-end reopen-then-restage recovery integration test."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/work-package-admin.ts",
+          "mcp-server/src/index.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/schema-integrity.test.ts",
+          "mcp-server/tests/tools/knowledge-help.test.ts",
+          "mcp-server/tests/tools/update-pipeline-stages.test.ts",
+          "mcp-server/tests/integration/update-pipeline-stages-recovery.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:49:32Z",
+          "note": "### Implementation Summary\nImplemented ledger_update_pipeline_stages in work-package-admin.ts, following the existing PM-only admin tool pattern (reopenCancelledWp's PM-guard-before-disk-I/O ordering). The handler runs requirePmRole, then validateActiveStages (reusing the P02 Rule-5 fail-route coverage with no added code), then a single updateWorkPackageWithSync call that applies, in order: CANCELLED guard, COMPLETE guard (must be reopened via ledger_update_work_package_status first — checked ahead of the removal guard so a COMPLETE WP always reports the reopen message), no-running-pipeline guard, no-removal-of-an-executed-stage guard, and an assigned_to-nulling companion mutation when a removed never-run stage was owned by the WP's current assignee. The tool was wired into index.ts's Registered tools literal, documented in help-content.ts (new TOOL_HELP entry plus the three previously-missing PM-only tool overview rows), and schema-integrity.test.ts's EXPECTED_TOOL_NAMES/count-comments were updated.\n\n### Verification Summary\n- Tests run: npx vitest run (full suite), tests/tools/update-pipeline-stages.test.ts, tests/integration/update-pipeline-stages-recovery.test.ts, tests/tools/schema-integrity.test.ts, tests/tools/knowledge-help.test.ts\n- Static analysis run: npx tsc --noEmit -p .\n- Result: PASS — full suite (4264 tests across 150 files) passes; tsc reports no errors.\n\n### Code Insights\nSummarised from ledger_add_observation calls made during implementation.\n\n#### Implementation Decisions\n- [low] (decision) work-package-admin.ts: matched reopenCancelledWp's guard ordering (PM-role check before any disk I/O) so an unauthorised call never touches the store; guard 4 (COMPLETE) is checked ahead of guard 6 (removal) so a COMPLETE WP always reports the reopen message even when its requested list also removes an already-passed stage.\n- [low] (decision) update-pipeline-stages.test.ts: confirmed via a debug run that the handler's getOrderedActiveStages canonicalisation step can never actually reorder input in practice, since validateActiveStages (guard 2) already rejects any out-of-canonical-order list before the handler runs. Kept the canonicalisation call per the WP's deliverable spec (a named safety net) and wrote the AC-04 test against an already-ordered list rather than asserting an unreachable reorder.\n\n#### Follow-Up Items\n- [low] (debt) help-content.ts: the three pre-existing PM-only tools (ledger_reset_rework_count, ledger_reopen_cancelled_wp, ledger_update_acceptance_criteria) now have overview-table rows (added in this WP's scope) but still lack dedicated TOOL_HELP body entries at the detail level other tools get — worth a small follow-up WP.",
+          "loc": "mcp-server/src/tools/work-package-admin.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:49:46Z",
+      "completed_at": "2026-10-16T06:51:16Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Verified the ledger_update_pipeline_stages implementation end to end: build (tsc --noEmit) clean, full suite green (4264/4264 across 150 files), and all 18 declared ACs confirmed against the dedicated test files. All guard ordering, removal/assigned_to semantics, audit-comment, warning-passthrough, rework-limit surfacing, legacy-chain repair, and the full tool-driven reopen-then-restage recovery sequence (AC-10) are exercised and pass. Help-content (overview row + TOOL_HELP entry) and schema-integrity (EXPECTED_TOOL_NAMES, no hardcoded count comments) updates confirmed in place."
+      ],
+      "metrics": {
+        "tests_passed": 4264,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:51:16Z",
+          "note": "The Developer's flagged follow-up (the three pre-existing PM-only tools lack full TOOL_HELP body entries, only overview rows) is confirmed still outstanding and out of this WP's scope — worth a small follow-up WP as noted."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:51:35Z",
+      "completed_at": "2026-10-16T06:53:26Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Audited work-package-admin.ts (updatePipelineStages + its schema), index.ts's Registered tools literal, help-content.ts's new TOOL_HELP entry/overview rows, and the two new test files across all 14 areas (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns). No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/work-package-admin.ts",
+          "mcp-server/src/index.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/src/utils/pm-role-guard.ts",
+          "mcp-server/src/utils/pipeline-maps.ts",
+          "mcp-server/tests/tools/schema-integrity.test.ts",
+          "mcp-server/tests/tools/knowledge-help.test.ts",
+          "mcp-server/tests/tools/update-pipeline-stages.test.ts",
+          "mcp-server/tests/integration/update-pipeline-stages-recovery.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:53:26Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Guard 1 (requirePmRole) rejects unauthorised callers before any disk I/O (A01/A07), structural validation (validateActiveStages) rejects malformed stage lists server-side before project resolution (A03/A04 — input validation), no new third-party dependency was introduced (A06 — package.json unchanged), the CANCELLED/COMPLETE/running-pipeline/removal guards are evaluated in a deliberate, test-verified order (AC-02/AC-03/AC-09), and every successful mutation writes a high-priority audit comment naming the before/after stage lists and reason (A09). No PII or secrets are touched. Three Low/Info hardening observations were recorded via ledger_add_observation (self-declared agent_role trust model shared with 3 sibling tools; raw Error.message passthrough in the catch block; confirmation of the audit-trail control)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:53:44Z",
+      "completed_at": "2026-10-16T06:55:03Z",
+      "duration_ms": 79000,
+      "summary": [
+        "Reviewed all 7 declared files (work-package-admin.ts, index.ts, help-content.ts, schema-integrity.test.ts, knowledge-help.test.ts, update-pipeline-stages.test.ts, update-pipeline-stages-recovery.test.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Guard ordering is deliberate and well-commented, matches precedent from reopenCancelledWp, and is proven by a dedicated AC-09 ordering test. Registration, startup literal, and help-content documentation are all consistent and complete. The tool-driven recovery integration test exercises the full reopen-then-restage path end to end with no seeded state. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/work-package-admin.ts",
+          "mcp-server/src/index.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/schema-integrity.test.ts",
+          "mcp-server/tests/tools/knowledge-help.test.ts",
+          "mcp-server/tests/tools/update-pipeline-stages.test.ts",
+          "mcp-server/tests/integration/update-pipeline-stages-recovery.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:55:03Z",
+          "note": "Carrying forward the still-outstanding, out-of-scope follow-up already flagged by Developer/QA/Security: the three pre-existing PM-only tools (ledger_reset_rework_count, ledger_reopen_cancelled_wp, ledger_update_acceptance_criteria) now have overview-table rows but still lack dedicated TOOL_HELP body entries — worth a small follow-up WP."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:55:19Z",
+      "completed_at": "2026-10-16T06:58:43Z",
+      "duration_ms": 204000,
+      "summary": [
+        "Synced the mcp-server project manifest with the new ledger_update_pipeline_stages tool. The Workflow Specification (operations.md §12.3c, edge-cases.md §21.75, README.md, data-model.md) was already authored as part of this plan's spec work and needed no changes. Updated api-surface.md with a full tool entry (parameters, all seven guards in evaluation order, dual-document write, audit trail, rework-limit caveat, response fields) plus fixed a stale module header/_internal type block that still only listed the original three PM-only admin tools. Updated file-tree.md's work-package-admin.ts and pm-role-guard.ts annotations to name the fourth tool/call site. Added a new Flow R to data-flows.md documenting the full guard sequence and the reopen-then-restage recovery path, matching the precedent set by Flow 15 (ledger_update_acceptance_criteria) for comparably complex PM-only tools. Confirmed README.md requires no changes (it does not enumerate individual tools) and that no stale tool-count references exist elsewhere in the manifest."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:58:43Z",
+          "note": "The follow-up carried forward by Developer/QA/Security/Reviewer (the three pre-existing PM-only tools' overview-table rows exist but they still lack dedicated TOOL_HELP body entries) is out of this WP's declared documentation scope — it concerns help-content.ts, which was authored during the implementation pipeline, not the project-manifest docs this pipeline owns. Confirmed still outstanding; worth a small follow-up WP as already noted by every prior pipeline."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T06:58:43Z",
+  "last_updated": "2026-10-16T06:58:43Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-16T06:49:32Z",
+      "notes": [
+        "ledger_update_pipeline_stages is implemented, registered, documented, and fully tested (unit guard tests + tool-driven reopen-then-restage integration test). The three pre-existing PM-only admin tools now have overview-table rows but still lack full TOOL_HELP body entries — flagged as a follow-up, not addressed here since it was out of this WP's declared scope."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-16T06:51:16Z",
+      "notes": [
+        "QA PASS. Build and full suite green (4264/4264), all 18 ACs verified against the test files directly. No regressions, no edge cases missed. Carry forward the Developer's flagged follow-up: ledger_reset_rework_count, ledger_reopen_cancelled_wp, and ledger_update_acceptance_criteria have overview-table rows now but still lack full TOOL_HELP body entries."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-16T06:53:26Z",
+      "notes": [
+        "Security PASS, no blocking findings. Carry forward the still-outstanding Developer/QA-flagged follow-up: the three pre-existing PM-only tools (ledger_reset_rework_count, ledger_reopen_cancelled_wp, ledger_update_acceptance_criteria) have overview-table rows now but still lack full TOOL_HELP body entries — out of this WP's scope, worth a small follow-up WP. Also noted for awareness (not actionable here): agent_role across all PM-only tools is a self-declared string with no independent identity check — an established, repo-wide trust model, not something this WP introduced."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-16T06:55:03Z",
+      "notes": [
+        "Code review PASS, no blocking findings. Carry forward the still-outstanding Developer/QA/Security-flagged follow-up: the three pre-existing PM-only tools (ledger_reset_rework_count, ledger_reopen_cancelled_wp, ledger_update_acceptance_criteria) have overview-table rows now but still lack full TOOL_HELP body entries — out of this WP's scope, worth a small follow-up WP."
+      ]
+    },
+    {
+      "from_agent": "Documentation",
+      "to_agent": "Synthesis",
+      "timestamp": "2026-10-16T06:58:43Z",
+      "notes": [
+        "Project manifest (api-surface.md, file-tree.md, data-flows.md Flow R) is now in sync with the new ledger_update_pipeline_stages tool. The Workflow Specification was already current from earlier plan WPs. Outstanding, out-of-scope follow-up carried from every prior pipeline: the three pre-existing PM-only tools (ledger_reset_rework_count, ledger_reopen_cancelled_wp, ledger_update_acceptance_criteria) have help-content.ts overview-table rows but no dedicated TOOL_HELP body entries — worth a small follow-up WP."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Stop the halted sweep re-cancelling a WP",
+  "description": "**Plan Context:** This plan closes out P04's deferred items and inherited P03 follow-ups — a derived MCP tool registry and its tests, completed help content, a unified pipeline start-guard helper, a non-destructive `ctx-generate` with `--check`, and three orchestrator test/sweep fixes — while leaving the ledger's workflow specification unchanged.\n\n**Description:** Widen the cancelled-ID tracking set from the PM-intercept block to the whole supervisor iteration, so the halted sweep never re-cancels a WP the intercept already handled.\n\n**Scope:**\n- `orchestrator/src/supervisor.py`\n- `orchestrator/tests/test_supervisor.py`\n- `orchestrator/docs/supervisor-routing.md`\n\n**Deliverables:**\n- `cancelled_this_iteration: set[str]` created before the role loop in `supervisor_node`, passed into `_handle_rework_limit` as `cancelled_ids` (same keyword, same signature) instead of a block-local set\n- The halted sweep skips any `wp_id` already present in `cancelled_this_iteration`\n- Updated inline comment describing the set's iteration scope and that the sweep reads it\n- A new regression test plus a companion case in `test_supervisor.py`\n- Updated `supervisor-routing.md`\n\n**Estimated Complexity:** Low\n\n**Rationale:** Closes a follow-up carried from P03 to P04 and now to this plan — the handled-ID set's scope has been narrower than the iteration since P03, producing a redundant cancel call and a misleading warning every time the intercept and the sweep agree on the same WP.\n\n**Notes:** Depends on WP-001's baseline ordering only; independent of WP-002 through WP-008 and WP-010. The widened scope is deliberately compatible with pending plan P05, which keeps \"per-iteration handled set\" semantics and locates `_handle_rework_limit` by function name — this WP must not rename it.\n\n**Code Observations:**\n- [brief] `supervisor.py` L198–297 `_handle_rework_limit(…, cancelled_ids: set[str], …)` skips an ID already present (L246) and adds one (L253). The role loop (L693+) currently creates `cancelled_ids: set[str] = set()` inside the per-block `if role == _PM_ROLE and action in _SUPERVISOR_OWNED_ACTIONS` guard (L703–723) — scoped narrower than the iteration.\n- [brief] Iteration-start snapshot `wp_summaries` (L495–499). Halted sweep (L828–870) iterates that snapshot and cancels any non-terminal WP with `consecutive_failures >= 3`, unaware of cancellations made earlier in the same iteration — the resulting ledger error is swallowed (L863–869) but still logs a misleading warning and makes a redundant call.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "In a supervisor iteration where the PM intercept cancels a WP that also has ≥ 3 consecutive failures, and all roles then WAIT, ledger_update_work_package_status(CANCELLED) is called exactly once for that WP, and no halted_wp_cancelled log entry is produced for it.",
+      "met": true
+    },
+    {
+      "criterion": "A companion test confirms a halted WP not cancelled by the intercept in the same iteration is still cancelled by the sweep.",
+      "met": true
+    },
+    {
+      "criterion": "_handle_rework_limit keeps its existing name and signature, and its per-intercept skip-if-already-cancelled semantics are unchanged for the rest of the iteration.",
+      "met": true
+    },
+    {
+      "criterion": "ruff check passes on the changed file.",
+      "met": true
+    },
+    {
+      "criterion": "supervisor-routing.md's circuit-breaker / halted-WP section states that the sweep skips WPs already cancelled by the supervisor in the same iteration.",
+      "met": true
+    },
+    {
+      "criterion": "The inline comment at the PM intercept block states cancelled_this_iteration's iteration-wide scope and that the halted sweep reads it.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:16:21Z",
+      "completed_at": "2026-10-16T16:19:29Z",
+      "duration_ms": 188000,
+      "summary": [
+        "Widened the cancelled-ID tracking set in orchestrator/src/supervisor.py from a block-local set created inside the PM-intercept's `if role == _PM_ROLE and action in _SUPERVISOR_OWNED_ACTIONS` guard to `cancelled_this_iteration: set[str]`, created once before the `for role in _ROLES:` loop in supervisor_node, with a comment documenting its iteration-wide scope and that the halted sweep reads it. Passed the same set into _handle_rework_limit as its unchanged `cancelled_ids` keyword (name/signature untouched, as required for compatibility with pending plan P05).",
+        "Updated the halted-WP sweep to skip any wp_id already present in cancelled_this_iteration before checking the stale consecutive-failures snapshot, eliminating the redundant cancel call and misleading halted_wp_cancelled log entry.",
+        "Updated the pre-existing test_limited_wp_with_three_failures_still_cancelled (which had documented the bug in its own comment) to assert the fixed behavior, and added a companion test proving a halted WP the intercept did not touch is still cancelled by the sweep.",
+        "Updated docs/supervisor-routing.md's Circuit-Breaker section (halted-WP cancellation paragraph) and Rework-Limit Cancellation section to describe cancelled_this_iteration's scope and the sweep's skip behavior."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "orchestrator/src/supervisor.py",
+          "orchestrator/tests/test_supervisor.py",
+          "orchestrator/docs/supervisor-routing.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-16T16:19:29Z",
+          "note": "### Implementation Summary\nThe supervisor's rework-limit intercept and its halted-WP sweep both cancel WPs via the same _cancel_wp helper, but tracked cancelled IDs in disjoint scopes: the intercept's cancelled_ids set lived inside the per-PM-role block and was discarded after that block, so the sweep (which runs later in the same iteration, against a stale wp_list snapshot that still shows the WP as non-terminal) had no way to know the intercept had already cancelled it — producing a redundant ledger_update_work_package_status(CANCELLED) call and a misleading halted_wp_cancelled WARNING log entry every time both paths agreed on the same WP. Fixed by hoisting the set to cancelled_this_iteration, scoped to the whole supervisor_node call (created once before the role loop), and having the sweep check membership before acting. _handle_rework_limit's name, signature, and its existing \"WP returned again after cancellation\" skip logic are unchanged — only the set's lifetime changed, which is exactly the compatibility constraint the WP calls out for pending plan P05.\n\n### Verification Summary\n- Tests run: `python -m pytest tests/test_supervisor.py -q` and `python -m pytest tests/ -m \"not live\" -q` (full orchestrator suite)\n- Static analysis run: `ruff check src/supervisor.py`\n- Result: test_supervisor.py 115/115 pass (up from 114, the new companion test); full suite 1165 passed / 5 skipped / 3 deselected; ruff clean.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [high] orchestrator/src/supervisor.py: cancelled_this_iteration replaces the block-local cancelled_ids without touching _handle_rework_limit's signature, keeping the fix a pure scope widening rather than an API change.\n\n#### Follow-Up Items\nNone beyond the decision above — no code smells, duplication, or debt encountered outside this WP's scope in the touched files."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:33:10Z",
+      "completed_at": "2026-10-16T16:33:41Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Verified all 6 AC via git diff and test execution. The fix is a pure scope-widening of cancelled_this_iteration with _handle_rework_limit's name/signature unchanged. The updated and new companion tests assert the exact exactly-once-cancel / no-redundant-sweep-log behavior and the still-swept untouched-WP case specified in AC-1/AC-2. docs/supervisor-routing.md's Circuit-Breaker and Rework-Limit sections describe the new scope and skip behavior; the inline comment at the PM intercept and the sweep documents the iteration-wide scope. ruff check clean on supervisor.py; full orchestrator suite green (1186 passed, 5 skipped, 3 deselected)."
+      ],
+      "metrics": {
+        "tests_passed": 1186,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:33:41Z",
+          "note": "Clean, minimal, well-tested fix for a long-standing (P03-carried) bug."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:37:24Z",
+      "completed_at": "2026-10-16T16:37:52Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Reviewed supervisor.py, test_supervisor.py, and supervisor-routing.md. cancelled_this_iteration is correctly hoisted to iteration scope (created once before the role loop) and the halted sweep correctly checks membership before cancelling; _handle_rework_limit's name and signature are unchanged. New regression test and companion test precisely verify the exactly-once-cancel and still-swept-untouched-WP behaviors. Docs accurately describe the new scope in both the Circuit-Breaker and Rework-Limit sections. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "orchestrator/src/supervisor.py",
+          "orchestrator/tests/test_supervisor.py",
+          "orchestrator/docs/supervisor-routing.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-10-16T16:37:52Z",
+          "note": "Widening cancelled_this_iteration's scope without touching _handle_rework_limit's name/signature is a clean example of a minimal, compatibility-preserving bug fix when a pending downstream plan (P05) locates a function by name and depends on its existing semantics. Worth citing as a pattern when fixing a bug that other in-flight plans already depend on.",
+          "loc": "orchestrator/src/supervisor.py"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:40:18Z",
+      "completed_at": "2026-10-16T16:40:39Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Documentation verification pass found no gaps: orchestrator/docs/supervisor-routing.md's Circuit-Breaker (halted-WP cancellation paragraph) and Rework-Limit Cancellation sections already accurately describe cancelled_this_iteration's iteration-wide scope and the halted sweep's skip-if-already-cancelled behavior. Inline comments in supervisor.py at both the creation site (L697-699) and the sweep's skip condition (L844-853) match the documented behavior. Code review raised zero documentation-forward items. No further edits required; PASS with no changes."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:40:39Z",
+          "note": "No documentation observations surfaced — supervisor-routing.md and the inline comments already accurately describe the fix."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T16:40:39Z",
+  "last_updated": "2026-10-16T16:40:39Z"
+}

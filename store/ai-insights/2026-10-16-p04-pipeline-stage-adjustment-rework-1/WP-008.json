@@ -1,0 +1,145 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Derive the orchestrator rework limit from the manifest",
+  "description": "**Plan Context:** This plan closes out P04's deferred items and inherited P03 follow-ups — a derived MCP tool registry and its tests, completed help content, a unified pipeline start-guard helper, a non-destructive `ctx-generate` with `--check`, and three orchestrator test/sweep fixes — while leaving the ledger's workflow specification unchanged.\n\n**Description:** Replace the integration test's hardcoded, already-wrong `REWORK_LIMIT = 3` mirror with a manifest-derived `MAX_REWORK_COUNT` constant.\n\n**Scope:**\n- `orchestrator/src/config.py`\n- `orchestrator/tests/test_integration.py`\n- `orchestrator/tests/test_config.py`\n- `orchestrator/docs/agents/project-manifest/api-surface.md`\n\n**Deliverables:**\n- `config.py` exporting `MAX_REWORK_COUNT: int` derived from `shared/workflow-manifest.json` `constants.max_rework_count`\n- `test_integration.py` updated to import and use `MAX_REWORK_COUNT` at all three prior use sites, with `REWORK_LIMIT = 3` and its comment removed\n- `test_config.py` gaining a test asserting `config.MAX_REWORK_COUNT` equals the manifest value\n- `api-surface.md` documenting the new constant\n\n**Estimated Complexity:** Low\n\n**Rationale:** The test's \"mirror\" comment already lies (3 vs. 5). Deriving the constant from the manifest is the only form that cannot diverge again (insight `d56f4e19-…`).\n\n**Notes:** Depends on WP-001's baseline ordering only; independent of WP-002 through WP-007, WP-009 and WP-010.\n\n**Code Observations:**\n- [brief] `config.py` L40 `_load_workflow_manifest()`, L64 `_MANIFEST`, L76–160 existing manifest-derived constants — no export of `constants.max_rework_count` yet.\n- [brief] `shared/workflow-manifest.json` L130–135: `constants.max_rework_count: 5`.\n- [brief] `test_integration.py` L53–54: `REWORK_LIMIT = 3` with a stale \"mirrors the MCP server's MAX_REWORK_COUNT\" comment, used at L127/L133 and L767.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "orchestrator/src/config.py exports MAX_REWORK_COUNT equal to shared/workflow-manifest.json's constants.max_rework_count (5).",
+      "met": true
+    },
+    {
+      "criterion": "test_integration.py uses MAX_REWORK_COUNT at all three prior use sites; REWORK_LIMIT is no longer defined anywhere in the file.",
+      "met": true
+    },
+    {
+      "criterion": "test_config.py asserts config.MAX_REWORK_COUNT == json.load(manifest)[\"constants\"][\"max_rework_count\"].",
+      "met": true
+    },
+    {
+      "criterion": "Integration tests (-m integration) pass using the new constant.",
+      "met": true
+    },
+    {
+      "criterion": "api-surface.md documents config.MAX_REWORK_COUNT.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:12:55Z",
+      "completed_at": "2026-10-16T16:16:14Z",
+      "duration_ms": 199000,
+      "summary": [
+        "Added orchestrator/src/config.py's MAX_REWORK_COUNT: int, derived from shared/workflow-manifest.json's constants.max_rework_count (5) — the same manifest field the MCP server's MAX_REWORK_COUNT already derives from.",
+        "Updated tests/test_integration.py to import and use MAX_REWORK_COUNT at all three prior REWORK_LIMIT use sites; removed the hardcoded REWORK_LIMIT = 3 and its stale 'mirrors the MCP server's MAX_REWORK_COUNT' comment. Caught and fixed a sed side effect that had corrupted the unrelated 'REVIEW_REWORK_LIMIT' action-name string literal.",
+        "Added tests/test_config.py::TestMaxReworkCount, asserting config.MAX_REWORK_COUNT is a positive int and equals an independently json.load()'d shared/workflow-manifest.json's constants.max_rework_count.",
+        "Documented MAX_REWORK_COUNT in orchestrator/docs/agents/project-manifest/api-surface.md's src/config.py table, including the corrected detail that the orchestrator itself never enforces the limit — rework_count/max_rework_count for a REVIEW_REWORK_LIMIT action come from the MCP server's ledger_get_next_action response as consumed by supervisor.py."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "orchestrator/src/config.py",
+          "orchestrator/tests/test_integration.py",
+          "orchestrator/tests/test_config.py",
+          "orchestrator/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-16T16:16:14Z",
+          "note": "### Implementation Summary\nReplaced test_integration.py's hardcoded REWORK_LIMIT = 3 (already wrong against the real limit of 5, per its own stale 'mirrors the MCP server' comment) with a new orchestrator/src/config.py export, MAX_REWORK_COUNT, derived directly from shared/workflow-manifest.json's constants.max_rework_count — the exact same manifest field the MCP server's own MAX_REWORK_COUNT derives from, so the two implementations of the same business rule can never silently diverge again. test_config.py gained an independent-load regression test comparing config.MAX_REWORK_COUNT against a freshly json.load()'d copy of the manifest (not via config.py's own parsing), so a broken derivation fails loudly rather than just asserting a value.\n\n### Verification Summary\n- Tests run: `python -m pytest tests/` (full orchestrator suite) and `python -m pytest tests/test_integration.py -m integration -v` and `python -m pytest tests/test_config.py -v`\n- Static analysis run: `ruff check src/config.py tests/test_integration.py tests/test_config.py`\n- Result: test_config.py 99/99 pass; test_integration.py -m integration 9/9 pass; full suite `-m \"not live\"` 1164 passed / 5 skipped / 3 deselected. Two live-API tests (test_deep_agent_integration.py) fail with AnthropicAuthenticationError — a pre-existing environment limitation (no real API key available), unrelated to this change. ruff flags two pre-existing E501 violations at lines 968-969 of test_integration.py, outside this WP's edited regions and not introduced by it.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [medium] orchestrator/tests/test_integration.py: a blind sed rename (REWORK_LIMIT -> MAX_REWORK_COUNT) incorrectly rewrote the unrelated 'REVIEW_REWORK_LIMIT' action-name string literal (since REWORK_LIMIT is a substring of it); caught by re-grepping immediately after and reverted to the correct literal.\n- [medium] orchestrator/docs/agents/project-manifest/api-surface.md: grepped src/ before writing the doc entry and found the orchestrator does not consume MAX_REWORK_COUNT for its own decision-making — corrected an initial draft that incorrectly implied it feeds the supervisor's recommendation logic directly.\n\n#### Follow-Up Items\n- [low] (debt) orchestrator/tests/test_integration.py lines 968-969: two pre-existing ruff E501 line-too-long violations inside the live-test API-key skip guard, unrelated to this WP's scope — left as-is.\n- [low] (improvement) orchestrator/tests/test_deep_agent_integration.py: two live-API tests fail in this environment for lack of a real Anthropic API key — environment limitation, not a code defect."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:32:23Z",
+      "completed_at": "2026-10-16T16:33:05Z",
+      "duration_ms": 42000,
+      "summary": [
+        "Verified all 5 AC: MAX_REWORK_COUNT exported from config.py, derived from the manifest; REWORK_LIMIT fully removed from test_integration.py with the unrelated REVIEW_REWORK_LIMIT literal confirmed intact; test_config.py has the independent manifest-comparison test; integration tests pass (9/9 under -m integration); api-surface.md documents the constant accurately. Full orchestrator suite green (1186 passed, 8 skipped, no failures). ruff's 2 E501 findings are pre-existing and outside this WP's 10-line diff."
+      ],
+      "metrics": {
+        "tests_passed": 1186,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:33:05Z",
+          "note": "Clean, low-complexity WP; sed side-effect bug was caught and fixed during implementation, confirmed resolved."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:36:53Z",
+      "completed_at": "2026-10-16T16:37:17Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Reviewed config.py, test_integration.py, test_config.py, api-surface.md. MAX_REWORK_COUNT correctly derived from shared/workflow-manifest.json, mirroring the MCP server's own derivation; REWORK_LIMIT fully removed with the REVIEW_REWORK_LIMIT literal correctly preserved (the sed side-effect caught during implementation is verified fixed); test_config.py's independent manifest load avoids a tautological comparison; docs accurate. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "orchestrator/src/config.py",
+          "orchestrator/tests/test_integration.py",
+          "orchestrator/tests/test_config.py",
+          "orchestrator/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:37:17Z",
+          "note": "No review observations — MAX_REWORK_COUNT is correctly derived from the shared manifest (same source as the MCP server's constant), REWORK_LIMIT fully removed with the unrelated REVIEW_REWORK_LIMIT literal confirmed intact, test_config.py's independent json.load() comparison avoids a tautological self-check, and api-surface.md accurately documents that the orchestrator never enforces the limit itself.",
+          "loc": "orchestrator/src/config.py"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:39:51Z",
+      "completed_at": "2026-10-16T16:40:10Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Documentation verification pass found no gaps: orchestrator/docs/agents/project-manifest/api-surface.md already documents MAX_REWORK_COUNT (L239) with an accurate cross-reference to the MCP server's own derivation from the same shared/workflow-manifest.json field, and correctly notes the orchestrator never enforces the limit itself. No root AGENTS.md cross-system-dependency row is warranted, consistent with how other orchestrator manifest-derived constants are documented. Code review raised zero documentation-forward items. No further edits required; PASS with no changes."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:40:10Z",
+          "note": "No documentation observations surfaced — api-surface.md accurately and completely documents the new constant."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T16:40:10Z",
+  "last_updated": "2026-10-16T16:40:10Z"
+}

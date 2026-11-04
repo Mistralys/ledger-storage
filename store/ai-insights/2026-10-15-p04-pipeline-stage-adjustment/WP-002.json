@@ -1,0 +1,187 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Extract the PM Role Guard",
+  "description": "**Plan Context:** This plan adds a PM-only `ledger_update_pipeline_stages` tool and closes the root cause with a stage-parity check in the Ledger Bootstrapper and Project Manager personas, so a mis-transcribed pipeline stage list can be fixed in place instead of leaving a work package permanently missing a required stage.\n\n**Description:** Extract the three verbatim-copied PM-only role guards in `work-package.ts` into a single shared `requirePmRole()` helper, ahead of a fourth tool that would otherwise make it four copies.\n\n**Scope:**\n- `mcp-server/src/utils/pm-role-guard.ts` (new)\n- `mcp-server/src/tools/work-package.ts` (guard replacement only)\n\n**Deliverables:**\n- `pm-role-guard.ts` exporting `requirePmRole(toolName: string, agentRole: string)`, returning `null` when the role is `Project Manager` and otherwise the standard `{ content, isError: true }` rejection result naming both the tool and the supplied role.\n- The three inline guards in `work-package.ts` (at `ledger_reset_rework_count`, `ledger_reopen_cancelled_wp`, `ledger_update_acceptance_criteria`) replaced with calls to `requirePmRole()`, each preserving its current position relative to path resolution.\n\n**Estimated Complexity:** Low\n\n**Rationale:** Extraction into `requirePmRole()` is cheapest now — the fourth copy is being written next, and the message format would otherwise diverge across four call sites.\n\n**Notes:** Must land before WP-003 (module split) so the moved functions carry their final guard shape.\n\n**Code Observations:**\n- The PM-only role guard is copied verbatim three times in `work-package.ts` (L1218–L1226, L1335–L1345, L1515–L1525), differing only in the tool name in the message `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "requirePmRole() returns null when agentRole === 'Project Manager', and otherwise the standard rejection result naming the tool and the supplied role.",
+      "met": true
+    },
+    {
+      "criterion": "The three existing PM-only tools reject a non-PM caller with the same message format as before the extraction, and their existing test suites pass unmodified.",
+      "met": true
+    },
+    {
+      "criterion": "Each guard's position relative to its tool's path-resolution call is unchanged from before the extraction.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:13:31Z",
+      "completed_at": "2026-10-16T06:15:15Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Extracted the three verbatim-copied PM-only role guards in work-package.ts into a single requirePmRole(toolName, agentRole) helper in a new mcp-server/src/utils/pm-role-guard.ts, replacing each inline guard with a call to it while preserving each tool's original guard position relative to resolveProjectPath."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/pm-role-guard.ts",
+          "mcp-server/src/tools/work-package.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:15:15Z",
+          "note": "### Implementation Summary\nCreated mcp-server/src/utils/pm-role-guard.ts exporting requirePmRole(toolName, agentRole), which returns null for an authorised Project Manager caller and otherwise the standard `{ content, isError: true }` rejection naming both the tool and the supplied role. Replaced the three inline guards in work-package.ts (resetReworkCount, reopenCancelledWp, updateAcceptanceCriteria) with calls to it, each keeping its original position relative to resolveProjectPath — reopenCancelledWp's guard stays before path resolution (reject before any disk I/O), the other two stay after it, matching their pre-extraction behavior exactly.\n\n### Verification Summary\n- Tests run: `npx vitest run tests/tools/reopen-cancelled-wp.test.ts tests/tools/work-package.test.ts tests/tools/multi-store-tool-resolution.test.ts` (unmodified, all pass), full `npx vitest run` suite (mcp-server)\n- Static analysis run: `npx tsc --noEmit` (clean)\n- Result: PASS — all 4237 tests green, no regressions, rejection message format unchanged\n\n### Code Insights\nAll observations below were recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [low] pm-role-guard.ts: requirePmRole returns null (not a sentinel string/boolean) on success, matching the `const guard = requirePmRole(...); if (guard) return guard;` early-return idiom already used for similar guards in this codebase.\n- [low] work-package.ts: each guard's position relative to resolveProjectPath was preserved exactly as found rather than normalised to one position, since changing call order was explicitly out of scope for this WP and no test depends on this ordering being made uniform.\n\nNo code-smell, refactor-opportunity (beyond the one executed), debt, or convention observations arose beyond the extraction itself."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:17:00Z",
+      "completed_at": "2026-10-16T06:17:53Z",
+      "duration_ms": 53000,
+      "summary": [
+        "Verified all three ACs directly against the source: requirePmRole(toolName, agentRole) in mcp-server/src/utils/pm-role-guard.ts returns null for 'Project Manager' and otherwise the standard { content, isError: true } rejection naming both toolName and agentRole, matching the pre-extraction message format exactly (Error: {toolName} is a PM-only tool. You are: {agentRole}). All three call sites in work-package.ts (resetReworkCount, reopenCancelledWp, updateAcceptanceCriteria) now call requirePmRole with the correct literal tool name. Guard position relative to resolveProjectPath is unchanged from before extraction: reopenCancelledWp still guards before path resolution (reject before disk I/O); resetReworkCount and updateAcceptanceCriteria still guard after. tsc --noEmit is clean. Ran the targeted suites (reopen-cancelled-wp.test.ts, work-package.test.ts — 178 tests) unmodified and passing, plus the full mcp-server vitest suite (148 files, 4237 tests) — all green, no regressions."
+      ],
+      "metrics": {
+        "tests_passed": 4237,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:17:53Z",
+          "note": "pm-role-guard.ts has no dedicated unit test file — its contract is only exercised indirectly via the three tool call-site tests in work-package.test.ts."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:17:53Z",
+          "note": "Full mcp-server regression suite and tsc --noEmit both clean after this extraction; manually confirmed guard-position-vs-resolveProjectPath ordering matches pre-extraction behavior at all three call sites."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:21:59Z",
+      "completed_at": "2026-10-16T06:22:54Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Audited 2 files (pm-role-guard.ts new, work-package.ts guard-replacement diff) across all 14 areas. This is a pure mechanical extraction of an identical string-equality authorization check into a shared helper, confirmed byte-for-byte equivalent via git diff against the pre-extraction commit — same rejection message format, same fail-closed default, same guard position relative to resolveProjectPath at all three call sites. No new dependency, no new input surface, no crypto/secrets/PII/logging/network change. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/pm-role-guard.ts",
+          "mcp-server/src/tools/work-package.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:22:54Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. This WP is a pure refactor (extract-identical-check) with no behavioral change, verified against the pre-extraction git diff."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:23:37Z",
+      "completed_at": "2026-10-16T06:24:40Z",
+      "duration_ms": 63000,
+      "summary": [
+        "Reviewed 2 files (pm-role-guard.ts new, work-package.ts guard-replacement diff). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Confirmed via git diff against pre-extraction HEAD that the extraction is byte-for-byte behavior-equivalent: identical rejection message format, identical isError shape, and identical guard position relative to resolveProjectPath at all three call sites. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/pm-role-guard.ts",
+          "mcp-server/src/tools/work-package.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:24:40Z",
+          "note": "requirePmRole() is a clean, minimal extraction with clear JSDoc. No blocking issues found. No Fix-Forward edits were needed — the code was already clean."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:25:01Z",
+      "completed_at": "2026-10-16T06:27:08Z",
+      "duration_ms": 127000,
+      "summary": [
+        "Added a file-tree.md entry for the new mcp-server/src/utils/pm-role-guard.ts (requirePmRole helper), per the Manifest Maintenance Rules 'Add new file/directory' row. No api-surface.md change was needed: this WP is a pure internal refactor (extracting a duplicated PM-only role guard into a shared helper) with no public MCP tool signature, parameter, or behavior change — the three existing api-surface.md entries for ledger_reset_rework_count, ledger_reopen_cancelled_wp, and ledger_update_acceptance_criteria already correctly describe their PM-only gating and remain accurate. Code-review forwarded zero documentation-forward items. Delegated .context/ regeneration to the ctx-architect agent since context.yaml exists at the workspace root; it ran ctx-generate and confirmed mcp-server/src/utils/pm-role-guard.ts was already in scope via module-context.yaml's tree-type source (no context.yaml/module-context.yaml change needed). An incidental side effect during that regeneration (a --help invocation unexpectedly triggered a full clean+crash, requiring a full regenerate to restore .context/) means the rest of .context/ was refreshed to current source state as collateral — not scope creep, just catching up stale generated output."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          ".context/agents.md",
+          ".context/generated-at.txt",
+          ".context/mcp-server/file-structure.md",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/manifest-constraints.md",
+          ".context/mcp-server/manifest-data-flows.md",
+          ".context/mcp-server/manifest-file-tree.md",
+          ".context/mcp-server/tests.md",
+          ".context/mcp-server/workflow-spec-edge-cases.md",
+          ".context/mcp-server/workflow-spec-operations.md",
+          ".context/mcp-server/workflow-spec-state.md",
+          ".context/orchestrator/documentation.md",
+          ".context/orchestrator/manifest.md",
+          ".context/orchestrator/overview.md",
+          ".context/personas/build-system-guide.md",
+          ".context/personas/file-structure.md",
+          ".context/personas/ledger-metadata.md",
+          ".context/personas/ledger-support-metadata.md",
+          ".context/personas/manifest.md",
+          ".context/personas/shared-partials.md",
+          ".context/personas/standalone-metadata.md",
+          ".context/scripts.md",
+          ".context/shared-manifest.md",
+          ".context/workspace-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:27:08Z",
+          "note": "pm-role-guard.ts has no dedicated unit test file per QA's observation; its contract is only exercised indirectly via the three tool call-site tests in work-package.test.ts. Not a documentation gap, carried forward for visibility."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T06:27:08Z",
+  "last_updated": "2026-10-16T06:27:08Z"
+}

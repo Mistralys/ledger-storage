@@ -1,0 +1,201 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Shared pipeline start-guard helper",
+  "description": "**Plan Context:** This plan closes out P04's deferred items and inherited P03 follow-ups — a derived MCP tool registry and its tests, completed help content, a unified pipeline start-guard helper, a non-destructive `ctx-generate` with `--check`, and three orchestrator test/sweep fixes — while leaving the ledger's workflow specification unchanged.\n\n**Description:** Pin the one previously-uncovered guard case with a characterization test, then extract the ~90 duplicated lines of start-guard logic from `startPipeline` and `beginWork` into one shared helper that both call.\n\n**Scope:**\n- `mcp-server/tests/tools/begin-work.test.ts` (new characterization case)\n- `mcp-server/src/utils/pipeline-start.ts` (new)\n- `mcp-server/src/tools/pipeline.ts`\n- `mcp-server/src/tools/begin-work.ts`\n- `mcp-server/tests/utils/pipeline-start.test.ts` (new)\n- `mcp-server/tests/tools/start-path-parity.test.ts`\n- `mcp-server/docs/agents/project-manifest/file-tree.md`, `api-surface.md`, `constraints-workflow.md`\n- `mcp-server/AGENTS.md` (guard-duplication reference only)\n\n**Deliverables:**\n- A new `begin-work.test.ts` case: a READY WP whose stored rework count is already at `MAX_REWORK_COUNT` is refused and persists nothing — written and passing before the refactor below\n- `pipeline-start.ts` exporting `PipelineStartRequest`, `PipelineStartOutcome` and `applyPipelineStart`, with error texts moved verbatim\n- `pipeline.ts` and `begin-work.ts` rewired to call `applyPipelineStart` inside their existing updater callbacks, with unused imports removed\n- `pipeline-start.test.ts`, one case per guard\n- `start-path-parity.test.ts` header rewritten to describe the shared helper, plus a new duplicate-outside-active-stages scenario\n- Updated manifest docs and `mcp-server/AGENTS.md` guard-duplication reference\n\n**Estimated Complexity:** High — a cross-file behavior-preserving refactor of two call sites plus its own characterization test, new helper module, new unit suite and an updated parity suite; splitting the characterization test from the refactor it protects would leave either half unable to prove behavior preservation on its own.\n\n**Rationale:** P03 deferred this extraction to P04, and P04 deferred it again; every rework-limit-related change since P02 has had to edit both copies. The parity suite remains afterward as an end-to-end guard on the claim-plus-start composition. The one ordering difference between the two paths (duplicate-check vs. active-stage-check) disappears without behavior change because both guards can only fire together in a state `ledger_update_pipeline_stages` guard 5 already prevents, so every state reachable through the tools is unaffected.\n\n**Rejected Approaches:** A narrower helper covering only Guards 4–5 (P03's suggested first slice) was rejected — it leaves half the chain duplicated. Making `beginWork` call `startPipeline` directly was rejected — it would require a second lock acquisition and break the atomic claim-plus-start write. Returning a full result union for every guard, instead of throwing for rejections and returning `tripped` only for a persisted trip, was rejected — both callers already rely on throw-to-abort inside `updateWorkPackageWithSync`, and only the trip needs a commit-then-error path.\n\n**Notes:** Depends on WP-001's baseline ordering. The characterization test must be written and passing against the current code, within this WP's own implementation stage, before the guard chain is moved — this is a departure from the plan's step-6/step-7 split, merged here because the test exists solely to protect this refactor and has no independent value apart from it. The resulting ordering change in `beginWork` is an intentional, documented departure, pinned by the new parity scenario. Shares `file-tree.md`/`api-surface.md` with WP-002, WP-003 and WP-004 (distinct sections) and `mcp-server/AGENTS.md` with WP-002 (distinct topic — guard duplication vs. the tool list).\n\n**Code Observations:**\n- [brief] `pipeline.ts` `startPipeline` L140–300 guard order: active stages (157–159) → role/PM override (161–168) → status (170–175) → active-stage membership (177–184) → duplicate (186–195) → prerequisite (197–208) → revalidation (210–216) → new pipeline object (218–224) → rework increment (226–241) → circuit breaker (243–261) → append + `assigned_to` (263–276) → `root.last_updated` (278–279); `breakerMessage` is thrown after the lock (284–286).\n- [brief] `begin-work.ts` `beginWork` L58–285: claim phase (78–141) then a start phase (143–238) duplicating the same chain except it checks duplicates before active-stage membership and has no status check (the claim phase already guarantees `IN_PROGRESS`).\n- [brief] Shared pure helpers already exist in `workflow-helpers.ts`: `MAX_REWORK_COUNT` (L37), `hasDownstreamFail` (L191), `checkRevalidationGuard` (L214).\n- [brief] `start-path-parity.test.ts` (169 lines) is the existing scenario table; `begin-work.test.ts` L605–683 covers READY-at-MAX−1, IN_PROGRESS-at-MAX−1 and IN_PROGRESS-at-MAX, but has no READY-at-MAX case.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A beginWork call on a READY WP whose stored rework count is already at MAX_REWORK_COUNT is refused (isError) and leaves status, assigned_to, the root summary and last_updated unchanged, with a single pipeline recorded — this case is written and passing against the current (pre-refactor) code before any guard logic moves.",
+      "met": true
+    },
+    {
+      "criterion": "startPipeline and beginWork both apply the start guards through applyPipelineStart in pipeline-start.ts; no guard logic remains duplicated between the two files.",
+      "met": true
+    },
+    {
+      "criterion": "pipeline-start.test.ts covers, with exact messages: role rejection and PM-override; non-IN_PROGRESS rejection; inactive-stage rejection; duplicate-IN_PROGRESS rejection; missing or non-PASS prerequisite; an auto_cancelled prerequisite ignored; revalidation rejection; direct and downstream rework increments; a trip from below returning { kind: 'tripped' } with the counter at MAX and no pipeline appended; a stored-at-MAX throw; and a success path appending the pipeline plus assigned_to on both detail and root summary and root.last_updated.",
+      "met": true
+    },
+    {
+      "criterion": "All pre-existing guard, circuit-breaker and parity suites (start-pipeline-guards.test.ts, rework-circuit-breaker.test.ts, begin-work.test.ts, rework-limit.test.ts) pass with unchanged assertions after the refactor, and every moved error text, including requirePmRole's, stays byte-identical.",
+      "met": true
+    },
+    {
+      "criterion": "start-path-parity.test.ts's header describes both tools routing through applyPipelineStart, and a new scenario proves \"duplicate IN_PROGRESS of a type outside the active stages reports the active-stage error on both paths\".",
+      "met": true
+    },
+    {
+      "criterion": "file-tree.md, api-surface.md and constraints-workflow.md describe the shared helper and its guard order; mcp-server/AGENTS.md's guard-duplication reference is updated to match.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T15:48:19Z",
+      "completed_at": "2026-10-16T15:58:43Z",
+      "duration_ms": 624000,
+      "summary": [
+        "Wrote a new begin-work.test.ts characterization case (READY WP already at MAX_REWORK_COUNT) and confirmed it passing against the pre-refactor code before touching any guard logic.",
+        "Created mcp-server/src/utils/pipeline-start.ts exporting PipelineStartRequest, PipelineStartOutcome and applyPipelineStart(request) — the single shared pipeline-start guard chain (role/PM-override, IN_PROGRESS status, active-stage membership, duplicate-IN_PROGRESS, prerequisite + revalidation, rework-count increment, circuit breaker), with every error text moved byte-identical from the original two copies.",
+        "Rewired startPipeline() (pipeline.ts) and beginWork() (begin-work.ts) to call applyPipelineStart() inside their existing updateWorkPackageWithSync updaters, removing now-unused imports from both files. Standardized on a single guard order (status, active-stage, duplicate) since the two orders were only observably different in a state ledger_update_pipeline_stages guard 5 already prevents.",
+        "Added tests/utils/pipeline-start.test.ts: direct unit tests of applyPipelineStart against in-memory WorkPackageDetail/RootIndex fixtures, one case per guard plus the success path.",
+        "Rewrote start-path-parity.test.ts's header to describe the shared-helper composition and added the new 'duplicate IN_PROGRESS of a type outside the active stages' scenario proving both tools report the same active-stage error after the guard-order unification.",
+        "Updated manifest docs: file-tree.md (pipeline-start.ts, pipeline-start.test.ts and updated start-path-parity.test.ts entries), api-surface.md (new applyPipelineStart API section, updated ledger_begin_work/ledger_start_pipeline prose to reference the shared helper), constraints-workflow.md (updated the active-stage guard, prerequisite guard and agent_role guard enforcement sections to name applyPipelineStart instead of describing two drifted copies). mcp-server/AGENTS.md and constraints.md were checked and found to carry no guard-duplication reference requiring changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/tests/tools/begin-work.test.ts",
+          "mcp-server/src/utils/pipeline-start.ts",
+          "mcp-server/src/tools/pipeline.ts",
+          "mcp-server/src/tools/begin-work.ts",
+          "mcp-server/tests/utils/pipeline-start.test.ts",
+          "mcp-server/tests/tools/start-path-parity.test.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-16T15:58:43Z",
+          "note": "### Implementation Summary\nExtracted the ~90-line duplicated pipeline-start guard chain from startPipeline() (pipeline.ts) and beginWork() (begin-work.ts) into a single applyPipelineStart(request) function in the new src/utils/pipeline-start.ts, following the plan's departure-from-split: the new begin-work.test.ts characterization case (READY WP at MAX_REWORK_COUNT) was written and confirmed passing against the pre-refactor code first, inside this same implementation stage, before any guard logic moved. The function mutates the passed-in wp/root in place and either throws (guard rejected, aborting the caller's updateWorkPackageWithSync write) or returns { kind: 'started' } / { kind: 'tripped', message } for the trip-persisted circuit-breaker case. Both tools now call it from inside their own updater callback. The single ordering difference between the two prior copies (duplicate-check vs. active-stage-check) was unified onto startPipeline's original order, which the plan's rationale confirms is behavior-preserving for every state reachable through the tools (ledger_update_pipeline_stages guard 5 already prevents the only state where the two orders could diverge observably) — pinned by a new start-path-parity.test.ts scenario.\n\n### Verification Summary\n- Tests run: `npx vitest run` (full mcp-server suite, including new tests/utils/pipeline-start.test.ts, the new begin-work.test.ts case, the updated start-path-parity.test.ts, and all pre-existing guard/circuit-breaker/rework-limit suites)\n- Static analysis run: `npx tsc --noEmit` (strict mode)\n- Result: All 153 test files / 4273 tests pass; typecheck clean after removing now-unused imports from both call sites.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [medium] mcp-server/src/utils/pipeline-start.ts: minimal, self-contained guard chain — always runs the IN_PROGRESS status check even on beginWork's call site (which only ever reaches it already-IN_PROGRESS) rather than adding a skip-flag parameter, since it's harmless and keeps the shared helper simpler.\n- [low] mcp-server/tests/utils/pipeline-start.test.ts: root.last_updated is nulled before the success-path call rather than compared by inequality, since now()'s second-level precision could tie within a single test.\n- [low] mcp-server/AGENTS.md: grepped for a guard-duplication reference and found none — left untouched, consistent with WP-002's tool-list finding in the same file.\n\n#### Follow-Up Items\nNone beyond the decisions above — no code smells, duplication, or debt encountered outside this WP's scope in the touched files."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:29:00Z",
+      "completed_at": "2026-10-16T16:30:22Z",
+      "duration_ms": 82000,
+      "summary": [
+        "Verified all 6 AC. Confirmed via git diff that all error-message strings moved into applyPipelineStart() are byte-identical to the originals in pipeline.ts and begin-work.ts. The begin-work.test.ts READY-at-MAX characterization case matches AC-1 exactly. pipeline-start.test.ts contains one case per guard/outcome listed in AC-3, verbatim. All pre-existing guard/circuit-breaker/parity suites pass unchanged. start-path-parity.test.ts has the required header and new 'duplicate outside active stages' scenario. Manifest docs (file-tree.md, api-surface.md, constraints-workflow.md) describe the shared helper and guard order. Full mcp-server regression suite green (153 files / 4273 tests), tsc --noEmit clean."
+      ],
+      "metrics": {
+        "tests_passed": 4273,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:30:22Z",
+          "note": "Byte-identical error text and ordering change verified via git diff; see observations."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:30:22Z",
+          "note": "Full regression green, high-complexity refactor well covered."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:52:36Z",
+      "completed_at": "2026-10-16T16:53:45Z",
+      "duration_ms": 69000,
+      "summary": [
+        "Audited 3 source files (pipeline-start.ts, pipeline.ts, begin-work.ts) and their test suites across all 14 areas. This is a pure extraction of previously-duplicated guard logic — confirmed via git diff HEAD that error text and ordering moved byte-identical into applyPipelineStart(), and that pre-existing claim-phase authorization checks in begin-work.ts are untouched. No new attack surface, inputs, dependencies, or auth boundaries introduced. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/tests/tools/begin-work.test.ts",
+          "mcp-server/src/utils/pipeline-start.ts",
+          "mcp-server/src/tools/pipeline.ts",
+          "mcp-server/src/tools/begin-work.ts",
+          "mcp-server/tests/utils/pipeline-start.test.ts",
+          "mcp-server/tests/tools/start-path-parity.test.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:53:45Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Verified via git diff HEAD -- mcp-server/src/tools/pipeline.ts mcp-server/src/tools/begin-work.ts that the guard chain's error texts and semantics moved byte-identical into the new shared helper, with claim-phase authorization in begin-work.ts left untouched."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:56:17Z",
+      "completed_at": "2026-10-16T16:57:40Z",
+      "duration_ms": 83000,
+      "summary": [
+        "Reviewed all 9 declared files (pipeline-start.ts, pipeline.ts, begin-work.ts, begin-work.test.ts, pipeline-start.test.ts, start-path-parity.test.ts, file-tree.md, api-surface.md, constraints-workflow.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The extraction is byte-identical for every moved error text (confirmed via diff), both call sites are minimal wrappers around applyPipelineStart(), the guard-order unification is correctly justified and pinned by a new parity scenario, and the new unit suite covers every guard from AC-3 verbatim. Full regression suite (153 files / 4288 tests across the runs I re-executed) and tsc --noEmit both clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/tests/tools/begin-work.test.ts",
+          "mcp-server/src/utils/pipeline-start.ts",
+          "mcp-server/src/tools/pipeline.ts",
+          "mcp-server/src/tools/begin-work.ts",
+          "mcp-server/tests/utils/pipeline-start.test.ts",
+          "mcp-server/tests/tools/start-path-parity.test.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints-workflow.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T16:57:40Z",
+          "note": "No reviewer-applied fixes needed — the implementation is clean as submitted."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T16:59:59Z",
+      "completed_at": "2026-10-16T17:00:53Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Verified the implementation stage's own documentation updates (file-tree.md, api-surface.md, constraints-workflow.md) against the shipped pipeline-start.ts source — all descriptions of applyPipelineStart(), its guard order, and both call sites' wiring are accurate and byte-consistent with the code. Confirmed mcp-server/AGENTS.md and the workflow-specification documents (which correctly describe startPipeline/beginWork at the behavior level, not the removed duplicated-implementation level) require no changes for this pure refactor. Code-review reported 0 documentation-forward items. No documentation changes were needed this pass."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T17:00:53Z",
+          "note": "No documentation observations — adjacent documentation (mcp-server/AGENTS.md, workflow-specification/*.md) is current and consistent with the refactor; verified via targeted grep rather than full-file reads."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T17:00:53Z",
+  "last_updated": "2026-10-16T17:00:53Z"
+}
