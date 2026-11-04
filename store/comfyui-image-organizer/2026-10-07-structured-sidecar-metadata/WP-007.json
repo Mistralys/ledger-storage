@@ -1,0 +1,317 @@
+{
+  "work_package_id": "WP-007",
+  "title": "ImageAnalyzer extraction",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Create `ImageAnalyzer`, which carries the per-image decision logic of `ImageIndexer::analyzeImage()` on top of the metadata module and is unit-tested without `OrganizerApp` or `data/`, including the data-preservation guarantees that have no tests today.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageAnalyzer.php` (new)\n- `src/ComfyUIOrganizer/ImageIndexer.php` (only the new action constants `ACTION_SKIP_UNRECOGNIZED_SIDECAR = 180905` and `ACTION_SKIP_INVALID_SIDECAR = 180906`)\n- `tests/ImageAnalyzerTest.php` (new)\n\n**Deliverables:**\n- `ImageAnalyzer` constructed with the `ImageIndex` being built and the run's `OperationResult_Collection`; `analyze(FileInfo $imageFile, ResolvedSidecar $sidecar): void` taking over the body of `analyzeImage()` in the existing order: ID hash (a hash failure still throws `OrganizerException::ERROR_CANNOT_HASH_IMAGE_FILE`), the `modified` short-circuit through `ImageIndexEntry::syncLocation()` with the unchanged messages and `ImageIndexer::ACTION_UPDATE_PATHS` using the resolved sidecar's path, then `format->parse()`; `MetadataException::ERROR_NO_MODEL_NAME` keeps the existing warning text and `ACTION_SKIP_NO_CHECKPOINT`, any other code uses `ACTION_SKIP_INVALID_SIDECAR`; checkpoint is `getModelName() ?? ''`\n- Public static `completeProperties(array $bag, FileInfo $imageFile): array` (folder name always set from the parent folder; seed, batch number, test number and test name file-name fallbacks moved verbatim and applied only where the bag lacks the key)\n- Image size, the unchanged upscale heuristics (the reversed `str_contains` stays), the date rule (`getDate()` when the metadata has one; otherwise the stored entry's `getDate()` when an unmodified entry exists; otherwise the PNG modification time via `Microtime::createFromDate($imageFile->getModifiedDate())->getISODate()`, or `Microtime::createNow()->getISODate()` when `getModifiedDate()` is `null`), a new `ImageIndexEntry`, and storage through `$stored->withKnownFieldsFrom($new)` when an entry exists\n- Result messages that contain only the image file name, never sidecar content or exception text\n- The two new constants on `ImageIndexer`; code 180904 stays unassigned\n- `ImageAnalyzerTest` with `testIndexesLegacySidecar`, `testIndexesStructuredSidecar`, `testStructuredReindexKeepsStoredDate`, `testStructuredWithoutModelIsIndexedWithEmptyCheckpoint`, `testModifiedEntryOnlyHasLocationSynced`, `testModifiedEntryWithSameLocationIsSkippedSilently`, `testReindexKeepsUnknownKeysOfStoredEntry`, `testLegacySidecarWithoutModelNameIsSkipped`, `testInvalidSidecarIsSkippedWithWarning`, `testUnreadableImageThrowsHashError`, `testCompletePropertiesFileNameFallbacks`, `testUpscaleFlagCharacterisation`, `testResultMessagesContainNoSidecarContent`\n\n**Estimated Complexity:** High\n\n**Rationale:** The refactor rewrites exactly the code that carries the data-preservation guarantee (the `modified` short-circuit, `syncLocation()`, the `withKnownFieldsFrom()` merge), and that code has no test today; extracting it into `ImageAnalyzer` is the cheapest moment to test it, and removes the dependency on `OrganizerApp` and the real `data/images.json`. For structured images the stored date is kept on re-analysis, because `ImageInfo::moveToFolder()` copies with a plain `copy()` that does not keep the modification time, so re-reading it would silently rewrite the date of a moved image.\n\n**Rejected Approaches:** (a) Optional storage-file and folder parameters on `ImageIndexer` with `analyzeImage()` made public: still constructs an `OrganizerApp` (session start, localization, real `data/` paths) and leaves a large class with a public method that expects half-initialised state. (b) Leaving the indexer untested and relying on `verify-metadata`: leaves the unknown-key merge and the `modified` short-circuit unprotected while the plan rewrites them. (c) The PNG modification time on every (re)analysis, or the sidecar's modification time: both rewrite the date of a moved image on re-index, which legacy images never do. (d) Keeping `ACTION_SKIP_NO_DATE` or reusing code 180904 for a new meaning: lets a format know indexer codes, or silently changes a published code. (e) Fixing the reversed `str_contains` upscale check: changes which legacy images are flagged upscaled and breaks byte-identical legacy indexing; it gets its own plan and a characterisation test instead.\n\n**Notes:** Kept High and not split further because the analyzer and its tests are one unit: the tests exist to guard the logic as it moves, and splitting them would hand the same context to two agents. Depends on WP-002 (value objects, `ResolvedSidecar`), WP-003 and WP-004 (formats exercised by the tests), WP-005 (resolution types used to build `ResolvedSidecar`; the tests can also build it directly). The `ImageAnalyzer` must not use `OrganizerApp`, the storage file or `data/`. `ImageIndexer.php` is also edited by WP-010 (constants added here; the loop refactor and removals there); the old `analyzeImage()`, `parseText()` and `resolveCheckpoint()` stay in `ImageIndexer` until WP-010 and the application keeps working in between. `ImageAnalyzerTest::testIndexesStructuredSidecar` pins the bag keys the plan lists; `ImageProperties` getters (WP-006) are not needed by it. `ImageIndexer::ACTION_*` and `OrganizerException::ERROR_CANNOT_HASH_IMAGE_FILE` are the existing codes. Documentation (docs stage): `api-surface.md` (new `ImageAnalyzer` section: `analyze()`, `completeProperties()`), `constraints.md` (\"Known gaps\": the upscale-by-name defect now lives in `ImageAnalyzer` and is pinned by a characterisation test; \"Testing and static analysis\": generated-PNG and `Console::setEnabled()` practice, `hash_file()` warning handling), shared with other WPs' docs stages.\n\n**Code Observations:**\n- `ImageIndexer.php` L131–L277 (`analyzeImage`) is the code being moved; L97–L125 is the `analyzeImages` loop with the sidecar lookup at L107. [brief]\n- `ImageIndexer`'s constructor takes an `OrganizerApp`; `analyzeImages()` ends with the static `updateFileIndex()` that writes `data/file_index.json`, and `X4Application::__construct()` starts a session; the class is therefore not unit-testable. [brief]\n- `ImageIndexEntry` provides `syncLocation()`, `withKnownFieldsFrom()` (L186–L202, takes `date` from the new entry), `getDate()` (L218), `isModified()` (L233), `getProperties(): array<int|string,mixed>`, `getExtra()`; 590 of 3,208 stored entries carry unknown keys. [brief]\n- `ImageInfo::moveToFolder()` copies image and sidecar with `copyTo()` (plain `copy()`; on this Windows setup a copy of a file dated 30 days back came out dated today). [brief]\n- `AbstractPathInfo::getModifiedDate(): ?DateTime` (L384), `Microtime::createFromDate(DateTime)` (L231), `getISODate()` (L276). [brief]\n- Existing action constants: `ACTION_UPDATE_PATHS = 180901`, `ACTION_SKIP_NO_CHECKPOINT = 180902`, `ACTION_IMAGE_INDEXED = 180903`, `ACTION_SKIP_NO_DATE = 180904`. [brief]\n- The settings hash falls back to the image ID when a mandatory value (including checkpoint) is empty, so the 2 structured files with an empty checkpoint never pair as upscales by accident. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ImageAnalyzerTest` runs without `OrganizerApp` and without reading or writing `data/`; tests that need files use a unique folder under `sys_get_temp_dir()` removed in `tearDown()`, generate PNGs with GD, and call `Console::setEnabled(false)` in `setUp()` and `Console::setEnabled(true)` in `tearDown()`.",
+      "met": true
+    },
+    {
+      "criterion": "A generated PNG plus a legacy fixture yields a new `ImageIndexEntry` whose bag equals the fixture's `.expected-bag.json` plus the file-name fallbacks, with the sidecar's checkpoint and an `ACTION_IMAGE_INDEXED` success; the legacy date still comes from the sidecar key even when a stored entry exists.",
+      "met": true
+    },
+    {
+      "criterion": "A PNG named like `x-seed1-nr1_00001_.png` (modification time fixed with `touch()`) plus a structured fixture and no stored entry yields the checkpoint `model.prettyName`, a date equal to the PNG modification time, and `flowType`, `workflowVersion` and `isPreview` in the bag with no `flowVersion` key.",
+      "met": true
+    },
+    {
+      "criterion": "A stored unmodified entry with date `2026-01-01` for a structured PNG whose modification time differs keeps `2026-01-01` after re-analysis; `structured-v31-early.json` is indexed with an empty checkpoint, not skipped.",
+      "met": true
+    },
+    {
+      "criterion": "A stored `modified` entry whose image moved gets the new image path, sidecar path and folder name, one `ACTION_UPDATE_PATHS` notice, and keeps its label, favorite flag and properties even though the sidecar differs; with the same location nothing is added to the results and the entry is untouched.",
+      "met": true
+    },
+    {
+      "criterion": "A stored unmodified entry with unknown extra keys (for example `forGallery`) is replaced with fresh known fields and keeps every unknown key, in order.",
+      "met": true
+    },
+    {
+      "criterion": "A legacy sidecar without a model name gives an `ACTION_SKIP_NO_CHECKPOINT` warning and leaves the index unchanged; a stub format whose `parse()` throws `MetadataException::ERROR_INVALID_STRUCTURE` gives an `ACTION_SKIP_INVALID_SIDECAR` (180906) warning and leaves the index unchanged; neither warning contains sidecar content, only the image file name.",
+      "met": true
+    },
+    {
+      "criterion": "A path to a missing image throws `OrganizerException::ERROR_CANNOT_HASH_IMAGE_FILE`, with the `hash_file()` warning absorbed by a temporary error handler.",
+      "met": true
+    },
+    {
+      "criterion": "`completeProperties()` gives test number 3, test name `castle`, seed 99 and batch number 2 for `3-castle-seed99-2.png`, lets values already in the bag win, gives an empty test name for a name without a `seed` part, and sets the folder name from the parent folder.",
+      "met": true
+    },
+    {
+      "criterion": "`testUpscaleFlagCharacterisation` pins the current behavior: `upscaleFactor` in the bag marks the image upscaled, a dimension of 2000 px or more marks it upscaled, and a file name containing \"upscale\" alone does not; its docblock names this plan and the future fix as the trigger for updating the test.",
+      "met": true
+    },
+    {
+      "criterion": "`ImageIndexer` declares `ACTION_SKIP_UNRECOGNIZED_SIDECAR = 180905` and `ACTION_SKIP_INVALID_SIDECAR = 180906`, and the existing codes 180901–180903 keep their meaning.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:26:10Z",
+      "completed_at": "2026-10-07T13:30:38Z",
+      "duration_ms": 268000,
+      "summary": [
+        "Added ImageAnalyzer (analyze(), completeProperties()) carrying the per-image logic of ImageIndexer::analyzeImage() on top of ResolvedSidecar and the format parse(), independent of OrganizerApp and data/.",
+        "Added ACTION_SKIP_UNRECOGNIZED_SIDECAR (180905) and ACTION_SKIP_INVALID_SIDECAR (180906) to ImageIndexer; 180904 stays unassigned; the old analyzeImage() is untouched until WP-010.",
+        "Added ImageAnalyzerTest with generated PNGs, temp folders removed in tearDown() and Console disabled."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageAnalyzer.php",
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageAnalyzerTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 151,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:30:38Z",
+          "note": "Folder name derived via basename(dirname(path)) rather than FileInfo::getFolder()->getName(), since FolderInfo rejects names that look like file names (e.g. `SD1.5`); identical result for other folders.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:30:38Z",
+          "note": "Reversed str_contains('upscale', $baseName) kept verbatim for byte-identical legacy indexing; pinned by testUpscaleFlagCharacterisation. Fixing it needs its own plan.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:30:38Z",
+          "note": "analyzeImage(), parseText() and resolveCheckpoint() now duplicate ImageAnalyzer/LegacySidecarFormat logic until WP-010 removes them; ACTION_SKIP_NO_DATE (180904) is obsolete for the new path.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:30:38Z",
+          "note": "The PNG/temp-folder test helpers (createPng, resolveFixture, cleanup) in ImageAnalyzerTest could move to a shared test trait if later WPs need generated images.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:34:33Z",
+      "completed_at": "2026-10-07T13:35:41Z",
+      "duration_ms": 68000,
+      "summary": [
+        "composer dump-autoload, composer test (156 tests, 76287 assertions, no warnings) and composer analyze (level 9, no errors, no baseline) all pass.",
+        "Reviewed ImageAnalyzer::analyze() against the legacy ImageIndexer::analyzeImage(): hash, modified short-circuit, checkpoint skip, file-name fallbacks, upscale heuristics and date rule match; ACTION constants 180901-180906 verified.",
+        "Reviewed ImageAnalyzerTest: temp folders, GD PNGs, Console toggling, and the tests for every AC exist and assert what the criteria state.",
+        "Manual edge probes: folder named SD1.5 works; a corrupt PNG raises an uncaught ImageHelper_Exception (same as legacy); degenerate file names are handled like the legacy code."
+      ],
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:35:41Z",
+          "note": "A corrupt PNG raises an uncaught ImageHelper_Exception from getImageSize(); same as legacy, untested.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:35:41Z",
+          "note": "No test for the SD1.5 folder name or degenerate file names in completeProperties().",
+          "loc": "tests/ImageAnalyzerTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:37:38Z",
+      "completed_at": "2026-10-07T13:39:03Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Audited ImageAnalyzer.php, the ImageIndexer action constants and ImageAnalyzerTest.php across all 14 areas. No Critical, High or Medium findings in the changed code. Security sign-off: PASS.",
+        "ImageAnalyzer is not yet wired into ImageIndexer, adds no input source, and only hashes files, reads sidecar data via the already audited format classes and writes to the in-memory index. Messages carry only the image file name; exception text and sidecar content are kept out. The hash_file() error handler is scoped with finally. composer audit reports no advisories and no dependency was added.",
+        "One high-priority observation for WP-010: pre-existing unescaped echoes of checkpoint, test name, seed and folder name in ImageBrowser.php L591-596 (and ImageDetails.php L153/L166) become reachable from the structured sidecar's model.prettyName and image.seriesName once the analyzer is wired in. The sink is outside this WP's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageAnalyzer.php",
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageAnalyzerTest.php",
+          "src/ComfyUIOrganizer/Pages/ImageBrowser.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:39:03Z",
+          "note": "No verdict-affecting findings: all 14 audit areas swept; no Critical, High, or Medium issues identified in the changed files. Non-blocking observations were recorded separately (ImageBrowser output escaping ahead of WP-010, uncaught corrupt-PNG exception, unescaped file name in result messages, path in exception detail)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:39:18Z",
+      "completed_at": "2026-10-07T13:40:17Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Reviewed 3 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. ImageAnalyzer reproduces the legacy analyzeImage() order and rules (hash, modified short-circuit, checkpoint skip, file-name fallbacks, upscale heuristics, unknown-key retention) and adds the structured-sidecar date rule on a clean, constructor-injected seam. ImageAnalyzerTest (14 tests) passes and composer analyze reports no errors."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageAnalyzer.php",
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageAnalyzerTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 14,
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:40:17Z",
+          "note": "[documentation-forward] api-surface.md needs an ImageAnalyzer section (constructor, analyze(), static completeProperties()) and the new ImageIndexer constants ACTION_SKIP_UNRECOGNIZED_SIDECAR (180905) and ACTION_SKIP_INVALID_SIDECAR (180906); 180904 stays obsolete.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:40:17Z",
+          "note": "[documentation-forward] constraints.md: the reversed str_contains('upscale', $baseName) defect now lives in ImageAnalyzer (pinned by testUpscaleFlagCharacterisation), and the test practices (GD PNGs in a sys_get_temp_dir() folder, Console::setEnabled(false)) should be recorded.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "maintainability",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:40:17Z",
+          "note": "WP-010 must remove ImageIndexer::analyzeImage()/parseText() in the same change that wires ImageAnalyzer in, so the duplicated logic cannot drift. WP-010 or a follow-up must also escape checkpoint, testName, seed and folderName at output in ImageBrowser.php and ImageDetails.php (security handoff).",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:41:47Z",
+      "completed_at": "2026-10-07T13:43:56Z",
+      "duration_ms": 129000,
+      "summary": [
+        "Added the ImageAnalyzer section to api-surface.md (constructor, analyze() steps, static completeProperties()), the ImageIndexer action constants with values (180905, 180906; 180904 obsolete for the new path) and updated the metadata-module consumer note.",
+        "constraints.md: moved the upscale-by-name defect to cover ImageAnalyzer and its characterisation test, recorded the test practices (temp folder, GD PNGs, Console toggling), the duplicated-logic rule until WP-010, the folder-name derivation rule, the unsanitized-output rule and the corrupt-PNG gap.",
+        "data-flows.md, tech-stack.md and AGENTS.md updated for the analyzer; CTX context regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          "AGENTS.md",
+          "context.yaml",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:43:56Z",
+          "note": "After WP-010 wires ImageAnalyzer and MetadataRegistry into the indexer, rewrite the Indexing flow and remove the 'duplicate logic' and 'no consumer' statements in api-surface.md and constraints.md.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "high",
+          "timestamp": "2026-10-07T13:43:56Z",
+          "note": "Forwarded from security audit: ImageBrowser.php and ImageDetails.php echo checkpoint, test name, seed and folder name unescaped; recorded as a rule, to be fixed in WP-010 or a follow-up.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:43:56Z",
+  "last_updated": "2026-10-07T13:43:56Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:30:38Z",
+      "notes": [
+        "ImageAnalyzer is not yet wired into ImageIndexer; WP-010 replaces analyzeImage()/parseText()/resolveCheckpoint() and the loop.",
+        "Folder name uses basename(dirname(path)) instead of FileInfo::getFolder()->getName() (FolderInfo rejects names like `SD1.5`).",
+        "Docs stage: api-surface.md (ImageAnalyzer section), constraints.md (upscale-by-name defect now in ImageAnalyzer, test practices)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T13:35:41Z",
+      "notes": [
+        "All ACs verified; no defects. ImageAnalyzer is still not wired into ImageIndexer (WP-010).",
+        "Security stage: messages carry only the image file name, hash_file() warnings are suppressed via a scoped error handler. Corrupt PNG is an uncaught ImageHelper_Exception (pre-existing behavior)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:39:03Z",
+      "notes": [
+        "Security PASS. For WP-010 (wiring): ImageBrowser.php L591-596 and ImageDetails.php L153/L166 echo checkpoint, testName, seed and folderName unescaped; the structured sidecar's model.prettyName and image.seriesName reach them as free text. Escape at output (htmlspecialchars ENT_QUOTES|ENT_SUBSTITUTE) in WP-010 or a follow-up WP.",
+        "A corrupt PNG still aborts the whole run via an uncaught ImageHelper_Exception (pre-existing, availability only)."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:40:17Z",
+      "notes": [
+        "Review PASS, no blocking findings. Documentation: add ImageAnalyzer to api-surface.md, the new action constants, and move the upscale-by-name defect note and test practices in constraints.md.",
+        "WP-010: delete old analyzeImage()/parseText() with the wiring, and escape checkpoint/testName/seed/folderName at output in ImageBrowser.php and ImageDetails.php."
+      ]
+    }
+  ]
+}

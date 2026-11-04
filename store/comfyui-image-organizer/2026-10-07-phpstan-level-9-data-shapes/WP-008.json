@@ -1,0 +1,246 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Adapt `ImageIndexer` (index entries, interim sidecar read, hash guard)",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Make `ImageIndexer` hold an `ImageIndex`, replace the nested raw-array location sync with `syncLocation()`, add a minimal typed sidecar read with a pure `resolveCheckpoint()` rule, and guard the `hash_file()` `false` case.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageIndexer.php`\n- `tests/ImageIndexerTest.php` (new)\n\n**Deliverables:**\n- `private ImageIndex $images` replacing `private array $images`; `loadIndex()` keeps the backup copy and loads through `ImageIndex::load()`; the entry count and the final write use the index.\n- Modified-image branch uses `$entry->syncLocation($file, $sidecar, $folder)` and keeps the console and analysis-result messages and the `modified === true` short-circuit exactly.\n- New records are built with `new ImageIndexEntry(...)`; when the id is already stored (a re-analysed non-modified image), `$stored->withKnownFieldsFrom($new)` is stored so unknown keys survive.\n- Interim sidecar read: `$data[$date]` read into an `ArrayDataCollection` only after an `is_array` check; `custom_text` via `getString()`; raw `checkpoint` via `getKey('checkpoint')` passed to the new `public static resolveCheckpoint(mixed $sidecarValue, string $fallback): string`; `custom_text` parsed once and the result reused.\n- `hash_file()` returning `false` throws `OrganizerException` with `ERROR_CANNOT_HASH_IMAGE_FILE`; `string $id` receives only a verified string.\n- `ImageIndexerTest::testResolveCheckpoint` (data provider).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The sidecar rewrite is deliberately minimal and uses `getKey()` plus `resolveCheckpoint()` because `getStringN()` returns `null` for `''` and would change which images are indexed (`??` treats only `null` as absent). Re-analysis merges onto the stored entry so \"nothing is removed\" holds on every write path.\n\n**Rejected Approaches:**\n- `getStringN('checkpoint') ?? ...`: falls through on an empty string, unlike `$properties['checkpoint'] ?? ...`, and would change which images get skipped.\n- A lenient indexer load that reports and drops a non-array index entry (a `lenient` flag or second factory): today's `TypeError` already stops the indexer, so strictness is not a regression; a repair mode needs a user policy on dropping curated entries. Recorded in the plan under Out of Scope as a candidate follow-up.\n- Fixing the reversed `str_contains` upscale check: changes which images are flagged upscaled; needs its own plan (out of scope).\n\n**Notes:** Depends on WP-1 (`ERROR_CANNOT_HASH_IMAGE_FILE`) and WP-2. All edits to `ImageIndexer.php` are in this one WP. Overlap with the structured-sidecar plan (`docs/agents/plans/2026-10-07-structured-sidecar-metadata/plan.md`): that plan replaces the sidecar code and `analyzeImage()` with a `Metadata/` module; the edits here are orthogonal (index-entry access versus sidecar resolution). If that plan lands first, apply the index-entry changes to its refactored `analyzeImage()` and the interim sidecar read is not needed; if this plan lands first, that plan's Step 7 replaces the interim read and its Step 3 wording \"PHPStan level 6\" must become level 9. `ImageIndexer` needs the application bootstrap, so only the pure `resolveCheckpoint()` rule is unit-tested; the `hash_file()` failure branch has no automated test (guaranteed by level 9 and checked in review). Plan AC-10 post-run comparison, including that re-analysed entries keep `forGallery`, is Human Action 4 (user-owned, not part of this WP's acceptance). Documentation stage: `api-surface.md` `### ImageIndexer` section (new `resolveCheckpoint()`, `ImageIndex` property) and `data-flows.md` indexing flow.\n\n**Code Observations:**\n- `ImageIndexer.php` L23-24, L63-70 (`$images` and `loadIndex()` with backup), L113 (`count`), L119 (`putData`), L134-148 and L200-222 (sidecar reads, `parseText` twice), L157-186 (modified-image branch), L262-273 (record build) [brief].\n- `hash_file()` is typed `string|false` by PHPStan and raises `argument.type` at level 8 as well as 9 when passed to a `string` parameter [brief, unverified].\n- `ArrayDataCollection::getStringN()` L200-208 returns `null` for `''`; `getKey()` L165 returns the raw value or `null` [brief, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`resolveCheckpoint()` returns a non-empty string sidecar value unchanged, returns an explicitly empty string as `''` (no fallback), returns the fallback for an absent key, `null`, an int and an array, and returns `''` for an empty fallback; the test passes under `composer test`.",
+      "met": true
+    },
+    {
+      "criterion": "The \"already indexed and modified\" path updates only the image file, sidecar file and folder-name property through `syncLocation()`, and its console and result messages are textually unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "For an already stored, non-modified image the stored entry is replaced with `withKnownFieldsFrom($new)`, so an unknown key such as `forGallery` on the stored entry survives re-analysis (verified in code review).",
+      "met": true
+    },
+    {
+      "criterion": "`loadIndex()` still copies `images.json` into `data/backup/` before loading, a non-array entry surfaces `ERROR_INVALID_INDEX_ENTRY` rather than a `TypeError`, and the entry count and the final write use the `ImageIndex` (no raw-array access to the index remains).",
+      "met": true
+    },
+    {
+      "criterion": "`hash_file()` is not cast or ignored: its `false` result throws `OrganizerException` with `ERROR_CANNOT_HASH_IMAGE_FILE`, and `parseText($text)` is called once per sidecar.",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in `ImageIndexer.php` (the former L67, 179, 181, 204, 205, 207, 221 findings are gone) and `ImageIndexerTest.php`, with no `@phpstan-ignore` and no `@var` override.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:44:32Z",
+      "completed_at": "2026-10-07T10:45:53Z",
+      "duration_ms": 81000,
+      "summary": [
+        "ImageIndexer now holds an ImageIndex: loads via ImageIndex::load() after the backup copy, counts and saves through the index.",
+        "Modified branch uses syncLocation() with unchanged messages; new records are ImageIndexEntry objects merged onto a stored entry via withKnownFieldsFrom().",
+        "Interim typed sidecar read with is_array guard, getKey() plus new static resolveCheckpoint(); custom_text parsed once; hash_file() false throws ERROR_CANNOT_HASH_IMAGE_FILE.",
+        "Added ImageIndexerTest::testResolveCheckpoint. composer test passes; PHPStan level 9 reports nothing in ImageIndexer.php or ImageIndexerTest.php."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageIndexerTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:45:53Z",
+          "note": "Pre-existing: str_contains('upscale', $baseName) has reversed arguments (out of scope per plan); $testName may be undefined when no 'seed' part exists. hash_file() failure branch and modified-path messages have no automated test (indexer needs app bootstrap).",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:45:53Z",
+          "note": "loadIndex() now copies the backup before loading, so a backup exists even when the index has an invalid entry and load throws. The empty($checkpoint) skip check is kept to preserve behaviour for '0'.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:46:55Z",
+      "completed_at": "2026-10-07T10:47:53Z",
+      "duration_ms": 58000,
+      "summary": [
+        "composer test: 52 tests pass. PHPStan level 9: no findings in ImageIndexer.php or ImageIndexerTest.php; no phpstan-ignore or @var overrides.",
+        "Code diff verified: ImageIndex held and used for load/count/save with backup copy before load; modified branch uses syncLocation() with unchanged messages; new entry merged via withKnownFieldsFrom() for stored entries; hash_file() false throws ERROR_CANNOT_HASH_IMAGE_FILE; parseText() called once.",
+        "Manual edge runs: syncLocation() location-only update and no-op false; withKnownFieldsFrom() keeps forGallery/unknown keys; resolveCheckpoint() handles '', 0, false, '0', null, int, array. ImageIndexTest covers ERROR_INVALID_INDEX_ENTRY.",
+        "Untested paths: modified-branch messages, hash failure branch and merge in analyzeImage() (need app bootstrap)."
+      ],
+      "metrics": {
+        "tests_passed": 52,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:47:44Z",
+          "note": "Only resolveCheckpoint() is unit-tested. The modified-path (syncLocation + messages), the hash_file() false branch, and the withKnownFieldsFrom() merge in analyzeImage() have no automated test because the indexer needs the app bootstrap. I verified syncLocation()/withKnownFieldsFrom() manually (forGallery and unknown keys survive; location-only update; unchanged location returns false). Consider extracting the merge/sync decision into a testable unit or adding a bootstrap-backed indexer test.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:47:44Z",
+          "note": "Behaviour deltas vs legacy, all minor: (1) newly indexed records are now written with explicit 'modified' and 'label' keys (legacy new records omitted them; ImageInfo reads them with defaults, so harmless but changes images.json shape); (2) a non-string sidecar 'checkpoint' (e.g. int) now falls back to the custom_text model name instead of being stored raw; (3) a non-string custom_text is stringified via getString() rather than passed to parseText() as-is.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:01:19Z",
+      "completed_at": "2026-10-07T11:01:41Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Audited 2 files across all 14 areas. The sidecar is read with an is_array guard and typed accessors, a failed hash_file() now throws instead of continuing, and a non-array index entry raises ERROR_INVALID_INDEX_ENTRY. No user-controlled input reaches a path, interpreter or network sink in the changed code, and there are no dependency changes. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageIndexerTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:01:41Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified.",
+          "loc": "WP-008"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:03:24Z",
+      "completed_at": "2026-10-07T11:03:48Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Reviewed 2 files. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward tagged. ImageIndexer correctly adopts ImageIndex, syncLocation(), withKnownFieldsFrom(), the hash guard and the pure resolveCheckpoint() rule; messages and behavior preserved. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageIndexerTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:03:48Z",
+          "note": "[documentation-forward] api-surface.md ImageIndexer: add public static resolveCheckpoint(mixed, string): string and note the ImageIndex-held state; data-flows.md indexing flow: backup copy before load, syncLocation() for modified images, withKnownFieldsFrom() merge for stored non-modified images, hash_file() failure throws ERROR_CANNOT_HASH_IMAGE_FILE, new records now carry explicit modified/label keys."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:03:48Z",
+          "note": "[documentation-forward] constraints.md: record the known defect str_contains('upscale', $baseName) with reversed arguments in ImageIndexer::analyzeImage()."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:07:36Z",
+      "completed_at": "2026-10-07T11:08:32Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Documented ImageIndexer changes (resolveCheckpoint, ImageIndex state, hash-failure error) in api-surface.md, rewrote the indexing flow in data-flows.md, added the unknown-key preservation rule to constraints.md, and fixed stale 'not yet used' statements for ImageIndex/ImageIndexEntry. CTX output regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:08:32Z",
+          "note": "ImageIndexEntry/ImageIndex sections claimed they were unused by ImageInfo/ImageCollection/ImageIndexer; updated to reflect current usage.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:08:32Z",
+          "note": "Reviewer documentation-forward items addressed: resolveCheckpoint and hash-failure error in api-surface.md; indexing flow in data-flows.md; unknown-key preservation rule in constraints.md. The reversed str_contains defect was already recorded in constraints.md."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T11:08:32Z",
+  "last_updated": "2026-10-07T11:08:32Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:45:53Z",
+      "notes": [
+        "Only the pure resolveCheckpoint() rule is unit-tested. Review items: modified branch via syncLocation(), withKnownFieldsFrom() merge for stored non-modified entries, hash_file() guard. Remaining PHPStan finding in ImageCollection.php:143 (fromSerialized) belongs to WP-4. Documentation: api-surface.md ImageIndexer (resolveCheckpoint, ImageIndex property) and data-flows.md indexing flow."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T10:47:53Z",
+      "notes": [
+        "Remaining PHPStan findings are only in ImageCollection.php (WP-4 scope, including the fromSerialized() caller at L143). New index records now carry explicit modified/label keys. Documentation: api-surface.md ImageIndexer (resolveCheckpoint, ImageIndex property) and data-flows.md indexing flow."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T11:01:41Z",
+      "notes": [
+        "No new attack surface: the indexer is a local CLI/console flow operating on local files; the hash_file() false guard and typed sidecar read tighten input handling.",
+        "Non-blocking: untrusted sidecar metadata is stored verbatim, so escaping must remain at the output layer."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T11:03:48Z",
+      "notes": [
+        "Review PASS, 0 blocking. Documentation: ImageIndexer api-surface/data-flows updates and the reversed str_contains known defect in constraints.md."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,257 @@
+{
+  "work_package_id": "WP-004",
+  "title": "LoRA model type and nested-shape support",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Add `LoRAModel`, rework `LoRA` to a list of models with a `fromJSONEntry()` factory that reads both the nested `models` shape and the flat shape, and migrate the consumers (`LoRAsCollection`, `LoRABucket`, `PathFixer::buildFileIndex()`).\n\n**Scope:**\n- `src/ComfyUIOrganizer/LoRAs/LoRAModel.php` (new)\n- `src/ComfyUIOrganizer/LoRAs/LoRA.php`\n- `src/ComfyUIOrganizer/LoRAs/LoRAsCollection.php`\n- `src/ComfyUIOrganizer/LoRAs/LoRABucket.php`\n- `src/ComfyUIOrganizer/Workflows/PathFixer.php` (`buildFileIndex()` only)\n- `README.md` (LoRA path-fixing section only)\n- `tests/LoRAs/LoRATest.php` (new)\n- `composer dump-autoload` (classmap)\n\n**Deliverables:**\n- `LoRAModel` (read-only): `getModelName()`, `getSource()`, `getFile()`, `getTriggerWords(): string[]`, `getNotes()`, `getWeight()`; model-level `KEY_*` constants move here from `LoRA`.\n- `LoRA` with constructor `(string $id, string $label, string $category, LoRAModel[] $models)`, static `fromJSONEntry(string $id, mixed $entry): LoRA` (throws `ERROR_INVALID_LORA_ENTRY` for a non-array entry; nested `models` object gives one `LoRAModel` per key; flat shape gives one model named from the flat `model` value), `getModels()`, `getFiles()`, `getModelNames()`, and aggregate `getSource()`, `getTriggerWords()` (de-duplicated union, first-seen order), `getNotes()`, `getWeight()`, `getLabelLinkedSource()`, `getTriggerWordsFlattened()`.\n- `LoRAsCollection::loadDataFile()` registers `LoRA::fromJSONEntry((string)$loraID, $loraData)`.\n- `LoRABucket::getModels()` and `getByModel()` use `getModelNames()`.\n- `PathFixer::buildFileIndex()` iterates `getFiles()` per LoRA, adds every non-empty file to the known-file map and keeps the \"has no file specified\" warning for a LoRA with none.\n- `LoRATest` cases from the Test Plan.\n- Documentation stage: `README.md` LoRA path-fixing section (L116-L135) documents both supported shapes; `api-surface.md` and `data-flows.md` entries for the LoRA changes.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The nested shape is the shipped data format (all 72 entries of the tracked file), so the DTO normalizes it instead of keeping flat getters that return empty values; a LoRA stays one record with a list of models because LoRA IDs are unique and double as property-bag keys in `images.json`. This also resolves the \"LoRA data shape\" known gap that `constraints.md` requires be resolved before changing LoRA reading.\n\n**Rejected Approaches:**\n- `LoRAData` + `LoRAModelData` + a delegating `LoRA`: `LoRAData` exposed the same four things as `LoRA` and had no consumer; a facade over a facade added a class and a constructor change. The factory matches `ImageInfo::fromSerialized()`.\n- One `LoRA` record per (LoRA, model) pair: breaks ID uniqueness and the ID-as-bag-key contract with `images.json`.\n- Removing the unused `LoRABucket::getByModel*()` methods: outside the blast radius; they are adapted instead.\n\n**Notes:** Indivisible by design: the `LoRA` constructor change breaks `LoRAsCollection`, `LoRABucket` and `PathFixer::buildFileIndex()` at once, so the consumers migrate in the same WP. Overlap: `PathFixer.php` is also edited by WP-8 (`fixPaths()`); this WP touches only `buildFileIndex()` and WP-8 only `fixPaths()` (the Sequencer should order the two, or they must merge cleanly). `LoRA` throws `ERROR_INVALID_LORA_ENTRY` (defined in WP-1). Multi-model aggregation is a presentation choice (first non-empty source, union of trigger words) that is easy to change in `LoRA` alone; SDXL and FLUX trigger words may legitimately differ. LoRA IDs must stay unique across all files under `data/loras/`. `data/loras/nsfw.json` (untracked, flat shape, 12 entries, no ID overlap with `loras.json`) must still load. Plan AC-11's removal of the known gap in `constraints.md` is owned by WP-10. Human Action 2 verifies the overview in the browser.\n\n**Code Observations:**\n- `LoRAsCollection.php` L70-75 constructs `new LoRA((string)$loraID, $loraData)`; `LoRA.php` L11-32 reads flat keys only [brief].\n- `LoRABucket.php` L26-40 and L67-90: `getModels()` and `getByModel()` call `LoRA::getModel()`; `getByModel()` / `getByModelAsBucket()` have no callers in `src/` [brief].\n- `LoRAOverviewPage.php` L100-115 uses `getID`, `getLabelLinkedSource`, `getCategory`, `getTriggerWordsFlattened` [brief].\n- `PathFixer::buildFileIndex()` L56-66 calls `LoRA::getFile()` and warns when empty [brief].\n- `loras.json`: 72 nested entries, 12 with two models; 68 have a model with both file and source; `cyberSteamPunk`, `steamPunkMagic`, `snowyLandscapes` have an empty file, `vampireFangs` an empty source [brief].\n- Nothing under `LoRAs/` writes; LoRA definition files are read-only for the app [brief, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`LoRA::fromJSONEntry()` on a two-model nested entry yields two `LoRAModel` via `getModels()` with their own `file`, `source` and `triggerWords`; on a flat entry it yields one model named from `model`; an entry with only `label` yields no errors and empty getters.",
+      "met": true
+    },
+    {
+      "criterion": "For every entry of the tracked `data/loras/loras.json`, `getModels()` has one `LoRAModel` per raw `models` key and each model's `file`, `source` and `triggerWords` equal the raw JSON values; at least one entry exposes a non-empty `file` and `source`; the test has no hard-coded exception list (skipped when the file is absent).",
+      "met": true
+    },
+    {
+      "criterion": "`getTriggerWords()` returns the de-duplicated union across models in first-seen order; `getFiles()` skips models without a file; the overview source link uses the first model that has a source.",
+      "met": true
+    },
+    {
+      "criterion": "`LoRA::fromJSONEntry()` throws `OrganizerException` with `ERROR_INVALID_LORA_ENTRY` for a string, an int and `null` entry.",
+      "met": true
+    },
+    {
+      "criterion": "`PathFixer::buildFileIndex()` no longer warns \"has no file specified\" for an entry whose models carry a file, and still warns for an entry whose `file` is empty (at planning time `cyberSteamPunk`, `steamPunkMagic`, `snowyLandscapes`).",
+      "met": true
+    },
+    {
+      "criterion": "`LoRAsCollection::loadDataFile()` registers entries through `LoRA::fromJSONEntry((string)$loraID, $loraData)`; `LoRABucket::getModels()` and `getByModel()` use `getModelNames()`; `LoRABucket` and `LoRAOverviewPage` still compile and use no removed accessor (`getFile()`, `getModel()` no longer exist in `src/`).",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in `LoRAsCollection.php` (former L73 gone), `LoRA.php`, `LoRAModel.php`, `LoRABucket.php`, `PathFixer.php` `buildFileIndex()` and `LoRATest.php`; `composer test` passes; `LoRAModel` is listed in the regenerated Composer classmap after `composer dump-autoload`.",
+      "met": true
+    },
+    {
+      "criterion": "`README.md` documents both LoRA definition shapes in the LoRA path-fixing section.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:28:18Z",
+      "completed_at": "2026-10-07T10:30:25Z",
+      "duration_ms": 127000,
+      "summary": [
+        "Added LoRAModel and reworked LoRA to a model list with fromJSONEntry() reading the nested and flat shapes; migrated LoRAsCollection, LoRABucket and PathFixer::buildFileIndex().",
+        "Added LoRATest including a check against the tracked loras.json; documented both shapes in the README."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/LoRAs/LoRAModel.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRA.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRAsCollection.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRABucket.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "tests/LoRAs/LoRATest.php",
+          "README.md",
+          "vendor/composer/autoload_classmap.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:30:25Z",
+          "note": "getModelNames() skips empty names, so LoRAs without a model name no longer add '' to LoRABucket::getModels(); non-array entries under `models` become empty models to keep one model per raw key.",
+          "loc": "src/ComfyUIOrganizer/LoRAs/LoRA.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:30:25Z",
+          "note": "buildFileIndex(): LoRAs sharing a file name overwrite each other in the known-file map without a warning.",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:35:02Z",
+      "completed_at": "2026-10-07T10:36:09Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Build OK: composer test passes (44 tests), level 8 clean, level 9 reports no findings in any LoRA file or PathFixer buildFileIndex().",
+        "All 8 ACs verified: both shapes parsed, real data (84 LoRAs, 12 multi-model) loaded without error, consumers migrated, no removed accessors used in src/, LoRAModel in classmap, README documents both shapes.",
+        "Warning set from real data: cyberSteamPunk, snowyLandscapes, steamPunkMagic (as planned) plus realPussyPeach (uses unsupported `files` key; pre-existing data gap)."
+      ],
+      "metrics": {
+        "tests_passed": 44,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:35:59Z",
+          "note": "Probe of all 84 real LoRAs: PathFixer will warn 'no file specified' for cyberSteamPunk, snowyLandscapes, steamPunkMagic (as planned) and realPussyPeach, which uses a plural `files` array plus source_front/source_rear; neither LoRA::fromJSONEntry() nor LoRAModel reads `files`, so its two files are never used for path fixing. Not a regression (the old reader only knew `file`), but the data uses a shape the model does not support; consider supporting `files` or fixing the data.",
+          "loc": "data/loras/nsfw.json (realPussyPeach)"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:35:59Z",
+          "note": "Coverage gaps: no test for LoRABucket::getModels()/getByModel() (changed to getModelNames()), PathFixer::buildFileIndex() warning behaviour (both AC 5 outcomes verified only by probe/inspection), non-array `models` value, non-array model entry, or LoRAsCollection data-file loading (flat-shape file nsfw.json is not covered by testTrackedLoraFileMatchesRawJson, which asserts every entry has `models`). Probe confirmed malformed inputs (models=[], models='str', model='bad', scalar triggerWords) degrade without errors.",
+          "loc": "tests/LoRAs/LoRATest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:48:09Z",
+      "completed_at": "2026-10-07T10:48:55Z",
+      "duration_ms": 46000,
+      "summary": [
+        "Audited 7 files across all 14 areas. No Critical/High/Medium findings: LoRA data is read from local operator-owned JSON, type-validated at the boundary, rendered through attribute-escaping helpers, and never used to build filesystem paths; composer audit reports no advisories and no dependency changed. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/LoRAs/LoRAModel.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRA.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRAsCollection.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRABucket.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "src/ComfyUIOrganizer/Pages/LoRAOverviewPage.php",
+          "vendor/mistralys/application-utils-core/src/StringBuilder/StringBuilder.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:48:55Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three Low/Info observations recorded (href scheme allow-list, path-index key use, DTO boundary posture)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:52:33Z",
+      "completed_at": "2026-10-07T10:53:24Z",
+      "duration_ms": 51000,
+      "summary": [
+        "Reviewed 5 source files plus the test. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. composer test: 56 tests OK; level 9 reports nothing in LoRA files or PathFixer."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/LoRAs/LoRAModel.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRA.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRAsCollection.php",
+          "src/ComfyUIOrganizer/LoRAs/LoRABucket.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "tests/LoRAs/LoRATest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 56,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:53:24Z",
+          "note": "[documentation-forward] docs/agents/project-manifest: api-surface.md needs LoRAModel and the reworked LoRA (constructor, fromJSONEntry(), getModels(), getFiles(), getModelNames(), aggregate getters) and data-flows.md the LoRA loading and PathFixer::buildFileIndex() change; remove any now-fixed known defect from constraints.md.",
+          "loc": "docs/agents/project-manifest"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:53:24Z",
+          "note": "Not blocking: known-file collisions in PathFixer::buildFileIndex() overwrite silently; realPussyPeach's plural `files` key is unsupported (pre-existing data gap).",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:54:10Z",
+      "completed_at": "2026-10-07T10:55:29Z",
+      "duration_ms": 79000,
+      "summary": [
+        "Addressed the Reviewer's documentation-forward item: api-surface.md now documents LoRAModel and the reworked LoRA (constructor, fromJSONEntry(), model list and aggregate getters) and the LoRABucket changes; data-flows.md covers the two LoRA JSON shapes, fromJSONEntry() loading and PathFixer::buildFileIndex() using getFiles().",
+        "constraints.md: removed the fixed 'LoRA data shape' known defect, added the two-shape convention, and recorded the unsupported plural `files` key and silent file-name collisions as known gaps. The manifest README pointer was updated. The root README already documents both shapes (verified against the code).",
+        "CTX output regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/README.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:55:29Z",
+          "note": "constraints.md, tech-stack.md and AGENTS.md still say no tests exist and cite PHPStan level 8; left for the plan's final documentation work package.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:55:29Z",
+          "note": "The plural `files` key is unsupported in LoRA JSON; noted only in constraints.md.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T10:55:29Z",
+  "last_updated": "2026-10-07T10:55:29Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:30:25Z",
+      "notes": [
+        "Remaining level 9 findings in PathFixer.php (fixPaths, L131/L137) belong to the WorkflowData work package, not this one.",
+        "Level 8 analysis and the full PHPUnit suite pass; known gap removal in constraints.md and api-surface/data-flows updates are for the documentation stage / WP-10."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T10:36:09Z",
+      "notes": [
+        "All ACs met. Medium-priority data note: realPussyPeach in data/loras/nsfw.json uses an unsupported plural `files` key, so its files are not used by the path fixer (not a regression).",
+        "Coverage gaps: LoRABucket methods, PathFixer::buildFileIndex() and the flat-shape data file are not covered by automated tests."
+      ]
+    }
+  ]
+}

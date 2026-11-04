@@ -1,0 +1,266 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Legacy sidecar format",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Add `Formats/LegacySidecarFormat`, moving the `parseText()` and `resolveCheckpoint()` logic verbatim out of `ImageIndexer`'s behavior into a format class, and fix the `ImageProperties::KEY_VAE_NAME` constant value.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php` (new)\n- `src/ComfyUIOrganizer/ImageProperties.php` (only the `KEY_VAE_NAME` constant)\n- `tests/Metadata/LegacySidecarFormatTest.php` (new)\n\n**Deliverables:**\n- `LegacySidecarFormat` with ID `legacy`, priority 200, one candidate (`<png path without the .png extension>.json`), and `detect()` that reads the **first** top-level key: it must be a string whose value is an object, in a file that is neither structured-shaped (`image` + `prompt` + `sampler` objects) nor workflow-export-shaped (`nodes` + `links`); further top-level keys are ignored\n- `parse()` that returns the `parseText()` bag untouched from `getIndexProperties()`, fills the typed getters (model via a public static `resolveCheckpoint()` with the existing contract, `VAEName`, `clipNames`, `workflowVersion` → `FlowInfo::getVersion()`, `upscaleFactor` / `upscale_model` → `UpscaleInfo`, top-level `positive_prompt` / `negative_prompt` as prompt fallback, date from the key with `/` replaced by `-` via `Microtime::createFromString()`), returns `null` from `getLoRAs()`, returns the raw `clipNames` / `loraTriggers` strings or `null`, throws `MetadataException::ERROR_NO_MODEL_NAME` for an empty model name, and converts a `Microtime_Exception` from a non-date key into `MetadataException::ERROR_INVALID_STRUCTURE`\n- `ImageProperties::KEY_VAE_NAME` set to `'VAEName'`\n- `LegacySidecarFormatTest` with `testBagMatchesPreChangeParser` (data provider over `legacy-*.json` and their `.expected-bag.json`), `testSkipsWhenNoModelName`, `testNonDateFirstKeyThrowsInvalidStructure`, `testResolveCheckpoint` (the `checkpointProvider` data set copied from `tests/ImageIndexerTest.php`), `testTypedGettersFromLegacyData`, `testDetect`, and a candidate-path assertion\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Legacy logic is moved verbatim so legacy indexing stays byte-identical. Detection follows the indexer's first-key rule exactly, because two-key legacy sidecars are indexed today and must stay indexed; the shape exclusions are needed because a workflow export's first key (`config`) is also an object. `KEY_VAE_NAME` is fixed here because the legacy format reads the persisted key through that constant.\n\n**Rejected Approaches:** (a) Keeping `ACTION_SKIP_NO_DATE` and raising it from the legacy format: would make a format class know about indexer action codes (the condition is now part of `detect()`). (b) A detector requiring exactly one top-level key: breaks the six two-date-key `FluxTests/` sidecars that are indexed today.\n\n**Notes:** Depends on WP-001 (oracles and fixtures) and WP-002 (interface, base class, value objects). `ImageProperties.php` is also edited by WP-006 (flow keys, getters, `Closure` typing); the two edits are disjoint, but the Sequencer should order them. `ImageIndexer::parseText()` and `resolveCheckpoint()` stay in place in this WP; WP-010 removes them and deletes `tests/ImageIndexerTest.php`, so the `checkpointProvider` data set is copied here, not moved. Documentation (docs stage): `api-surface.md` (`LegacySidecarFormat`, `KEY_VAE_NAME`) and the format-specific bullets of \"Image identity and the sidecar contract\" in `constraints.md` rewritten per format (first-date-key detection, same-base-name pairing, `checkpoint` / `modelName` skip rule); the same files are touched by the docs stages of other WPs.\n\n**Code Observations:**\n- `ImageIndexer::analyzeImage()` takes the date from `key($data)` and wraps `$data[$date]` in an `ArrayDataCollection`; `resolveCheckpoint($properties->getKey('checkpoint'), $props['modelName'] ?? '')` returns a string sidecar value even when empty, anything else falls back. [brief]\n- `ImageProperties::KEY_VAE_NAME = 'vaeName'` while 711 legacy sidecars store `VAEName`; the constant is referenced nowhere else in `src/`. [brief]\n- A workflow export's first key `config` is an object, so the first-key rule must exclude the other two shapes; 3,445 of 3,450 PNG-paired `<base>.json` files are legacy-shaped. [brief]\n- Legacy `clipNames` is one string, not a list. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "For every `legacy-*.json` fixture, `getIndexProperties()` equals the fixture's `.expected-bag.json` produced by the pre-change parser, including `legacy-two-date-keys.json`, which is detected and parsed from its first date key.",
+      "met": true
+    },
+    {
+      "criterion": "`detect()` accepts date-keyed files, rejects `structured-*.json` and `workflow-export.json`, and rejects a file whose first top-level value is not an object.",
+      "met": true
+    },
+    {
+      "criterion": "`LegacySidecarFormat::resolveCheckpoint()` keeps the existing contract: a string `checkpoint` wins even when empty; `null`, int and array fall back to the model name; an empty fallback stays empty (`testResolveCheckpoint`).",
+      "met": true
+    },
+    {
+      "criterion": "A legacy sidecar with an empty resolved model name makes `parse()` throw `MetadataException::ERROR_NO_MODEL_NAME`; a sidecar whose first key is an object-valued non-date string (for example `\"Microtime\"`) is accepted by `detect()` and makes `parse()` throw `MetadataException::ERROR_INVALID_STRUCTURE`, not `Microtime_Exception`.",
+      "met": true
+    },
+    {
+      "criterion": "For legacy data `getLoRAs()` is `null`, `FlowInfo::getVersion()` equals `workflowVersion`, the date comes from the key, the prompts fall back to the top-level fields where `custom_text` has none, and `getClipNames()` is the raw `clipNames` string or `null`.",
+      "met": true
+    },
+    {
+      "criterion": "`getID()` is `legacy` and `getPriority()` is `200`; `getSidecarCandidates()` returns `<png path without .png>.json` and does not use `str_replace('.png', '.json', …)` on the full path.",
+      "met": true
+    },
+    {
+      "criterion": "`ImageProperties::KEY_VAE_NAME` equals `'VAEName'`.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:00:04Z",
+      "completed_at": "2026-10-07T13:03:30Z",
+      "duration_ms": 206000,
+      "summary": [
+        "Added Metadata/Formats/LegacySidecarFormat (ID legacy, priority 200): first-key detection with structured/workflow-export exclusions, parseText() and resolveCheckpoint() moved verbatim (public static), typed getters, NO_MODEL_NAME and INVALID_STRUCTURE (Microtime_Exception converted) errors.",
+        "Set ImageProperties::KEY_VAE_NAME to 'VAEName'.",
+        "Added LegacySidecarFormatTest; ImageIndexer left untouched (WP-010 removes its copies)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "src/ComfyUIOrganizer/ImageProperties.php",
+          "tests/Metadata/LegacySidecarFormatTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:03:30Z",
+          "note": "parse() keeps the indexer's `empty($modelName)` check, so a model literally named \"0\" is also treated as missing (verbatim behavior). A strict `=== ''` would be more precise but changes legacy indexing.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:03:30Z",
+          "note": "ImageProperties has no constants for 'workflowVersion', 'upscaleFactor', 'loraTriggers'; the format declares private constants. When WP-006 adds KEY_WORKFLOW_VERSION, replace the private duplicate.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:03:30Z",
+          "note": "ImageIndexer::parseText()/resolveCheckpoint() remain as duplicates of the format's copies until WP-010 removes them, per the WP notes; the copies can drift until then.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:03:30Z",
+          "note": "detect() and the shape checks treat a non-empty list value as 'not an object', since ArrayDataCollection::getData() cannot distinguish `{}` from `[]` (both accepted). Candidate path strips a trailing `.png` case-insensitively with preg_replace instead of str_replace on the whole path.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:06:47Z",
+      "completed_at": "2026-10-07T13:07:44Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Build: dump-autoload OK; composer test 119 tests / 76100 assertions pass, no warnings; PHPStan level 9 no errors.",
+        "All 8 ACs verified against code and tests (fixture bag equality, detect() accept/reject, resolveCheckpoint contract, NO_MODEL_NAME / INVALID_STRUCTURE conversion, typed getters, ID/priority/candidates, KEY_VAE_NAME='VAEName').",
+        "Differential check: LegacySidecarFormat::parseText() vs ImageIndexer::parseText() over 12 edge-case strings (unterminated backticks, extra colons, newlines, empty, '0') gave zero differences.",
+        "Edge cases: model '0' -> NO_MODEL_NAME (verbatim legacy quirk); invalid date -> ERROR_INVALID_STRUCTURE; int first key -> ERROR_INVALID_STRUCTURE; '.PNG' and '.png.d' paths yield correct candidates."
+      ],
+      "metrics": {
+        "tests_passed": 119,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:07:44Z",
+          "note": "Empty-string first key yields current time as date; '31/02/2025' rolls over to 2025-03-03. Untested, matches prior behavior.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:07:44Z",
+          "note": "No permanent test guards parseText() drift between the format and ImageIndexer until WP-010; no test for model named '0'.",
+          "loc": "tests/Metadata/LegacySidecarFormatTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:09:14Z",
+      "completed_at": "2026-10-07T13:09:50Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Audited 3 files (LegacySidecarFormat, BaseSidecarFormat, ImageProperties constant) across all 14 areas. The class is a pure parser with no file, network, command, SQL, deserialization or output sinks, and no dependency changes. Candidate path derives only from the resolved image path. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/ImageProperties.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:09:50Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three non-blocking observations recorded (output-encoding posture for WP-010 wiring, size-bound hardening, path-derivation info)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:10:34Z",
+      "completed_at": "2026-10-07T13:11:06Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Reviewed 3 files (LegacySidecarFormat, BaseSidecarFormat, ImageProperties constant) plus the test inventory. 0 Blocking, 0 Fix-Forward applied, 2 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/ImageProperties.php",
+          "tests/Metadata/LegacySidecarFormatTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:11:06Z",
+          "note": "[documentation-forward] api-surface.md must list LegacySidecarFormat (ID legacy, priority 200, public static resolveCheckpoint(), first-key detect semantics) and the corrected ImageProperties::KEY_VAE_NAME = 'VAEName'.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:11:06Z",
+          "note": "[documentation-forward] constraints.md should record that ImageIndexer::parseText()/resolveCheckpoint() are temporary duplicates of the format's copies until WP-010, that a model named \"0\" counts as missing (empty() parity), and that sidecar-derived strings are unsanitized and must be HTML-escaped at output.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:12:32Z",
+      "completed_at": "2026-10-07T13:14:09Z",
+      "duration_ms": 97000,
+      "summary": [
+        "api-surface.md: added LegacySidecarFormat (ID, priority, candidates, first-key detect, parse mapping, error codes, public static resolveCheckpoint), KEY_VAE_NAME = 'VAEName', and the indexer duplication note.",
+        "constraints.md: recorded the temporary parseText()/resolveCheckpoint() duplication until the indexer migration, the model '0' and first-key parity quirks, the output-escaping rule, and the updated Metadata dependency statement.",
+        "CTX regenerated; context.yaml tree exclusion fixed so Metadata/ appears in the folder structure."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "context.yaml",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:14:09Z",
+          "note": "Shared 'no resolver / nothing consumes ImageMetadata' statements in api-surface.md and constraints.md must be reworded when WP-004 and WP-005 land.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:14:09Z",
+          "note": "data-flows.md needs a rewrite when the indexer moves onto the metadata registry.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:14:09Z",
+  "last_updated": "2026-10-07T13:14:09Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:03:30Z",
+      "notes": [
+        "Tests: composer test (all green) and composer analyze (level 9, no findings). Only the typed getters listed in the WP are filled (model, VAE, clip names, lora triggers, prompts, date, flow version, upscale factor/model); seed/cfg/size etc. stay null for legacy. loraTriggers is read from the custom_text bag key `loraTriggers`. Docs stage: api-surface.md (LegacySidecarFormat, KEY_VAE_NAME) and constraints.md per WP notes."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:09:50Z",
+      "notes": [
+        "No blocking findings. Reminder for wiring (WP-010): sidecar-derived strings are unsanitized in ImageMetadata and must be HTML-escaped at output."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:11:06Z",
+      "notes": [
+        "No blocking findings. Documentation: add LegacySidecarFormat and KEY_VAE_NAME fix to api-surface.md; record the temporary parseText()/resolveCheckpoint() duplication with ImageIndexer (removed in WP-010) and the output-escaping reminder in constraints.md."
+      ]
+    }
+  ]
+}

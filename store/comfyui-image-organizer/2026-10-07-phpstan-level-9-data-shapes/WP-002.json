@@ -1,0 +1,233 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Image index DTOs (`ImageIndexEntry`, `ImageIndex`)",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Add the two round-trip DTO classes that own `data/images.json`: `ImageIndexEntry` (one record, with unknown-key passthrough, `syncLocation()` and `withKnownFieldsFrom()`) and `ImageIndex` (the id-keyed set with load/save). Includes their unit tests, including the real-data round trip.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageIndexEntry.php` (new)\n- `src/ComfyUIOrganizer/ImageIndex.php` (new)\n- `tests/ImageIndexEntryTest.php` (new)\n- `tests/ImageIndexTest.php` (new)\n- `composer dump-autoload` (classmap)\n\n**Deliverables:**\n- `ImageIndexEntry` with the constructor `(string $id, string $imageFile, string $sidecarFile, string $date, string $checkpoint, bool $upscaled, bool $modified, string $label, array{width:int,height:int} $imageSize, array<int|string,mixed> $properties, array<string,mixed> $extra = array())`, the read accessors, `fromArray()` (defaults `upscaled=false`, `modified=false`, `label=''`), `toArray()` (known keys in today's `ImageInfo::serialize()` order, then unknown keys), `syncLocation()` and `withKnownFieldsFrom()`; persisted keys reuse the `ImageInfo::KEY_*` constants.\n- `ImageIndex` with `fromArray()`, `load(JSONFile)`, `save(JSONFile)`, `get()`, `has()`, `set()`, `remove()`, `getEntries()`, `count()`; a non-array entry throws `OrganizerException` with `ERROR_INVALID_INDEX_ENTRY` naming the key.\n- Tests listed in the Test Plan for these two classes (`ImageIndexEntryTest`: defaults, key order and unknown keys, `withKnownFieldsFrom`, `syncLocation`; `ImageIndexTest`: non-array entry, set/get/remove/has, real-file round trip, save-merge preserves unknown keys).\n- Updated classmap (`composer dump-autoload`).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `ImageCollection` and `ImageIndexer` each hold `images.json` as an untyped array; one typed owner removes the duplication, makes a malformed file fail with a named exception where it is read, and gives the indexer's location-sync rule a unit-testable home. `images.json` is the user's curated data, so the DTO re-emits unknown keys and keeps them on the stored entry only.\n\n**Rejected Approaches:**\n- PHPDoc array shapes on `fromSerialized(array{...})`: checks nothing at runtime and invites the `@var` overrides `constraints.md` forbids.\n- Keeping raw arrays wrapped in `ArrayDataCollection` at each use: leaves raw arrays in two classes and no place for shape rules.\n- A closed schema that drops unknown keys: would erase the legacy `forGallery` on 590 entries and any unmodelled field.\n- `ImageInfo` carrying the unknown keys, or wrapping/mutating an `ImageIndexEntry`: mixes a storage concern into the domain record and leaks `forGallery` into the AJAX payload (against plan AC-03), or rewrites `ImageInfo`'s field storage, which the structured-sidecar plan also edits.\n- A new layer-named `Data/` folder, a central `Data/` folder or a new `Images/` folder: the root already holds the image-domain classes and their `KEY_*` constants; a new folder would add a `context.yaml` block or move existing classes. The DTOs stay in the root namespace.\n- An `ImageSize` class: two fields, no behaviour, one consumer; the array shape is precise enough.\n- An immutable `withLocation()` instead of the mutating `syncLocation()`: judged a marginal gain; the entry lives for one load-edit-save cycle (a recorded departure from the DTO idiom).\n\n**Notes:** This is the first WP to add tests; the conventions fixed by the structured-sidecar plan apply (tests mirror `src/`, namespace `Mistralys\\ComfyUIOrganizer\\Tests\\...`, PHP attributes for data providers never docblock annotations, no shared helper classes or traits because there is no `autoload-dev`, fixtures under `tests/fixtures/`, typed provider return shapes for level 9). Whichever plan lands first sets the convention; the other follows. Real-data tests read `data/images.json` through `__DIR__`-relative paths, read-only. `ImageIndex` throws `ERROR_INVALID_INDEX_ENTRY` (defined in WP-1). The `ImageInfo::KEY_*` constants are reused here; WP-3 removes the unused `KEY_FOR_GALLERY` and must not touch the other constants. Documentation stage: `api-surface.md` (root-namespace section) and `data-flows.md` (index loading) entries for these classes.\n\n**Code Observations:**\n- `data/images.json` has 3,208 entries keyed by id, no id mismatches, no non-array entries; `modified` missing on 889, `label` missing on 958, legacy `forGallery` on 590; property bag values are only `string` or `bool` [brief].\n- `ImageInfo::KEY_*` constants live in `ImageInfo.php` L26-39 and are used by `ImageIndexer` and `ImageCollection` [brief].\n- `ArrayDataCollection` provides typed getters `getString`, `getInt`, `getBool`, `getArray`, `getKey`, `keyExists` [brief].\n- `ImageIndexer` does `putData` then `resetImageCollection()`, so `ImageCollection` and `ImageIndexer` never share a live in-memory index [brief, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ImageIndexEntry::fromArray()` on an entry lacking `modified`, `label` and `upscaled` yields `false`, `''` and `false` without a PHP warning (`failOnWarning` is on).",
+      "met": true
+    },
+    {
+      "criterion": "`toArray()` emits id, imageFile, sidecarFile, date, checkpoint, upscaled, imageSize, modified, label, properties, followed by unknown keys such as `forGallery`.",
+      "met": true
+    },
+    {
+      "criterion": "Loading the real `data/images.json` through `ImageIndex` and writing it back through `toArray()` preserves every original key and value of every entry, adds only `modified`, `label` and `upscaled` defaults, and a second load-and-write cycle is identical to the first (test skipped when the file is absent).",
+      "met": true
+    },
+    {
+      "criterion": "A non-array entry in an `ImageIndex::fromArray()` input throws `OrganizerException` with code `ERROR_INVALID_INDEX_ENTRY`, never a `TypeError`.",
+      "met": true
+    },
+    {
+      "criterion": "`syncLocation()` returns `false` when image file, sidecar file and folder-name property are unchanged, returns `true` and updates only the changed value when one differs (including filling an empty stored folder name), and leaves `modified`, `label` and the other properties untouched.",
+      "met": true
+    },
+    {
+      "criterion": "`withKnownFieldsFrom()` returns a copy that takes every known field (including label, modified, properties) from the source and keeps the receiver's unknown keys; the receiver is not mutated; a simulated save (stored entry with `forGallery` merged with a changed image's entry, `set()`, `toArray()`) keeps `forGallery` and applies the changed fields.",
+      "met": true
+    },
+    {
+      "criterion": "`ImageIndex::load()` and `save()` read and write a `JSONFile` such that a load-then-save cycle on a temporary file reproduces the same content.",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in the two new classes and the two new test files; `composer test` passes.",
+      "met": true
+    },
+    {
+      "criterion": "`ImageIndex::set()` replaces the entry stored under the same id, `get()` and `has()` reflect it, `remove()` deletes it and `count()` follows; both classes are listed in the regenerated Composer classmap after `composer dump-autoload`; `ImageIndexEntry` persists its known keys through the `ImageInfo::KEY_*` constants, with no duplicated key string literals.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:24:51Z",
+      "completed_at": "2026-10-07T10:27:11Z",
+      "duration_ms": 140000,
+      "summary": [
+        "Added ImageIndexEntry (round-trip DTO with unknown-key passthrough, syncLocation, withKnownFieldsFrom) and ImageIndex (id-keyed set with load/save/toArray) in the root namespace, reusing the ImageInfo::KEY_* constants.",
+        "Added ImageIndexEntryTest and ImageIndexTest, including the real data/images.json round trip; regenerated the classmap."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexEntry.php",
+          "src/ComfyUIOrganizer/ImageIndex.php",
+          "tests/ImageIndexEntryTest.php",
+          "tests/ImageIndexTest.php",
+          "vendor/composer/autoload_classmap.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:27:11Z",
+          "note": "Added toArray() beyond the listed API; save() and the round-trip test need it.",
+          "loc": "src/ComfyUIOrganizer/ImageIndex.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:27:11Z",
+          "note": "syncLocation() uses one !== comparison for the folder name, which also covers missing, empty and non-string stored values.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexEntry.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:27:11Z",
+          "note": "First tests in the repo; they set the tests/ conventions (namespace Tests, final classes, private static fixtures, attribute data providers).",
+          "loc": "tests/"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:33:21Z",
+      "completed_at": "2026-10-07T10:34:16Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Build/runtime OK: composer test passes (44 tests, 72059 assertions), level 8 analysis clean.",
+        "Level 9 reports no findings in ImageIndex, ImageIndexEntry or their test files (remaining findings are only in ImageIndexer, scheduled for a later WP).",
+        "All 9 acceptance criteria verified by code and test review; classmap contains both classes; ERROR_INVALID_INDEX_ENTRY exists; ImageInfo::KEY_* constants reused.",
+        "Edge-case probe (empty input, empty entry, null entry, numeric ids, id/key mismatch, malformed size/properties) behaved leniently without TypeErrors; non-array entry throws OrganizerException."
+      ],
+      "metrics": {
+        "tests_passed": 44,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:34:07Z",
+          "note": "Probe: ImageIndex::fromArray() keys entries by the entry's own id, not the outer JSON key (['k'=>['id'=>'z']] is written back as 'z'). Numeric ids become int keys. Harmless for real data (round-trip test passes) but undocumented and untested; consider a test pinning this behaviour.",
+          "loc": "src/ComfyUIOrganizer/ImageIndex.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:34:07Z",
+          "note": "Malformed-field leniency is untested: missing id/imageSize, non-array properties and imageSize, and string 'false' for upscaled all silently coerce to defaults (e.g. '' / 0x0 / []/ false) via ArrayDataCollection. Add data-provider tests for these to lock the lenient behaviour. Also, toArray() uses array_merge, which renumbers integer-like unknown keys; not realistic for images.json but untested.",
+          "loc": "tests/ImageIndexEntryTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:40:54Z",
+      "completed_at": "2026-10-07T10:41:26Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Reviewed 4 files (ImageIndexEntry, ImageIndex and their tests). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. Clean DTO design with unknown-key passthrough, constants reused from ImageInfo, strict typing, and solid tests including a real-data round trip. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexEntry.php",
+          "src/ComfyUIOrganizer/ImageIndex.php",
+          "tests/ImageIndexEntryTest.php",
+          "tests/ImageIndexTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:41:26Z",
+          "note": "[documentation-forward] docs/agents/project-manifest/api-surface.md has no entry for the new ImageIndexEntry and ImageIndex classes; add their public signatures (fromArray/toArray/syncLocation/withKnownFieldsFrom, load/save/get/has/set/remove/getEntries/count) and note ERROR_INVALID_INDEX_ENTRY in constraints/data-flows as appropriate."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:41:26Z",
+          "note": "fromArray() re-keys by entry id (outer key ignored) and toArray() uses array_merge for extras; document and pin with a test (also reported in QA edge-case/coverage-gap).",
+          "loc": "src/ComfyUIOrganizer/ImageIndex.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:42:01Z",
+      "completed_at": "2026-10-07T10:42:58Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Added ImageIndexEntry and ImageIndex sections to docs/agents/project-manifest/api-surface.md (signatures, unknown-key passthrough, ERROR_INVALID_INDEX_ENTRY, re-keying by entry id, array_merge note), addressing the reviewer's documentation-forward item.",
+        "data-flows.md, constraints.md, tech-stack.md and AGENTS.md intentionally left unchanged: the flows do not use ImageIndex until WP-008/009, and the plan assigns the remaining manifest, README, changelog and AGENTS.md rewrites to WP-010."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:42:48Z",
+          "note": "api-surface.md now documents ImageIndexEntry/ImageIndex, flagged as not yet used by ImageInfo/ImageCollection/ImageIndexer. When WP-007/008/009 migrate those classes, remove that flag and update the ImageInfo (fromEntry/toEntry, KEY_FOR_GALLERY), ImageCollection and ImageIndexer sections.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:42:48Z",
+          "note": "constraints.md (\"No tests written yet\", `tests/` is empty), tech-stack.md (\"tests/ holds only a .gitkeep\") and AGENTS.md (\"no tests exist yet\") are already false: tests/ holds ImageIndexEntryTest, ImageIndexTest, SessionStateTest, LoRAs/ and Workflows/. Left for WP-010, which owns those rewrites per the plan.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:42:49Z",
+          "note": "data-flows.md still describes images.json as raw ImageInfo::serialize() output; deliberately unchanged because indexing and browsing do not load through ImageIndex until WP-008/009. Update then (unknown keys kept on the stored entry, merged on save).",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T10:42:58Z",
+  "last_updated": "2026-10-07T10:42:58Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:27:11Z",
+      "notes": [
+        "ImageInfo, ImageCollection and ImageIndexer are not yet migrated to the DTOs (later WPs); level 9 findings in ImageIndexer remain until then.",
+        "Level 8 analysis and the full PHPUnit suite pass."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T10:34:16Z",
+      "notes": [
+        "All ACs met. Low-priority observations: ImageIndex re-keys entries by their own id (not the outer JSON key); lenient coercion of malformed fields is untested; array_merge in toArray() would renumber integer-like unknown keys (unrealistic for real data).",
+        "ImageIndexer level 9 findings remain until the later migration WP."
+      ]
+    }
+  ]
+}

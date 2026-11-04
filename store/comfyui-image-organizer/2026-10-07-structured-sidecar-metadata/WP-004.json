@@ -1,0 +1,268 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Structured sidecar format",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Add `Formats/StructuredSidecarFormat`, which detects the `image` / `prompt` / `sampler` schema, parses it leniently into `ImageMetadata`, and maps it onto the existing property-bag keys plus the identity keys `flowType` and `isPreview`.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php` (new)\n- `tests/Metadata/StructuredSidecarFormatTest.php` (new)\n\n**Deliverables:**\n- `StructuredSidecarFormat` with ID `structured`, priority 100; `getSidecarCandidates()` strips a trailing `_<digits>_` from the PNG base name and returns `<stem>-meta.json` then `<stem>-meta_<digits>.json`; `detect()` requires `image`, `prompt` and `sampler` to be objects\n- `parse()` producing `getIndexProperties()` per the plan's mapping table: `testName`, `testNumber`, `imgBatchNr`, `seed`, `imgCFG` (rounded to 4 decimals), `imgWidth`, `imgHeight`, `promptPositive`, `promptNegative`, `sampler`, `samplerSteps`, `scheduler`, one key per LoRA ID (strength rounded to 4 decimals without trailing zeros; non-object entries such as `_collectedTriggerWords` ignored; IDs from array keys cast with `(string)`), `upscaleFactor` only when `upscale.isUpscaled === true`, `workflowVersion` from `flow.version` (omitted when null), `flowType` and `isPreview` from `flow` (each omitted when null); all values strings\n- Typed getters: model from `model.prettyName` (`null` when the section is missing), `FlowInfo`, `SamplerInfo` (including `previewSteps`, `refinerSteps`), `UpscaleInfo` (factor, steps, `calculatedFactor`, `isUpscaled`), `isEmbedFlow()` from `image.embedFlow`, `getLoRATriggers()` from top-level `loraTriggers` or `null`, per-LoRA `LoRAUsage` (strength, trigger words), `getLoRAs()` as `null` without a `loras` section and a list (empty when no entries) with one, `getDate()` `null`, `getRawData()`\n- `StructuredSidecarFormatTest` with the tests listed in the plan's Test Plan for this class: `testFluxV32Mapping`, `testFloatNoiseIsNormalized`, `testCollectedTriggerWordsEntryIgnored`, `testLoRAsNullWithoutLoRASection`, `testFlowVersionWrittenToWorkflowVersionKey`, `testEarlyV31WithoutModelAndTypeName`, `testNoFlowTypeName`, `testPreviewFlagAndSteps`, `testUpscaleFactorOnlyWhenUpscaled`, `testRawDataAndExtrasExposed`, `testSidecarCandidates`, `testDetect`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The format split follows the schema, not `flow.typeName`: FLUX and SDXL structured sidecars share their shape, and `typeName` is absent in 62 of 95 structured files, so `typeName` and `version` are data in `FlowInfo`. `flow.version` is written to the existing `workflowVersion` key because legacy and structured versions are one ascending series (legacy 1 and 28–30, structured 31 and 32). `upscaleFactor` is written only when `isUpscaled` is true because `factor` alone is the configured setting, not proof of upscaling.\n\n**Rejected Approaches:** (a) One parser class per `flow.typeName`: duplicates the same parsing and cannot classify the files without `typeName`. (b) One parser with `if/else` on shape: recreates the monolith. (c) A new `flowVersion` bag key with a fallback getter: keeps two keys for one concept and a permanent two-key reading rule. (d) Persisting no version for structured images: forces a sidecar scan for any future version filter. (e) Per-flow \"profile\" classes: deferred until a second `typeName` with divergent behavior exists.\n\n**Notes:** Depends on WP-001 (fixtures) and WP-002 (interface, base class, value objects). The registry test of discovery order (WP-005) needs both format classes. The date is deliberately `null` here; the date rule for structured images lives in `ImageAnalyzer` (WP-007). Documentation (docs stage): `api-surface.md` (`StructuredSidecarFormat`), `constraints.md` (structured bag mapping rules: rounding, `upscaleFactor` only when upscaled, `flow.version` stored under `workflowVersion`), shared with other WPs' docs stages.\n\n**Code Observations:**\n- Structured schema measured on 98 files: `image`, `prompt`, `sampler`, `upscale`, `loras` plus usually `flow` and `model`; `model.prettyName` in 93 of 95 `-meta.json`; `flow.typeName` in 33, `flow.version` in 35; the only `typeName` seen is `FLUX1`. [brief]\n- Floating-point noise appears in values (`cfg: 6.200000000000001`, `strength: 0.4000000000000001`). [brief]\n- `loras` is an object keyed by LoRA name with `strength`, `name`, `triggerWords`; 90 files carry a scalar `_collectedTriggerWords` key inside it; one carries `loraTriggers` inside it. [brief]\n- Stored `workflowVersion` values in `data/images.json`: `1` x688, `29` x567, `28` x238, `30` x170; structured values seen are 31 and 32. [brief]\n- Two early `-meta_NNNNN.json`-style sidecars carry `flow.version` 31, a top-level `loraTriggers` and no `model` section. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "On `structured-flux-v32.json` every row of the mapping table holds: `flowType` `FLUX1`, `workflowVersion` `32`, `isPreview` `false`, checkpoint (model name) `FLUX 1 DEV`, no `flowVersion` key, LoRA keys `faetastic` and `greg` with `0.3` and `0.4`.",
+      "met": true
+    },
+    {
+      "criterion": "Float noise is normalized for both CFG and LoRA strength: `6.200000000000001` → `6.2`, `0.4000000000000001` → `0.4`, `0.1 + 0.2` → `0.3`, `1.0` → `1`, integer `4` → `4`.",
+      "met": true
+    },
+    {
+      "criterion": "`upscaleFactor` appears in the bag for `structured-upscaled.json` and not for `structured-flux-v32.json` (factor 4, not upscaled); scalar `_collectedTriggerWords` and `loraTriggers` entries inside `loras` yield no `LoRAUsage` and no bag key.",
+      "met": true
+    },
+    {
+      "criterion": "`structured-v31-early.json`, `structured-no-flow-no-typename.json` and sidecars with a missing `model`, `flow`, `flow.typeName` or `flow.version` parse without a PHP warning (`failOnWarning` is on); the affected values are `null` and the bag has no `flowType` or `workflowVersion` key where the source is absent; `getLoRATriggers()` reads the top-level `loraTriggers` of the early fixture.",
+      "met": true
+    },
+    {
+      "criterion": "`getLoRAs()` is `null` without a `loras` section, `[]` for an empty `loras` object, and a list of `LoRAUsage` for entries; `flow.version` 32 and 31 appear as `workflowVersion` `'32'` / `'31'` in the bag and as `FlowInfo::getVersion()`.",
+      "met": true
+    },
+    {
+      "criterion": "The preview fixture sets `isPreview` true in the bag and exposes `previewSteps` / `refinerSteps`; `getRawData()`, `embedFlow`, upscale `calculatedFactor` and per-LoRA trigger words are exposed; `getDate()` is `null` for every structured fixture.",
+      "met": true
+    },
+    {
+      "criterion": "`getID()` is `structured` and `getPriority()` is `100`; `getSidecarCandidates()` maps `x-nr1_00001_.png` to `x-nr1-meta.json` then `x-nr1-meta_00001.json`, `x-nr1-preview_00001_.png` to `x-nr1-preview-meta.json`, and handles names without a counter.",
+      "met": true
+    },
+    {
+      "criterion": "`detect()` accepts the structured fixtures and rejects the legacy fixtures and `workflow-export.json`.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:03:35Z",
+      "completed_at": "2026-10-07T13:06:30Z",
+      "duration_ms": 175000,
+      "summary": [
+        "Added Metadata/Formats/StructuredSidecarFormat (ID structured, priority 100): schema detection, candidate mapping, lenient parse into ImageMetadata and the property bag per the mapping table.",
+        "Added StructuredSidecarFormatTest; shared isObjectSection() moved to BaseSidecarFormat."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "tests/Metadata/StructuredSidecarFormatTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:06:30Z",
+          "note": "Moved isObjectSection() from LegacySidecarFormat into BaseSidecarFormat (protected) so both formats share one definition of 'JSON object'; additive edit to a WP-002 file.",
+          "loc": "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:06:30Z",
+          "note": "getSidecarCandidates() uses dirname() instead of FileInfo::getFolder(): FolderInfo throws for a folder name that looks like a file name (e.g. 'SD1.5'). Other code using getFolder() on such image folders (ImageIndexer uses getFolder()->getName()) could hit the same exception.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:06:30Z",
+          "note": "Private key constants (imgWidth, imgHeight, upscaleFactor, workflowVersion, flowType, isPreview) duplicate names ImageProperties will gain in WP-006; switch to the ImageProperties constants then. Booleans are stored in the bag as 'true'/'false' strings, which ArrayDataCollection::getBool() reads correctly. LoRA keys are written first so a LoRA named like a core key cannot override it.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:06:30Z",
+          "note": "A LoRA ID colliding with a core bag key (for example a LoRA named 'seed') is silently dropped from the bag; the same ambiguity already exists in the legacy custom_text bag.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:07:49Z",
+      "completed_at": "2026-10-07T13:08:56Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Build: dump-autoload OK; composer test 119 tests / 76100 assertions pass, no warnings; PHPStan level 9 no errors.",
+        "All 9 ACs verified against code and the test suite (mapping table, float normalization, upscale/LoRA handling, lenient parsing without warnings, LoRA null/empty/list, preview/raw/embedFlow/date null, ID/priority/candidates, detect()).",
+        "Edge stress: wrong-typed scalars, wrong-typed sections, numeric/list LoRA keys, empty model, odd folder names and .PNG extension all parse without PHP warnings or exceptions; detect() rejects partial or list-shaped sections."
+      ],
+      "metrics": {
+        "tests_passed": 119,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:08:56Z",
+          "note": "normalizeFloat edge outputs: 1e-5 -> '0', -0.0 -> '-0', 1e20 -> '1.0E+20'. Unrealistic inputs.",
+          "loc": "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:08:56Z",
+          "note": "LoRA named like a core key leaks into the bag when the core value is absent (e.g. 'seed'); list-form loras gives IDs '0','1'.",
+          "loc": "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:08:56Z",
+          "note": "No tests for wrong-typed scalars or an 'SD1.5'-style folder in getSidecarCandidates().",
+          "loc": "tests/Metadata/StructuredSidecarFormatTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:09:54Z",
+      "completed_at": "2026-10-07T13:10:19Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Audited 3 files across all 14 areas. Pure parser with no file, network, command, SQL, deserialization or output sinks; candidate paths derive only from the resolved image path; lenient parsing never throws warnings on hostile types; no dependency changes. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:10:19Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:11:11Z",
+      "completed_at": "2026-10-07T13:11:35Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Reviewed StructuredSidecarFormat and BaseSidecarFormat. 0 Blocking, 0 Fix-Forward applied, 2 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "tests/Metadata/StructuredSidecarFormatTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:11:35Z",
+          "note": "[documentation-forward] constraints.md should document the structured bag mapping rules: LoRA keys are written first and core keys override them, booleans stored as 'true'/'false' strings, upscaleFactor only when isUpscaled === true, and that FileInfo::getFolder() is avoided in candidate derivation because it throws on names like 'SD1.5'.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:11:35Z",
+          "note": "[documentation-forward] api-surface.md must list StructuredSidecarFormat (ID structured, priority 100, candidate derivation, lenient parse) and the new protected BaseSidecarFormat::isObjectSection().",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:14:15Z",
+      "completed_at": "2026-10-07T13:15:10Z",
+      "duration_ms": 55000,
+      "summary": [
+        "api-surface.md: added StructuredSidecarFormat (ID, priority, candidate derivation, detect, lenient parse, bag mapping) and BaseSidecarFormat::isObjectSection().",
+        "constraints.md: recorded structured bag mapping rules, the getFolder() avoidance, the missing-model caller rule, isObjectSection() use, and the path/escaping caveats for folderName and filePrefix.",
+        "CTX regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:15:10Z",
+          "note": "The sidecar contract bullet describes only the legacy single-date-key format; update it when the registry (WP-005) lands.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:15:10Z",
+  "last_updated": "2026-10-07T13:15:10Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:06:30Z",
+      "notes": [
+        "composer test and composer analyze green. parse() never throws for missing model: getModelName() is null, and the skip rule belongs to ImageAnalyzer (WP-007, `getModelName() ?? ''`). getDate() is null. Bag values for isPreview are 'true'/'false'. Docs: api-surface.md (StructuredSidecarFormat) and constraints.md mapping rules."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:10:19Z",
+      "notes": [
+        "No blocking findings. Wiring (WP-010) must HTML-escape sidecar-derived strings and not use folderName/filePrefix for path construction."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:11:35Z",
+      "notes": [
+        "No blocking findings. Documentation: api-surface.md (StructuredSidecarFormat, isObjectSection) and constraints.md (bag mapping rules, getFolder() avoidance). WP-010 must HTML-escape sidecar strings and not use folderName/filePrefix for paths."
+      ]
+    }
+  ]
+}

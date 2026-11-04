@@ -1,0 +1,187 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Adapt `ImageInfo` to `ImageIndexEntry`",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Replace `ImageInfo::fromSerialized(mixed)` and `KEY_DEFAULTS` with a typed `fromEntry(ImageIndexEntry)`, add `toEntry()` (known fields only), keep `serialize()` as `toEntry()->toArray()`, and remove the unused `KEY_FOR_GALLERY`.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageInfo.php`\n- `tests/ImageInfoTest.php` (new)\n\n**Deliverables:**\n- `ImageInfo::fromEntry(ImageIndexEntry): ImageInfo` replacing `fromSerialized()`; `KEY_DEFAULTS` removed.\n- `ImageInfo::toEntry(): ImageIndexEntry` yielding known fields only.\n- `serialize()` implemented as `$this->toEntry()->toArray()`.\n- `KEY_FOR_GALLERY` constant removed.\n- `ImageInfoTest` (`testSerializeKeepsPayloadShape`, `testToEntryHasNoUnknownKeys`).\n\n**Estimated Complexity:** Low\n\n**Rationale:** Default filling moves into the entry, so the record takes a typed object instead of `mixed`. Unknown keys stay on the stored entry, so `serialize()` (the browser payload, an AJAX contract with `js/ImageBrowser.js`) keeps exactly today's key set.\n\n**Rejected Approaches:** `ImageInfo` carrying the unknown keys privately so `toEntry()` re-emits them: adds a third parallel field list, makes `serialize()` serve two audiences and leaks `forGallery` into the payload for 590 entries. `ImageInfo` wrapping and mutating an `ImageIndexEntry`: rewrites field storage in a file other plans also edit, disproportionate for a static-analysis plan.\n\n**Notes:** The `ImageInfo` constructor signature stays unchanged (the structured-sidecar plan's `ImageInfoMetadataTest` builds an `ImageInfo` through it). The structured-sidecar plan also edits `ImageInfo.php` (its Step 9, `getMetadata()`) in a different region; merge friction only. `fromSerialized()` has callers in `ImageCollection::registerItems()` (changed in WP-4); a caller left on the removed method would fail to run until WP-4 lands, so the Sequencer should order WP-4 immediately after this one. Depends on the WP-2 classes. Documentation stage: `api-surface.md` (`ImageInfo::fromEntry()/toEntry()`, removal of `KEY_FOR_GALLERY`).\n\n**Code Observations:**\n- `fromSerialized(mixed $entry)` at `ImageInfo.php` L370-392 fills `KEY_DEFAULTS` and calls the 10-argument constructor (L72-93); `serialize()` at L394-412 [brief].\n- `KEY_FOR_GALLERY` (L39) is referenced nowhere else in `src/` [brief].\n- `serialize()` is the AJAX payload in `Ajax/Methods/MoveImageMethod.php` L37 and `SetLabelMethod.php` L33 [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`fromEntry()` followed by `serialize()` returns exactly the legacy key set, key order, values and nested `imageSize` / `properties` for an ordinary entry, and omits `forGallery` for a legacy entry that carries it (the `MoveImageMethod` and `SetLabelMethod` payloads are unchanged).",
+      "met": true
+    },
+    {
+      "criterion": "`toEntry()->toArray()` of an `ImageInfo` built from an entry that carries an unknown key does not contain that key.",
+      "met": true
+    },
+    {
+      "criterion": "`fromSerialized`, `KEY_DEFAULTS` and `KEY_FOR_GALLERY` no longer exist in `src/` (grep), and no remaining caller references them within this WP's scope.",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in `ImageInfo.php` (the three former findings at L373, 374, 378 are gone) and in `ImageInfoTest.php`; `composer test` passes.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:43:23Z",
+      "completed_at": "2026-10-07T10:44:27Z",
+      "duration_ms": 64000,
+      "summary": [
+        "Replaced ImageInfo::fromSerialized()/KEY_DEFAULTS with typed fromEntry(ImageIndexEntry); added toEntry() (known fields only); serialize() now returns toEntry()->toArray(); removed ImageInfo::KEY_FOR_GALLERY (ImageProperties::KEY_FOR_GALLERY is a separate, used constant and untouched).",
+        "Added tests/ImageInfoTest.php with testSerializeKeepsPayloadShape and testToEntryHasNoUnknownKeys.",
+        "composer test passes; PHPStan level 9 reports nothing in ImageInfo.php or ImageInfoTest.php. The only remaining ImageInfo-related finding is the fromSerialized() caller in ImageCollection::registerItems(), which is WP-4's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageInfo.php",
+          "tests/ImageInfoTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "high",
+          "timestamp": "2026-10-07T10:44:27Z",
+          "note": "registerItems() (L143) still calls the removed ImageInfo::fromSerialized(); fails at runtime and in PHPStan until WP-4 lands. Out of scope by plan. Note: the WP's grep AC for KEY_FOR_GALLERY still matches ImageProperties::KEY_FOR_GALLERY, a different, in-use constant.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:44:27Z",
+          "note": "toEntry() builds a fresh ImageIndexEntry without extras, so serialize() omits legacy keys such as forGallery as the WP requires; stored extras stay on the index entry.",
+          "loc": "src/ComfyUIOrganizer/ImageInfo.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:46:07Z",
+      "completed_at": "2026-10-07T10:46:50Z",
+      "duration_ms": 43000,
+      "summary": [
+        "composer test: 52 tests, 72075 assertions, all pass.",
+        "PHPStan level 9: no findings in ImageInfo.php or ImageInfoTest.php; remaining findings are only in ImageCollection.php (WP-4 scope, incl. the fromSerialized() caller at L143).",
+        "Grep: fromSerialized only remains in ImageCollection.php (out of WP scope); KEY_DEFAULTS and ImageInfo::KEY_FOR_GALLERY are gone; ImageProperties::KEY_FOR_GALLERY is a separate, used constant.",
+        "Stress test on data/images.json: all 3208 entries (590 with extra keys) round-trip fromEntry()->serialize() with the legacy key set, order and values, and forGallery is omitted."
+      ],
+      "metrics": {
+        "tests_passed": 52,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "high",
+          "timestamp": "2026-10-07T10:46:43Z",
+          "note": "composer test passes (52 tests) while ImageCollection::registerItems() still calls the removed ImageInfo::fromSerialized() (L143, PHPStan staticMethod.notFound). No test exercises registerItems(), so the runtime break is invisible to the suite until WP-4 lands. A collection-load test would catch this class of break.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:46:43Z",
+          "note": "Verified against data/images.json: all 3208 entries (590 with unknown keys such as forGallery) round-trip fromEntry()->serialize() with legacy key set/order and values. ImageInfoTest covers only one ordinary entry with forGallery; edge cases (missing upscaled/modified, null label, missing imageSize, non-array properties) are only covered in ImageIndexEntryTest, not through ImageInfo.",
+          "loc": "tests/ImageInfoTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:53:30Z",
+      "completed_at": "2026-10-07T10:53:56Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Reviewed ImageInfo.php and ImageInfoTest.php. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. The remaining fromSerialized() caller in ImageCollection is the planned scope of a later WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageInfo.php",
+          "tests/ImageInfoTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 52,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:53:56Z",
+          "note": "[documentation-forward] api-surface.md: add ImageInfo::fromEntry(ImageIndexEntry) and toEntry(); remove fromSerialized() and ImageInfo::KEY_FOR_GALLERY (ImageProperties::KEY_FOR_GALLERY stays). Update data-flows.md if it describes index loading via fromSerialized().",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "debt",
+          "priority": "high",
+          "timestamp": "2026-10-07T10:53:56Z",
+          "note": "Not blocking this WP (planned scope of the ImageCollection WP): registerItems() L143 still calls the removed fromSerialized(), a runtime break until that WP lands; ordering must be preserved.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:55:35Z",
+      "completed_at": "2026-10-07T10:56:16Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Addressed the Reviewer's documentation-forward item: api-surface.md ImageInfo section now lists fromEntry(ImageIndexEntry) and toEntry(), describes serialize() as toEntry()->toArray(), and drops fromSerialized() and ImageInfo::KEY_FOR_GALLERY (ImageProperties::KEY_FOR_GALLERY kept). data-flows.md does not describe fromSerialized(), so no change was needed.",
+        "CTX output regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:56:16Z",
+          "note": "ImageCollection::registerItems() still calls the removed fromSerialized() until its work package lands; the ImageCollection description and the 'Not yet used by ImageCollection' note on the index class need a refresh then.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T10:56:16Z",
+  "last_updated": "2026-10-07T10:56:16Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:44:27Z",
+      "notes": [
+        "WP-4 must switch ImageCollection::registerItems() to ImageInfo::fromEntry() immediately; until then the app fails at runtime on that call. Documentation: api-surface.md needs ImageInfo::fromEntry()/toEntry() and removal of ImageInfo::KEY_FOR_GALLERY."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T10:46:50Z",
+      "notes": [
+        "ImageCollection::registerItems() still calls the removed ImageInfo::fromSerialized() (L143); the app fails at runtime there until WP-4 lands, and no test covers it. Documentation: api-surface.md needs ImageInfo::fromEntry()/toEntry() and removal of ImageInfo::KEY_FOR_GALLERY (ImageProperties::KEY_FOR_GALLERY stays)."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Adapt `ImageCollection` to `ImageIndex`",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Make `ImageCollection` hold an `ImageIndex` instead of a raw array, merge each changed image onto its stored entry on save, and read the `imageID` request parameter through a typed getter.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageCollection.php`\n\n**Deliverables:**\n- `private ImageIndex $index` replacing `private array $data`, loaded through `ImageIndex::load($dataFile)`.\n- `deleteImage()` uses `$index->remove($id)`.\n- `save()` takes the stored entry for each changed image, sets `$stored->withKnownFieldsFrom($image->toEntry())` (or the plain `toEntry()` result when the id is not yet stored), then calls `$index->save($this->dataFile)`.\n- `registerItems()` iterates `getEntries()` and calls `ImageInfo::fromEntry()`.\n- `getFromRequest()` reads the parameter with `->getString()` and keeps the `!empty($id)` guard.\n\n**Estimated Complexity:** Low\n\n**Rationale:** Unknown keys must never leave the index layer, so persistence stays inside the persistence classes; `->getString()` removes the `mixed` request read with no cast or ignore comment.\n\n**Notes:** Depends on WP-2 and WP-3. Plan AC-09 is verified after the run by the user (Human Action 6); the typed getter is the automated part. There is no unit test for `ImageCollection` (needs the application bootstrap); the save-merge rule is covered at entry level by WP-2's `testSaveMergePreservesUnknownKeys`. Persist only through `ImageCollection::save()` (`constraints.md`, \"Index integrity\").\n\n**Code Observations:**\n- `ImageCollection.php` L34-43 (`$data` loaded via `getData()`), L55-66 (`deleteImage()` raw loop), L72-81 (`save()`), L138-152 (`registerItems()`), L174-184 (`getFromRequest()` with `->setMD5()->get()`) [brief].\n- `RequestParam::getString(string $default='') : string` exists at `vendor/mistralys/application-utils/src/Request/RequestParam.php` L533 [brief, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ImageCollection.php` contains no raw-array access to the index (no `$entry['id']` style access, no `array $data` property); `registerItems()` uses `getEntries()` and `ImageInfo::fromEntry()`.",
+      "met": true
+    },
+    {
+      "criterion": "`save()` merges a changed image onto its stored entry via `withKnownFieldsFrom()` so an unknown key (such as `forGallery`) on the stored entry is retained after save, and persists only through `ImageIndex::save()`; the `modified` flag semantics and \"writes only changed entries\" behaviour are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`getFromRequest()` reads `imageID` with `->getString()`, still returns no image for an invalid or absent `imageID`, and still calls `idExists()` / `getByID()` for a valid one.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteImage()` removes the entry through `ImageIndex::remove()` and the removal is persisted by the following save.",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in `ImageCollection.php` (the former L59, L181, L182 findings are gone) and `composer test` passes.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:56:39Z",
+      "completed_at": "2026-10-07T10:57:23Z",
+      "duration_ms": 44000,
+      "summary": [
+        "ImageCollection now holds an ImageIndex loaded via ImageIndex::load(); deleteImage() uses ImageIndex::remove(); save() merges changed images onto the stored entry with withKnownFieldsFrom() (plain toEntry() for new ids) and persists via ImageIndex::save(); registerItems() iterates getEntries() with ImageInfo::fromEntry(); getFromRequest() reads imageID with ->getString().",
+        "Verified: PHPStan level 9 reports no errors; composer test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageCollection.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:57:23Z",
+          "note": "save() rewrites the whole index on every call even when no image changed; pre-existing behaviour kept. Skipping the write when nothing changed would cut I/O.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:57:23Z",
+          "note": "Kept setMD5() on the imageID param before getString(), preserving the existing validation of invalid ids.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:58:35Z",
+      "completed_at": "2026-10-07T10:59:50Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Build OK: composer test 56/56 pass, PHPStan level 9 reports no errors. Code inspection confirms ImageCollection holds an ImageIndex, delete/save/registerItems use the typed API, save merges via withKnownFieldsFrom.",
+        "Probes: real data/images.json (3208 entries) loads and round-trips with identical key order and unknown keys kept; getString() on imageID returns '' for absent/invalid and the id for a valid MD5. Low-priority observations recorded (default-key normalization on first save, no ImageCollection test)."
+      ],
+      "metrics": {
+        "tests_passed": 56,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:59:42Z",
+          "note": "Real data/images.json (3208 entries) loads and round-trips via ImageIndex with identical key order, all unknown keys (forGallery on 590 entries) kept. However save() now rewrites every entry through ImageIndexEntry, so 958 entries lacking `label` and 889 lacking `modified` gain explicit defaults (\"\" / false, same as legacy KEY_DEFAULTS) on the first save, and the first save after deploy produces a large diff. Benign normalization, not covered by a test.",
+          "loc": "src/ComfyUIOrganizer/ImageIndex.php / ImageCollection::save"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:59:42Z",
+          "note": "No automated test for ImageCollection (save-merge, deleteImage persistence, getFromRequest) because it needs the app bootstrap; ImageIndex::fromArray also now throws on a non-array entry where legacy code tolerated it (only reachable with a corrupted index). Consider injecting the index/data file in a test using a temp JSONFile.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:01:46Z",
+      "completed_at": "2026-10-07T11:02:09Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Audited 3 files across all 14 areas. The imageID request parameter keeps setMD5() validation before getString() and is only used for an in-memory lookup, so there is no path or injection reach. The index is persisted exclusively through ImageIndex::save(), unknown keys are preserved, and no deserialization or dependency changes were introduced. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageCollection.php",
+          "src/ComfyUIOrganizer/ImageIndex.php",
+          "src/ComfyUIOrganizer/ImageIndexEntry.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:02:09Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified.",
+          "loc": "WP-009"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:03:54Z",
+      "completed_at": "2026-10-07T11:04:15Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Reviewed 1 file. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. ImageCollection cleanly delegates persistence to ImageIndex, preserves unknown keys via withKnownFieldsFrom(), and keeps MD5 validation on the request read. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageCollection.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:04:15Z",
+          "note": "[documentation-forward] api-surface.md ImageCollection: document that it holds an ImageIndex, save() merges changed images via withKnownFieldsFrom(), and getFromRequest() uses getString(). data-flows.md: note that the first save after this change normalizes missing label/modified keys to defaults on legacy entries (large one-time diff in images.json)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:08:38Z",
+      "completed_at": "2026-10-07T11:09:17Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Documented ImageCollection's ImageIndex state, save-merge via withKnownFieldsFrom(), getString() request read and the one-time images.json normalization diff in api-surface.md and data-flows.md. CTX output regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:09:17Z",
+          "note": "data-flows.md did not describe that images.json is written through ImageIndex (every entry rewritten, defaults added to legacy entries); added. save() rewrites the whole file even when no image changed.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:09:17Z",
+          "note": "Reviewer documentation-forward items addressed: ImageCollection ImageIndex/save-merge/getFromRequest in api-surface.md; one-time images.json normalization diff in data-flows.md."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T11:09:17Z",
+  "last_updated": "2026-10-07T11:09:17Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:57:23Z",
+      "notes": [
+        "No unit test exists for ImageCollection (needs app bootstrap); save-merge covered at entry level by ImageIndexEntry tests. AC-09 (unknown keys retained in real data) is a post-run human check."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T10:59:50Z",
+      "notes": [
+        "All ACs met. Real images.json round-trips through ImageIndex with unknown keys retained. Note: first save normalizes missing label/modified keys to defaults on ~900 entries (benign). Human check AC-09 on real data after a run remains."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T11:02:09Z",
+      "notes": [
+        "No new attack surface: imageID stays MD5-validated and is only used as a lookup key in an in-memory collection; persistence goes through the typed ImageIndex.",
+        "Non-blocking: mutating AJAX methods have no CSRF/auth (local single-user tool); images.json is written non-atomically."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T11:04:15Z",
+      "notes": [
+        "Review PASS, 0 blocking. Documentation: ImageCollection api-surface/data-flows updates, including the one-time images.json normalization diff."
+      ]
+    }
+  ]
+}

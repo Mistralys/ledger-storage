@@ -1,0 +1,391 @@
+{
+  "work_package_id": "WP-005",
+  "title": "`WorkflowData` and `PathFixer::fixPaths()` migration",
+  "description": "**Plan Context:** Raise PHPStan from level 8 to level 9 by removing 21 `mixed`-into-typed-position findings, introducing typed DTOs at the JSON boundaries (image index, LoRA files, workflow files) and typed accessors for session and request reads.\n\n**Description:** Add the thin round-trip `WorkflowData` owner of a decoded ComfyUI workflow and make `PathFixer::fixPaths()` rewrite `LoraLoaderModelOnly` widget values through it instead of mutating the raw array by reference.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Workflows/WorkflowData.php` (new)\n- `src/ComfyUIOrganizer/Workflows/PathFixer.php` (`fixPaths()` only)\n- `tests/Workflows/WorkflowDataTest.php` (new)\n- `composer dump-autoload` (classmap)\n\n**Deliverables:**\n- `WorkflowData` with `fromArray()`, `hasNodes()`, `toArray()` and `rewriteFirstWidgetString(string $nodeType, Closure $resolver): int`; it holds the full decoded document so unknown keys, non-array node entries and node order survive `toArray()`.\n- `fixPaths()` builds `WorkflowData::fromArray($this->workflowFile->getData())`, returns early without a message when `hasNodes()` is false, calls `rewriteFirstWidgetString('LoraLoaderModelOnly', $this->resolvePath(...))`, treats a count of `0` as \"no changes\", and otherwise writes `toArray()` after the existing backup; backup step, \"No changes necessary\" notice and empty-object restoration (`flags`, `config`, `properties`) kept.\n- `WorkflowDataTest` cases from the Test Plan.\n- Documentation stage: `api-surface.md` (`WorkflowData`) and `data-flows.md` (path-fixing flow).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The ComfyUI schema is large, versioned and third-party, so the app models one intent (rewrite the first widget string of one node type) and keeps the whole document verbatim. The mutation lives inside the class that owns the document, so no node-view type and no PHP reference into the nested array is needed, which keeps the exact-round-trip guarantee robust on a ComfyUI-owned file.\n\n**Rejected Approaches:**\n- `WorkflowData` + `WorkflowNodeData` with a mutating `setWidgetString()`: needs a PHP reference into the nested array or an unspecified write-back, makes the round-trip guarantee fragile, and the node-view type served one consumer.\n- Inline `is_array` guards in `PathFixer`: clears the two findings but leaves the traversal untestable.\n- A fully typed workflow schema: third-party and changing; the app touches one node type.\n- Dependency injection into `PathFixer` (`OrganizerApp::create()`, `LoRAsCollection::getInstance()`): reaches well beyond the blast radius; `PathFixer` stays without automated tests and is covered by the `WorkflowData` tests plus Human Action 5.\n\n**Notes:** Overlap: `PathFixer.php` is also edited by WP-7 (`buildFileIndex()` only); this WP touches only `fixPaths()`. The Sequencer should order the two. `PathFixer` keeps rewriting only `LoraLoaderModelOnly` nodes, first widget value (`constraints.md`, \"Workflows and LoRA files\"). Plan AC-07's `PathFixer` part is verified by the user after the run (Human Action 5).\n\n**Code Observations:**\n- `PathFixer.php` L117-175: `fixPaths()` reads `getData()`, returns early when `nodes` is not an array, iterates `foreach($data['nodes'] as &$node)` by reference, handles only `LoraLoaderModelOnly`, requires non-empty `widgets_values`, replaces index 0 with `resolvePath()`; on change creates a backup, `putData($data)`, then string-replaces `\"flags\":[]`, `\"config\":[]`, `\"properties\":[]` with `{}` [brief].\n- `putData` callers in `src/` are `ImageCollection::save()`, `ImageIndexer` and `PathFixer::fixPaths()` [brief, unverified].\n- `PathFixer` reaches `OrganizerApp::create()` and `LoRAsCollection::getInstance()` statically, so it cannot be unit-tested without the bootstrap [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`WorkflowData::fromArray($x)->toArray()` equals `$x` exactly for a workflow with unknown keys, a non-array node entry, empty `flags` / `config` / `properties` arrays and a non-default node order.",
+      "met": true
+    },
+    {
+      "criterion": "`rewriteFirstWidgetString()` skips nodes with missing `widgets_values`, an empty list, a non-string first value, an empty-string first value or no string `type`, counting them as `0`; for a matching node it passes the string first value to the resolver and replaces it; it returns the number of values that changed (a resolver returning the same value counts as unchanged).",
+      "met": true
+    },
+    {
+      "criterion": "`rewriteFirstWidgetString()` changes only the first widget value of nodes of the given type; other node types, other widget values and node keys are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`fixPaths()` contains no by-reference loop over the decoded array and no raw-array offset access on `mixed`; it returns early without a message when `hasNodes()` is false, treats a returned count of `0` as \"No changes necessary\" (no backup, no write), still rewrites only `LoraLoaderModelOnly` nodes, still creates the `.json.bak.<timestamp>` backup before writing, and still restores `{}` for the empty `flags`, `config`, `properties`.",
+      "met": true
+    },
+    {
+      "criterion": "`php vendor/bin/phpstan analyse --level=9` reports no findings in `WorkflowData.php`, `PathFixer.php` `fixPaths()` (former L129, L135 gone) and `WorkflowDataTest.php`; `composer test` passes; `WorkflowData` is listed in the regenerated Composer classmap after `composer dump-autoload`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:30:32Z",
+      "completed_at": "2026-10-07T10:31:46Z",
+      "duration_ms": 74000,
+      "summary": [
+        "Added WorkflowData (verbatim document owner with rewriteFirstWidgetString) and migrated PathFixer::fixPaths() to it, keeping backup, no-change notice and empty-object restoration.",
+        "Added WorkflowDataTest; level 9 reports nothing for WorkflowData.php, PathFixer.php and the test."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Workflows/WorkflowData.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "tests/Workflows/WorkflowDataTest.php",
+          "vendor/composer/autoload_classmap.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:31:46Z",
+          "note": "Non-empty-string check replaces empty(); the string '0' now reaches the resolver (irrelevant for file paths).",
+          "loc": "src/ComfyUIOrganizer/Workflows/WorkflowData.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:31:46Z",
+          "note": "Empty-object restoration via str_replace on the written file would also rewrite a matching sequence inside a string value. Existing behaviour, untouched.",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:36:15Z",
+      "completed_at": "2026-10-07T10:37:22Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Build OK: composer test passes (44 tests), level 8 clean, level 9 reports no findings in WorkflowData, PathFixer or WorkflowDataTest; WorkflowData in classmap; no by-reference loop left in PathFixer.",
+        "End-to-end probe of PathFixer::fixPaths() on temp workflow files confirmed path rewrite, backup creation, empty-object restoration, 'No changes necessary' notice (no backup) and early return when nodes are absent."
+      ],
+      "metrics": {
+        "tests_passed": 44,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:37:14Z",
+          "note": "fixPaths() has no automated test. End-to-end probe on a temp workflow (real LoRA folder) confirmed: rewrite of LoraLoaderModelOnly path, .json.bak.<timestamp> backup created, empty flags/config/properties restored to {}, KSampler untouched, 'No changes necessary' notice with no backup/write for an unmatched file, and early return without notice when 'nodes' is absent. Consider a test using a temp LoRA folder or DI of the file index to lock this in.",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php::fixPaths"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:37:14Z",
+          "note": "Test gap: no case for a resolver returning an identical value mixed with a changed one across nodes is covered only partially (unchanged 'SAME' node is covered, but 'widgets_values' stored as an object/assoc map and a nodes value stored as an object keyed by id are not). Also the json_encode round trip turns 1.0 into 1 (pre-existing putData behaviour, observed in probe).",
+          "loc": "src/ComfyUIOrganizer/Workflows/WorkflowData.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-10-07T10:49:01Z",
+      "completed_at": "2026-10-07T10:50:15Z",
+      "duration_ms": 74000,
+      "summary": [
+        "Audited 6 files across all 14 areas. 1 Medium finding (A03): untrusted workflow widget values are echoed unescaped in the path-fixer result message (reachable via a crafted workflow file; probe confirmed unescaped output). WorkflowData itself is type-safe and no dependency advisories exist. FAIL - routes to Developer for remediation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Workflows/WorkflowData.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixerMessage.php",
+          "src/ComfyUIOrganizer/Pages/WorkflowsPage.php",
+          "vendor/mistralys/x4-core/src/X4/UI/Messaging/Message.php",
+          "vendor/mistralys/application-utils-core/src/StringBuilder/StringBuilder.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:50:15Z",
+          "note": "MEDIUM, A03 (XSS, stored via workflow file). Reachable path: a workflow JSON (e.g. downloaded from the internet) has a LoraLoaderModelOnly widgets_values[0] such as `<img src=x onerror=...>my_lora.safetensors` ending in a known LoRA file name. WorkflowData::rewriteFirstWidgetString() passes it to PathFixer::resolvePath(), which builds the notice 'Replacing LoRA path [%s] ...' with the raw value. PathFixerMessage::render() does not escape, WorkflowsPage::preRender() joins the messages with sb()->ul() (no escaping, verified by probe: output was `<li>Notice: Replacing LoRA path [<img src=x onerror=alert(1)>my_lora.safetensors] ...</li>`), and X4 Message::render() echoes the message raw, so the script runs in the app origin after the user clicks 'fix paths'. The sink pre-dates this WP, but the WP routes every workflow value through it. Remediation: escape interpolated arguments in PathFixerMessage (htmlspecialchars on each %s argument, or on the whole message before it is composed into HTML), and apply the same to the `$file->getName()` and backup-name notices; add a test for a value containing HTML.",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php:179 (resolvePath), PathFixerMessage.php:35 (render), Pages/WorkflowsPage.php:61-67"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:50:42Z",
+      "completed_at": "2026-10-07T10:51:41Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Rework for the security-audit finding (A03, stored XSS via workflow widget values): PathFixerMessage now HTML-escapes its string sprintf arguments, covering the LoRA path, LoRA file name, LoRA ID and backup name notices; templates stay trusted.",
+        "Added PathFixerMessageTest covering HTML in arguments, numeric arguments, unescaped template and argument-free messages. Previously probed payload now renders escaped."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Workflows/PathFixerMessage.php",
+          "tests/Workflows/PathFixerMessageTest.php",
+          "vendor/composer/autoload_classmap.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 56,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T10:51:41Z",
+          "note": "Escaping sits in the PathFixerMessage constructor so every notice built through PathFixer is covered; templates remain trusted HTML. Pre-escaped args would be double-escaped, but none exist.",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixerMessage.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:51:41Z",
+          "note": "Level 8 reports an undefined static method ImageInfo::fromSerialized(); outside this WP's scope (belongs to another WP's in-flight work), not touched.",
+          "loc": "src/ComfyUIOrganizer/ImageCollection.php:143"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:51:41Z",
+          "note": "The redirect success message is built with sb()->ul() from raw message strings; relying on PathFixerMessage to escape means any future message source needs the same care.",
+          "loc": "src/ComfyUIOrganizer/Pages/WorkflowsPage.php:61"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T10:57:42Z",
+      "completed_at": "2026-10-07T10:58:30Z",
+      "duration_ms": 48000,
+      "summary": [
+        "Rework re-verification: PathFixerMessage now HTML-escapes string sprintf args; crafted <script>, quotes, %s/%d and invalid-UTF-8 values render escaped, templates stay unescaped, numeric args untouched. All PathFixer call sites pass untrusted values as args.",
+        "composer test passes (56 tests, 0 failures); PHPStan level 9 and default level report no errors; all previously-met ACs remain met."
+      ],
+      "metrics": {
+        "tests_passed": 56,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:58:30Z",
+          "note": "No test for invalid UTF-8 or a literal '%' inside an argument in PathFixerMessageTest; manual probe confirmed correct behaviour.",
+          "loc": "tests/Workflows/PathFixerMessageTest.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T10:58:30Z",
+          "note": "PathFixer::fixPaths() still has no automated test (needs LoRA collection bootstrap).",
+          "loc": "src/ComfyUIOrganizer/Workflows/PathFixer.php::fixPaths"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:00:06Z",
+      "completed_at": "2026-10-07T11:00:45Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Re-audit after rework: prior Medium A03 finding (stored XSS via workflow widget values in path-fixer notices) is CLOSED. PathFixerMessage's constructor now htmlspecialchars-escapes (ENT_QUOTES|ENT_SUBSTITUTE, UTF-8) every string sprintf argument. All five PathFixer call sites pass untrusted values (widget value, LoRA file name, LoRA ID, backup name) as arguments, and no raw interpolation remains.",
+        "Audited the remediation surface (PathFixerMessage, PathFixer, WorkflowData, WorkflowsPage, PathFixerMessageTest) across all 14 areas; workflow selection resolves through a hash-keyed in-memory collection (no path traversal), WorkflowData is type-safe, composer audit reports no advisories. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Workflows/PathFixerMessage.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "src/ComfyUIOrganizer/Workflows/WorkflowData.php",
+          "src/ComfyUIOrganizer/Pages/WorkflowsPage.php",
+          "tests/Workflows/PathFixerMessageTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:00:45Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; prior A03 finding closed; no Critical, High, or Medium issues identified.",
+          "loc": "WP-005"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:02:23Z",
+      "completed_at": "2026-10-07T11:02:51Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Reviewed 5 files. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward tagged. WorkflowData is a clean, verbatim round-trip owner; PathFixer::fixPaths() is correctly migrated; the escaping rework in PathFixerMessage is sound and tested. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Workflows/WorkflowData.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixer.php",
+          "src/ComfyUIOrganizer/Workflows/PathFixerMessage.php",
+          "tests/Workflows/WorkflowDataTest.php",
+          "tests/Workflows/PathFixerMessageTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:02:51Z",
+          "note": "WorkflowData owns the verbatim document and exposes one intent-level mutation, avoiding reference mutation of nested third-party JSON.",
+          "loc": "src/ComfyUIOrganizer/Workflows/WorkflowData.php"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:02:51Z",
+          "note": "[documentation-forward] api-surface.md needs WorkflowData (fromArray, hasNodes, toArray, rewriteFirstWidgetString) and the PathFixerMessage constructor behavior (string sprintf arguments are HTML-escaped, template trusted); data-flows.md path-fixing flow should describe the WorkflowData rewrite, count-0 'No changes necessary' path and the escaping of notices."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:02:51Z",
+          "note": "[documentation-forward] constraints.md: record that PathFixerMessage templates must be trusted HTML and untrusted values must be passed as arguments; WorkflowsPage joins messages unescaped; fixPaths() empty-object restoration is a whole-file str_replace and fixPaths() has no automated test."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T11:05:06Z",
+      "completed_at": "2026-10-07T11:06:29Z",
+      "duration_ms": 83000,
+      "summary": [
+        "Documented WorkflowData and the PathFixerMessage escaping contract in api-surface.md, updated the path-fixing flow in data-flows.md, added the escaping, WorkflowData and known-gap entries to constraints.md, and corrected stale 'no tests' statements in constraints.md and tech-stack.md. CTX output regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T11:06:29Z",
+          "note": "constraints.md and tech-stack.md said tests/ was empty; corrected. curation-log.md keeps the old statement as history (Manifest Curator owns it).",
+          "loc": "docs/agents/project-manifest/tech-stack.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:06:29Z",
+          "note": "ImageIndexEntry/ImageIndex sections still say 'Not yet used by ImageInfo...' although ImageInfo::fromEntry()/toEntry() use ImageIndexEntry; revisit when the other level-9 WPs land.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T11:06:29Z",
+          "note": "Reviewer documentation-forward items addressed: WorkflowData and PathFixerMessage escaping in api-surface.md; path-fixing flow in data-flows.md; escaping contract, whole-file str_replace and missing fixPaths() test in constraints.md."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-10-07T11:06:29Z",
+  "last_updated": "2026-10-07T11:06:29Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:31:46Z",
+      "notes": [
+        "Remaining level 9 finding touching workflows: WorkflowsPage.php L57 request read (separate WP). Level 8 analysis and PHPUnit pass.",
+        "PathFixer has no automated test (needs bootstrap); manual Human Action 5 verifies the end-to-end diff."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T10:37:22Z",
+      "notes": [
+        "All ACs met. fixPaths() verified end-to-end by a temp-file probe (rewrite, backup, {} restoration, no-change notice, no-nodes early return); no automated PathFixer test exists."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T10:51:41Z",
+      "notes": [
+        "Security finding remediated in PathFixerMessage (escape sprintf string args); re-verify with a crafted LoraLoaderModelOnly value containing HTML. Level 8 shows one unrelated error in ImageCollection.php:143 (ImageInfo::fromSerialized) from other in-flight work."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T10:58:30Z",
+      "notes": [
+        "Security finding (A03) verified remediated: escaping occurs in the PathFixerMessage constructor, covering all four PathFixer notices; PathFixerMessageTest covers it. WorkflowsPage still joins messages unescaped via sb()->ul(), so future message sources must escape too."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T11:00:45Z",
+      "notes": [
+        "Prior A03 finding closed: escaping in PathFixerMessage constructor covers all PathFixer notices; tests present.",
+        "Non-blocking: WorkflowsPage joins messages raw via sb()->ul(), so any future message source must escape too; fixPaths str_replace restoration is whole-file (integrity only)."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T11:02:51Z",
+      "notes": [
+        "Review PASS, 0 blocking. Documentation: add WorkflowData and PathFixerMessage escaping to api-surface.md, update data-flows.md path-fixing flow, note escaping contract and fixPaths str_replace/test gap in constraints.md."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,237 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Read-only metadata census (`verify-metadata`)",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Add `MetadataVerifier` and the `Builder::verifyMetadata()` entry point wired as the `composer verify-metadata` script, a permanent read-only census of how every PNG's sidecar resolves and parses.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Metadata/MetadataVerifier.php` (new)\n- `src/ComfyUIOrganizer/Builder.php`\n- `composer.json` (one new `verify-metadata` entry in `scripts`)\n- `tests/Metadata/MetadataVerifierTest.php` (new)\n\n**Deliverables:**\n- `MetadataVerifier` taking a `MetadataRegistry` in its constructor, with `census(FileInfo[] $images): array{formats: array<string,int>, noSidecar: string[], unrecognized: string[], noModelName: string[], failures: string[]}`: it resolves and parses every given PNG, counts the format IDs, collects images with no candidate file, an unrecognized sidecar only, `MetadataException::ERROR_NO_MODEL_NAME` (reported, not a failure), and any other parse error (failures)\n- `Builder::verifyMetadata()` that walks all PNGs of the image folder, prints counts per format ID and the lists with file names, and exits non-zero only when the failure list is not empty\n- A `verify-metadata` script entry in `composer.json`, added to the `scripts` block without changing existing entries\n- `MetadataVerifierTest` with `testCensusCountsOutcomes`, `testCensusReportsUnexpectedParseFailures`, `testCensusHasNoFailuresForCleanFolder`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The census keeps its value against schema drift: it flags unrecognized sidecars and unexpected parse failures on the real folder at any time. The comparison of the stored index with a fresh parse is deliberately not part of it: after the user's `composer index` the same parser rewrites every unmodified entry, so a permanent comparison turns into a tautology; it would also need a hard-coded user-state key list duplicating `ImageProperties` knowledge and make `Metadata/` depend on `ImageIndex` and `ImageAnalyzer`, while core depends on `Metadata/`.\n\n**Rejected Approaches:** (a) Only the command, without PHPUnit: leaves synthetic edge cases unprotected. (b) Only PHPUnit: no data-driven check against the real folder. (c) The stored-index comparison as part of the permanent command: becomes a tautology after re-indexing and creates a core-to-`Metadata/` dependency cycle.\n\n**Notes:** Depends on WP-005 (registry) and WP-003 and WP-004 (formats). Run `composer dump-autoload` (classmap). `Builder` methods bootstrap `prepend.php` once and delegate. The expected `noModelName` count on the current data equals the empty-checkpoint count of the WP-001 oracle (about 235 legacy files); checking that against the real folder is part of WP-011. Documentation (docs stage): `api-surface.md` (`MetadataVerifier`, `Builder::verifyMetadata()`), `tech-stack.md` (the `verify-metadata` script in the Tooling list and the Testing line: new test areas), `README.md` (scripts table), `AGENTS.md` (Composer scripts table), `composer.json`; these files are shared with the docs stages of other WPs.\n\n**Code Observations:**\n- `composer.json` scripts: `build`, `index`, `detect-upscaled`, `clean-folders`, `update-file-index`, `post-autoload-dump`, `analyze*`, `test*`; classmap autoload over `src/`; no `autoload-dev`. [brief]\n- `Builder` static methods bootstrap `prepend.php` once and delegate to `ImageIndexer`; `postAutoload()` clears the class-discovery cache. [brief]\n- Console reporting goes through `Mistralys\\X4\\UI\\Console` (`header`, `line1`, `line2`, `nl`). [brief]\n- About 266 of the 3,543 date-keyed files have no `checkpoint` string or `modelName`; among PNG-paired legacy sidecars about 235 do (approximate PowerShell regex). [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Over a temp folder with a legacy PNG, a structured PNG, a PNG with only a workflow export, a PNG with no sidecar and a legacy PNG whose sidecar has no model name, the census counts one `legacy`, one `structured`, one unrecognized, one no-sidecar and one no-model-name image, lists their file names, and its failure list is empty.",
+      "met": true
+    },
+    {
+      "criterion": "With a registry built by `MetadataRegistry::createWithFormats()` over a stub format whose `parse()` throws `MetadataException::ERROR_INVALID_STRUCTURE`, the image lands in `failures` and not in `noModelName`.",
+      "met": true
+    },
+    {
+      "criterion": "A folder with only valid legacy and structured sidecars reports empty `failures` and `noModelName` lists.",
+      "met": true
+    },
+    {
+      "criterion": "`MetadataVerifier` does not reference `ImageIndex`, `ImageIndexEntry` or `ImageAnalyzer`, and neither it nor `Builder::verifyMetadata()` reads `data/images.json` or writes any file.",
+      "met": true
+    },
+    {
+      "criterion": "`composer.json` contains a `verify-metadata` script that invokes `Builder::verifyMetadata()`, and every pre-existing script entry is unchanged; `Builder::verifyMetadata()` returns a non-zero exit status only when the failure list is not empty.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    },
+    {
+      "criterion": "The output of `Builder::verifyMetadata()` shows the count per format ID and the file names of the no-sidecar, unrecognized, no-model-name and failure lists.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:31:49Z",
+      "completed_at": "2026-10-07T13:34:17Z",
+      "duration_ms": 148000,
+      "summary": [
+        "Added MetadataVerifier::census() and Builder::verifyMetadata(), wired as the composer verify-metadata script; read-only, returns false (Composer exit 1) only when parse failures exist.",
+        "Added MetadataVerifierTest covering mixed outcomes, unexpected parse failures and a clean folder."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php",
+          "src/ComfyUIOrganizer/Builder.php",
+          "composer.json",
+          "tests/Metadata/MetadataVerifierTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:34:16Z",
+          "note": "verifyMetadata() returns bool (false when the failure list is not empty) because Composer maps a script callable returning false to exit status 1; an int return would be ignored. Confirmed with a throwaway Composer script. Real-folder run: no unrecognized sidecars, no failures, and the no-model-name count matches the expected ~235.",
+          "loc": "src/ComfyUIOrganizer/Builder.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:34:16Z",
+          "note": "verifyMetadata() builds the image list from the APP_IMAGE_FOLDER constant instead of OrganizerApp::create(), so the census starts no session and touches no data/ path. findAllImages() in ImageIndexer does the same scan through the app; a shared finder could replace both.",
+          "loc": "src/ComfyUIOrganizer/Builder.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:34:16Z",
+          "note": "Census lists hold bare file names, so two images with the same name in different folders are indistinguishable in the output; the counter-based naming makes this unlikely.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:34:16Z",
+          "note": "Only MetadataException is caught per image; any other throwable from a format aborts the whole census.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:36:16Z",
+      "completed_at": "2026-10-07T13:37:18Z",
+      "duration_ms": 62000,
+      "summary": [
+        "Full suite (156 tests, no warnings) and PHPStan level 9 (no errors) pass.",
+        "composer verify-metadata run on the real folder: 4110 PNGs, per-format counts and all four lists printed, 0 parse failures, exit 0, data/ git status unchanged; MetadataVerifier has no reference to ImageIndex, ImageIndexEntry, ImageAnalyzer or images.json and writes no files.",
+        "Composer maps a false-returning script to exit 1, confirmed with a throwaway script; composer.json diff only adds the verify-metadata entry.",
+        "MetadataVerifierTest covers mixed outcomes, an unexpected parse failure, and a clean folder."
+      ],
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:37:18Z",
+          "note": "verifyMetadata() and its exit-status path are not covered by automated tests.",
+          "loc": "src/ComfyUIOrganizer/Builder.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:37:18Z",
+          "note": "Only MetadataException is caught per image; other throwables abort the census; lists hold bare file names.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:40:54Z",
+      "completed_at": "2026-10-07T13:41:31Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Reviewed 4 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. MetadataVerifier is a read-only, registry-injected census with typed output; Builder::verifyMetadata() returns bool so Composer exits non-zero only on parse failures; composer.json adds only the new script; tests cover the three named cases."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php",
+          "src/ComfyUIOrganizer/Builder.php",
+          "composer.json",
+          "tests/Metadata/MetadataVerifierTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:41:31Z",
+          "note": "[documentation-forward] Document the verify-metadata script: README.md scripts table and AGENTS.md Composer scripts table; api-surface.md needs MetadataVerifier::census() and Builder::verifyMetadata() (returns false on parse failures so Composer exits 1); tech-stack.md needs the script and test area.",
+          "loc": "README.md"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:45:08Z",
+      "completed_at": "2026-10-07T13:46:37Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Documented the verify-metadata script in README.md and AGENTS.md scripts tables and tech-stack.md; added MetadataVerifier::census() outcomes and Builder::verifyMetadata() (bool return so Composer exits 1 on parse failures) to api-surface.md, a census flow to data-flows.md and a read-only rule to constraints.md. A malformed-JSON sidecar is documented as unrecognized, not a parse failure. CTX context regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "AGENTS.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          "context.yaml",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:46:37Z",
+          "note": "Census lists hold bare file names, so same-named images in different folders are indistinguishable; documented in api-surface.md.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataVerifier.php"
+        },
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:46:37Z",
+          "note": "README scripts table does not list the test and analyze scripts (they appear only in AGENTS.md); acceptable for end users, noted for consistency.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:46:37Z",
+  "last_updated": "2026-10-07T13:46:37Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:34:17Z",
+      "notes": [
+        "composer verify-metadata on the real folder: legacy and structured counts reported, 0 unrecognized, 0 failures, 235 no-model-name (matches WP-011 expectation). data/images.json is not read.",
+        "Docs stage: api-surface.md (MetadataVerifier, Builder::verifyMetadata()), tech-stack.md (script and test areas), README.md scripts table, AGENTS.md Composer scripts table."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:37:18Z",
+      "notes": [
+        "All ACs verified; no defects. Real-folder run: 4110 PNGs, legacy 3210, structured 111, 554 without sidecar, 0 parse failures, exit 0; the data/ git status is unchanged by the run.",
+        "Composer maps a false-returning script to exit 1 (verified with a throwaway script)."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:41:31Z",
+      "notes": [
+        "Review PASS, no blocking findings. Documentation: verify-metadata in README.md and AGENTS.md scripts tables, MetadataVerifier and Builder::verifyMetadata() in api-surface.md, tech-stack.md. Note that a malformed-JSON sidecar is reported as unrecognized, not as a parse failure."
+      ]
+    }
+  ]
+}

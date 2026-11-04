@@ -1,0 +1,257 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Metadata registry and resolution",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Add `MetadataRegistry`, which discovers format classes by an uncached folder scan, resolves a PNG's sidecar by content detection in priority order, reports unrecognized candidates from the same pass, and offers `parseFile()` for the lazy path.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Metadata/MetadataRegistry.php` (new)\n- `tests/Metadata/MetadataRegistryTest.php` (new)\n\n**Deliverables:**\n- `MetadataRegistry::create()` (scans `Metadata/Formats/` with `ClassHelper::findClassesInFolder(FolderInfo::factory(__DIR__.'/Formats'), false, SidecarFormatInterface::class)`, instantiates, sorts by `getPriority()`), `getInstance()` (one shared instance per process), `createWithFormats(SidecarFormatInterface[])` (no scan)\n- `resolve(FileInfo): SidecarResolution` that walks formats in priority order in one pass, reads each existing candidate with `JSONFile::getData()`, rejects a non-object root (`array_is_list()` on the decoded array, before wrapping in `ArrayDataCollection`), absorbs `FileHelper_Exception` and `\\TypeError` as \"unrecognized\", accepts a candidate only when the format's `detect()` accepts its content, and records every existing candidate that no format recognized\n- `parseFile(JSONFile): ImageMetadata`, which throws `MetadataException::ERROR_INVALID_STRUCTURE` for unrecognized content\n- `MetadataRegistryTest` with `testDiscoversFormatsInPriorityOrder`, `testResolvePrefersMetaOverWorkflowExport`, `testResolveRejectsUnrecognizedContent`, `testResolveLegacy`, `testResolveEarlyMetaCounterNaming`, `testResolutionReportsUnrecognizedCandidates`, `testInvalidJsonCandidateIsUnrecognized`, `testParseFile`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Content-based detection is required: three file shapes can sit under the same candidate names, and 5 workflow exports already occupy the legacy sidecar name. Each format owns its file-name candidates, a candidate counts only when `detect()` accepts its content, and the registry's folder-scan discovery follows the project's rule that members are found, not registered by hand. `resolve()` returns one `SidecarResolution` so the indexer gets the sidecar and the reason for a miss from one walk.\n\n**Rejected Approaches:** (a) A hand-maintained format list: the thing someone forgets on the next format. (b) The cached `findClassesInRepository()`: throws `ERROR_CACHE_FOLDER_NOT_SET` unless `prepend.php` ran, which unit tests do not do; the uncached scan of two files per process is negligible and removes the stale-cache gotcha. (c) The indexer hard-coding both candidate names: spreads naming rules. (d) Accepting the first existing candidate: would feed workflow exports to a parser (5 such files exist, 2 beside a `-meta.json`). (e) `resolve(): ?ResolvedSidecar` plus a second `findUnrecognizedCandidates()` walk: two loops over the same candidates that must stay in step. (f) Throwing when nothing resolves: turns a normal skip into control flow.\n\n**Notes:** Depends on WP-002 and, for discovery and resolution tests, on WP-003 and WP-004 (both format classes must exist); the `parseFile()` and resolution tests read the WP-001 fixtures. `Metadata/Formats/` must contain only `SidecarFormatInterface` implementations because the registry instantiates every class it finds there. `JSONFile::getData()` is declared `: array`, so a scalar root surfaces as `TypeError`. `JSONConverterException` need not be caught, since `JSONFile::parse()` never raises it. Run `composer dump-autoload` (classmap). Documentation (docs stage): `api-surface.md` (`MetadataRegistry`, `SidecarResolution`), `constraints.md` (formats are `Metadata/Formats/` classes found by an uncached scan, the folder holds only formats, run `composer dump-autoload`), shared with other WPs' docs stages.\n\n**Code Observations:**\n- `ClassHelper::findClassesInFolder(FolderInfo $folder, bool $recursive=false, ?string $instanceOf=null)` needs no cache folder and parses the PHP source of each file in the folder; `findClassesInRepository()` needs `ClassHelper::setCacheFolder()`, which only `prepend.php` calls. [brief]\n- `JSONFile::getData()` (`vendor/mistralys/application-utils-core/src/FileHelper/JSONFile.php` L132–L152) returns `json_decode(..., JSON_THROW_ON_ERROR)` under `: array`; only `JsonException` becomes `FileHelper_Exception`. [brief]\n- `ArrayDataCollection` casts every key with `(string)$key`, so a list root `[{\"a\":1}]` would present the key `\"0\"`; the list check must be on the decoded array before wrapping. [brief]\n- 2 PNGs have both a workflow export and a `-meta.json`; no `-meta.json` is shared by more than one PNG. [brief]\n- `phpunit.xml` bootstraps `vendor/autoload.php` only. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The registry lists exactly the formats present in `Metadata/Formats/` (IDs `structured`, `legacy`, in that order) with no registration code, `getInstance()` returns the same instance on repeated calls, and the test runs under the plain `vendor/autoload.php` bootstrap without a class-cache folder.",
+      "met": true
+    },
+    {
+      "criterion": "With `a_00001_.png`, a workflow-export-shaped `a_00001_.json` and `a-meta.json`, `resolve()` returns the `-meta.json`; `b.png` + date-keyed `b.json` resolves to the legacy format; `c_00001_.png` + `c-meta_00001.json` resolves to the structured format.",
+      "met": true
+    },
+    {
+      "criterion": "With only a workflow export beside the PNG, `SidecarResolution::isResolved()` is false and `getSidecar()` is `null`; the export is listed in `getUnrecognizedCandidates()`, also when a `-meta.json` resolved; a PNG with no candidate file gives an unresolved result and an empty list.",
+      "met": true
+    },
+    {
+      "criterion": "A candidate holding invalid JSON, a scalar root (`42`, `null`) or a list root (`[{\"a\":1}]`) is not resolved, appears in the unrecognized list, and raises no exception (a list root is rejected before wrapping, not by a format's `detect()`).",
+      "met": true
+    },
+    {
+      "criterion": "`parseFile()` returns `ImageMetadata` for a legacy and a structured fixture and throws `MetadataException` for the workflow export.",
+      "met": true
+    },
+    {
+      "criterion": "`createWithFormats()` builds a registry over exactly the given formats without scanning.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:15:28Z",
+      "completed_at": "2026-10-07T13:18:05Z",
+      "duration_ms": 157000,
+      "summary": [
+        "Added MetadataRegistry: uncached folder-scan discovery of Metadata/Formats/, getInstance(), createWithFormats(), single-pass resolve() returning SidecarResolution with unrecognized candidates, and parseFile().",
+        "Added MetadataRegistryTest covering discovery order, resolution, unrecognized candidates, invalid JSON/scalar/list roots, parseFile and createWithFormats."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php",
+          "tests/Metadata/MetadataRegistryTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:18:05Z",
+          "note": "readObject() uses json_decode(getContents(), JSON_THROW_ON_ERROR) plus is_array() instead of JSONFile::getData(), because PHPStan level 9 flags the TypeError catch as dead and ignores are forbidden; behaviour is identical.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:18:05Z",
+          "note": "resolve() keeps walking after the first match so extra candidates are reported as unrecognized; detect() implementations must stay cheap and side-effect free.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:19:40Z",
+      "completed_at": "2026-10-07T13:20:36Z",
+      "duration_ms": 56000,
+      "summary": [
+        "composer dump-autoload, composer test (137 tests, 76144 assertions, no warnings) and composer analyze (level 9, 0 errors, no baseline/ignores) all pass.",
+        "All 7 AC verified against the code and tests; phpunit bootstrap is plain vendor/autoload.php.",
+        "Ad hoc edge cases (empty object, BOM, binary, 600-deep nesting, scalar/list roots, directory named as candidate) never raise exceptions; all resolve to unrecognized. Two low-priority observations recorded (BOM, directory candidate warning)."
+      ],
+      "metrics": {
+        "tests_passed": 137,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:20:28Z",
+          "note": "A UTF-8 BOM before the JSON makes json_decode fail, so a BOM-prefixed (e.g. Windows-editor-saved) sidecar is reported as unrecognized rather than parsed. Not covered by tests; consider stripping a leading BOM in readObject() or documenting it.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php::readObject"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:20:28Z",
+          "note": "A directory named like a candidate (e.g. `dir.json/`) passes exists() and makes getContents() emit a PHP warning (file_get_contents permission denied) before being reported as unrecognized; resolves correctly but is noisy. Could guard with is_file(). Also untested: empty object `{}`, BOM, binary and deeply nested content were all verified ad hoc to resolve to unrecognized without exceptions.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php::resolve"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:21:31Z",
+      "completed_at": "2026-10-07T13:22:04Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Audited MetadataRegistry and its collaborating formats across all 14 areas. Candidate paths are built from the image path with fixed suffixes (no traversal), format classes come from a fixed folder scan (no user-controlled class loading), malformed content is absorbed without exceptions, no dependency changes, no network or interpreter sinks. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/LegacySidecarFormat.php",
+          "tests/Metadata/MetadataRegistryTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:22:04Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two Low observations recorded (file size cap/is_file guard; output escaping of sidecar strings in later WPs)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:22:24Z",
+      "completed_at": "2026-10-07T13:23:06Z",
+      "duration_ms": 42000,
+      "summary": [
+        "Reviewed 2 files (MetadataRegistry, MetadataRegistryTest) plus collaborating SidecarResolution, ResolvedSidecar and SidecarFormatInterface. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Tests (14) and PHPStan level 9 pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php",
+          "tests/Metadata/MetadataRegistryTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 14,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:23:06Z",
+          "note": "Single-pass resolve() with path-keyed read cache and existing-vs-recognized diff gives resolution plus unrecognized reporting without a second I/O pass.",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:23:06Z",
+          "note": "readObject() lacks an is_file() guard and BOM strip; defer but address before bulk indexing uses resolve().",
+          "loc": "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php::readObject"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:23:42Z",
+      "completed_at": "2026-10-07T13:24:35Z",
+      "duration_ms": 53000,
+      "summary": [
+        "Documented MetadataRegistry (discovery, resolve(), parseFile(), known limits) in api-surface.md; updated constraints.md for registry-based format discovery, the non-object-root rule, the readObject() decision and known gaps, and replaced the stale \"no resolver yet\" statements. Regenerated .context via ctx generate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          ".context/ (regenerated via ctx generate)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:24:35Z",
+          "note": "api-surface.md and constraints.md lacked MetadataRegistry and still said no resolver exists; fixed.",
+          "loc": "docs/agents/project-manifest/"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:24:35Z",
+          "note": "data-flows.md has no sidecar-resolution flow; add it when ImageIndexer adopts the registry. Reviewer low items (is_file guard, BOM strip) documented as known gaps in constraints.md.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:24:35Z",
+  "last_updated": "2026-10-07T13:24:35Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:18:05Z",
+      "notes": [
+        "Docs stage: api-surface.md (MetadataRegistry, SidecarResolution), constraints.md (formats found by uncached scan, Metadata/Formats/ holds only formats, run composer dump-autoload).",
+        "readObject() deviates from the WP text (no JSONFile::getData()); see decision observation."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T13:20:36Z",
+      "notes": [
+        "QA PASS. Low-priority observations: UTF-8 BOM sidecars are treated as unrecognized; a directory named like a candidate triggers a file_get_contents warning (consider is_file() guard). No blockers for security audit/review."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:22:04Z",
+      "notes": [
+        "Security PASS. Low observations only: no size cap / is_file() guard on sidecar reads; sidecar-derived strings (prompts, LoRA IDs, folderName/filePrefix) must be escaped on output and never used to build paths in later WPs."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:23:06Z",
+      "notes": [
+        "Code review PASS, no blockers. Low items: readObject() has no is_file() guard or BOM strip. Docs already updated per Developer handoff (api-surface.md, constraints.md); verify they mention MetadataRegistry/SidecarResolution."
+      ]
+    }
+  ]
+}

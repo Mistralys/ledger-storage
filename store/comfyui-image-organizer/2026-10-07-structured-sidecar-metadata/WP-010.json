@@ -1,0 +1,354 @@
+{
+  "work_package_id": "WP-010",
+  "title": "ImageIndexer on the registry, retirement of the interim legacy helpers",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Rewire `ImageIndexer::analyzeImages()` to resolve sidecars through `MetadataRegistry` and delegate each image to `ImageAnalyzer`, remove the legacy-specific code that moved out, and update the user-facing documentation for the structured format.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageIndexer.php`\n- `tests/ImageIndexerTest.php` (deleted)\n- `tests/Metadata/MetadataExceptionTest.php` (new)\n- User-facing and manifest documentation (see Notes)\n\n**Deliverables:**\n- `ImageIndexer` constructing `MetadataRegistry::getInstance()`; in `analyzeImages()`, the `str_replace('.png', '.json', …)` lookup and `exists()` check replaced with `resolve()`; with no resolved sidecar, the new `ACTION_SKIP_UNRECOGNIZED_SIDECAR` warning (file name only) when `getUnrecognizedCandidates()` is not empty, and the existing console \"no sidecar\" line otherwise; a resolved sidecar passed to `ImageAnalyzer::analyze()`\n- `analyzeImage()`, `parseText()`, `resolveCheckpoint()` and `ACTION_SKIP_NO_DATE` removed from `ImageIndexer`\n- `tests/ImageIndexerTest.php` deleted (its `checkpointProvider` / `testResolveCheckpoint` pair already lives in `LegacySidecarFormatTest`)\n- `tests/Metadata/MetadataExceptionTest.php::testErrorCodesAreUnique`: the integer constants of `MetadataException`, `OrganizerException` and `ImageIndexer` (`ERROR_*`, `ACTION_*`, read by reflection) are pairwise distinct and 180904 is unassigned\n- A `composer dump-autoload` run\n- Updated `README.md` (supported sidecar formats, structured file naming, `custom_text` section kept) and a new `changelog.md` heading above `1.1.0`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The indexer decided what a sidecar is inline, so every additional format would branch through a 140-line method; moving that decision into format classes with a detector keeps the indexer format-agnostic. `ACTION_SKIP_NO_DATE` is retired because its condition is now part of the legacy `detect()`; the retired value stays unassigned.\n\n**Rejected Approaches:** (a) Keeping `ACTION_SKIP_NO_DATE` and raising it from the legacy format: lets a format class know indexer action codes. (b) Reusing code 180904 for a new meaning: silently changes the meaning of a published code. (c) Fixing the reversed `str_contains` upscale check while here: breaks the byte-identical legacy guarantee and deserves its own plan.\n\n**Notes:** Depends on WP-003 and WP-004 (formats), WP-005 (registry) and WP-007 (analyzer and constants); WP-003 must precede the removal of `parseText()` / `resolveCheckpoint()`. `ImageIndexer.php` is also edited by WP-007 (adds two constants only). `ImageIndexer::analyzeImages()` itself (loop, index load and save, `updateFileIndex()`) still needs the application bootstrap and has no automated test; the `ACTION_SKIP_UNRECOGNIZED_SIDECAR` warning is verified by review and by the user's index run (Human Action 1), while the resolution feeding it is unit-tested in WP-005. Do not run `composer index`: it rewrites the live `data/images.json`. Documentation (docs stage): `docs/agents/project-manifest/api-surface.md` (`ImageIndexer` section: remove `resolveCheckpoint()` and `ACTION_SKIP_NO_DATE`, add the two new actions), `data-flows.md` (\"Data stores\" sidecar row with two shapes, three naming conventions and workflow exports not being sidecars; \"1. Indexing\" rewritten around resolve → detect → `ImageAnalyzer`, keeping the `modified` short-circuit, the `syncLocation()` update and the `withKnownFieldsFrom()` merge; the structured-image date rule), `constraints.md` (result messages carry file names only; the date rule; the \"Parts without automated tests\" bullet no longer lists `ImageIndexer`'s per-image analysis), `docs/agents/project-manifest/README.md` (\"Where to Start\" pointer for sidecar format work), `README.md`, `changelog.md`, and `AGENTS.md` §4 (\"Untested code path\" row: the per-image indexer analysis and the metadata module now have tests; `ImageIndexer::analyzeImages()`, `PathFixer::fixPaths()` and `ImageBrowser` remain untested). These files are shared with the docs stages of other WPs.\n\n**Code Observations:**\n- `ImageBrowser::handleRefreshFolder()` reads only `countSuccesses()` and `countNotices()`; no page renders the result messages; `IndexManagerPage` shows fixed strings. [brief]\n- A missing sidecar logs `SKIP | No sidecar file found.` to the console and continues, without an `OperationResult`. [brief]\n- `tests/ImageIndexerTest.php` covers only `resolveCheckpoint()`. [brief]\n- No real sidecar triggers `ACTION_SKIP_NO_DATE` today (3,543 + 98 + 5 files account for all 3,646 JSON files). [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-004",
+    "WP-005",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ImageIndexer` no longer contains `analyzeImage()`, `parseText()`, `resolveCheckpoint()` or `ACTION_SKIP_NO_DATE`, and no `str_replace('.png', '.json', …)` lookup.",
+      "met": true
+    },
+    {
+      "criterion": "`analyzeImages()` resolves each PNG through `MetadataRegistry`, calls `ImageAnalyzer::analyze()` for a resolved sidecar, raises `ACTION_SKIP_UNRECOGNIZED_SIDECAR` as a warning containing only the file name when a candidate exists that no format recognized, and prints the existing \"no sidecar\" console line when no candidate exists; no exception escapes the loop for a workflow export beside a PNG.",
+      "met": true
+    },
+    {
+      "criterion": "When both a `-meta.json` and a workflow export exist for a PNG, the `-meta.json` is used.",
+      "met": true
+    },
+    {
+      "criterion": "The result counts read by `ImageBrowser::handleRefreshFolder()` (`countSuccesses()`, `countNotices()`) keep their meaning for legacy images, because the new skip results are warnings.",
+      "met": true
+    },
+    {
+      "criterion": "`MetadataExceptionTest::testErrorCodesAreUnique` passes: all constants are pairwise distinct, 180905 and 180906 are the new skip actions, 180901–180903 keep their meaning and 180904 is unassigned.",
+      "met": true
+    },
+    {
+      "criterion": "`tests/ImageIndexerTest.php` no longer exists and, after `composer dump-autoload`, `composer test` passes with no warnings; `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    },
+    {
+      "criterion": "`README.md` documents the supported sidecar formats and the structured file naming while keeping the `custom_text` syntax section, and `changelog.md` has a new heading above `1.1.0` covering structured sidecar support, flow metadata, the `ImageAnalyzer` extraction with tests and `verify-metadata`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:46:51Z",
+      "completed_at": "2026-10-07T13:49:35Z",
+      "duration_ms": 164000,
+      "summary": [
+        "ImageIndexer now resolves sidecars through MetadataRegistry, warns with ACTION_SKIP_UNRECOGNIZED_SIDECAR for unrecognized candidates, and delegates to ImageAnalyzer; analyzeImage(), parseText(), resolveCheckpoint() and ACTION_SKIP_NO_DATE removed.",
+        "ImageIndexerTest deleted, MetadataExceptionTest added; composer dump-autoload, composer test and composer analyze (level 9) are clean.",
+        "README.md sidecar formats section and changelog 1.2.0 heading added."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/ImageIndexerTest.php (deleted)",
+          "tests/Metadata/MetadataExceptionTest.php",
+          "README.md",
+          "changelog.md",
+          "docs/workflows/readme.md"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:49:35Z",
+          "note": "ImageAnalyzer is built once per run after loadIndex(), since loadIndex() replaces the index object. The unrecognized-sidecar warning carries only the image file name.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:49:35Z",
+          "note": "Codes are read by reflection into a class-qualified map, so inherited constants are not double-counted; the 180901-180906 assertions read from that map because PHPStan level 9 rejects assertSame() on literal constants.",
+          "loc": "tests/Metadata/MetadataExceptionTest.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:49:35Z",
+          "note": "Stated the indexer did not read -meta.json files; updated to match, outside the listed scope but now factually wrong.",
+          "loc": "docs/workflows/readme.md"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:49:35Z",
+          "note": "The reversed str_contains('upscale', basename) check is still present (deliberately kept for byte-identical legacy behavior); deserves its own plan.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:49:35Z",
+          "note": "analyzeImages() is still untested (needs app bootstrap); the unrecognized-sidecar branch is verified by review and the user's index run.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:50:32Z",
+      "completed_at": "2026-10-07T13:52:08Z",
+      "duration_ms": 96000,
+      "summary": [
+        "composer dump-autoload, composer test (153 tests, 76289 assertions, no warnings) and composer analyze (level 9, no errors, no baseline or ignore comments) are clean.",
+        "Grep confirms ImageIndexer has no analyzeImage()/parseText()/resolveCheckpoint()/ACTION_SKIP_NO_DATE and no str_replace('.png','.json') lookup; tests/ImageIndexerTest.php is deleted.",
+        "Sandboxed end-to-end run of ImageIndexer::indexFolder() (temp folders; real data untouched): meta + workflow export indexed via meta, workflow-only and invalid-JSON sidecars gave warning 180905 with file name only, no-sidecar printed the console line, legacy indexed; no exception escaped; countSuccesses/countNotices unaffected by the warnings.",
+        "README.md documents supported formats, structured naming and keeps the custom_text section; changelog.md 1.2.0 sits above 1.1.0 and covers the required items."
+      ],
+      "metrics": {
+        "tests_passed": 153,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:52:08Z",
+          "note": "analyzeImages() has no PHPUnit test; verified via sandboxed script using reflection to inject OrganizerApp::$instance and storageFolder.",
+          "loc": "src/ComfyUIOrganizer/ImageIndexer.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:52:08Z",
+          "note": "Image IDs are file MD5 hashes; indexer-level fixtures need distinct image bytes.",
+          "loc": "src/ComfyUIOrganizer/ImageAnalyzer.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:52:29Z",
+      "completed_at": "2026-10-07T13:54:01Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Audited ImageIndexer, ImageAnalyzer, MetadataRegistry, StructuredSidecarFormat, BaseSidecarFormat and the ImageBrowser/ImageDetails consumers across all 14 areas. No Critical, High or Medium findings. Security sign-off: PASS.",
+        "Sidecar paths derive only from the image path; the folder name for indexFolder() is enum-restricted; the index folder comes from the real parent directory; warnings expose only the file name. composer audit: no advisories, no new dependencies.",
+        "Four non-blocking hardening items and one posture note recorded as observations (unescaped output sinks, findFolderImages validation, LoRA key collision, sidecar size cap)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "src/ComfyUIOrganizer/ImageAnalyzer.php",
+          "src/ComfyUIOrganizer/Metadata/MetadataRegistry.php",
+          "src/ComfyUIOrganizer/Metadata/Formats/StructuredSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Pages/ImageBrowser.php",
+          "src/ComfyUIOrganizer/Pages/ImageDetails.php",
+          "tests/Metadata/MetadataExceptionTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:54:01Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:54:14Z",
+      "completed_at": "2026-10-07T13:54:47Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Reviewed ImageIndexer, MetadataExceptionTest, README/changelog. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward (manifest docs and .context regeneration). ImageIndexer is now a thin orchestrator delegating to MetadataRegistry and ImageAnalyzer; legacy helpers fully removed with no stale references in src/tests. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageIndexer.php",
+          "tests/Metadata/MetadataExceptionTest.php",
+          "README.md",
+          "changelog.md",
+          "docs/workflows/readme.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:54:47Z",
+          "note": "[documentation-forward] Manifest docs still describe resolveCheckpoint()/ACTION_SKIP_NO_DATE/the duplicate legacy copies on ImageIndexer: update api-surface.md (ImageIndexer constants 180905/180906, new metadata module and ImageAnalyzer), data-flows.md (indexing path via MetadataRegistry::resolve() and ImageAnalyzer), constraints.md, the manifest README.md and AGENTS.md section 4 (test coverage list now includes ImageAnalyzer and the metadata module); regenerate .context/."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:54:47Z",
+          "note": "ImageIndexer: $analysisResults declared mid-class between methods; console skip line uses getBaseName() while the warning uses getName(). Non-blocking."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:54:47Z",
+          "note": "analyzeImages() sidecar branching remains untested at PHPUnit level (needs app bootstrap); verified by QA via sandboxed run."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:54:47Z",
+          "note": "MetadataExceptionTest reflection-based, class-qualified code uniqueness guard across MetadataException, OrganizerException and ImageIndexer, including the retired 180904."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:55:00Z",
+      "completed_at": "2026-10-07T13:56:07Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Version 1.2.0 (minor: new backwards-compatible structured sidecar support, legacy indexing unchanged). The changelog 1.2.0 heading above 1.1.0 was reviewed and is accurate and complete, so no rewrite was needed.",
+        "Bumped the only version source in code, OrganizerApp::getVersion(), from 1.0.0 to 1.2.0. composer.json has no version field; context.yaml's 1.0.0 is the CTX MCP server version and is unrelated.",
+        "No migration guide (no breaking change). context.yaml already covers src/ComfyUIOrganizer/Metadata and no files were added or removed in this WP, so no CTX Architect run was needed.",
+        "Readiness: composer test (153 tests, 76289 assertions) OK, composer analyze level 9 no errors, composer audit no advisories, no debug artefacts, no new dependencies."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/OrganizerApp.php",
+          "changelog.md (reviewed, unchanged)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:56:07Z",
+          "note": "Minor bump to 1.2.0: new capability, backwards compatible. OrganizerApp::getVersion() was still 1.0.0 (1.1.0 was never bumped there); now 1.2.0.",
+          "loc": "src/ComfyUIOrganizer/OrganizerApp.php"
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:56:07Z",
+          "note": "Changelog 1.2.0 entry covers structured sidecars, flow metadata, unrecognized-sidecar skip reporting, ImageAnalyzer extraction with tests, and composer verify-metadata.",
+          "loc": "changelog.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:56:07Z",
+          "note": "For the user: regenerate .context/ with the CTX Generator, tag/publish 1.2.0 (and 1.1.0 housekeeping) yourself. Documentation stage still owes manifest docs (api-surface, data-flows, constraints, manifest README, AGENTS.md section 4) per the code-review documentation-forward note."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:56:24Z",
+      "completed_at": "2026-10-07T13:59:38Z",
+      "duration_ms": 194000,
+      "summary": [
+        "Updated the project manifest to match ImageIndexer running on MetadataRegistry and ImageAnalyzer: api-surface.md (ImageIndexer constants and flow, retired helpers, ImageAnalyzer and registry consumers, flowType/isPreview note), data-flows.md (data-store table and indexing flow), constraints.md (sidecar contract, single legacy copies, error-code uniqueness, known gaps, test coverage), manifest README.md (start-here pointer).",
+        "AGENTS.md section 4 and the root README.md/changelog.md were already current. .context/ regenerated via the CTX Architect; context.yaml needed no change."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/README.md",
+          ".context/ (regenerated)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:59:38Z",
+          "note": "Manifest docs described the retired ImageIndexer helpers and an unwired ImageAnalyzer; corrected in api-surface.md, data-flows.md and constraints.md. All code-review documentation-forward items addressed.",
+          "loc": "docs/agents/project-manifest"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:59:38Z",
+          "note": "ImageInfo::getSearchWords() uses getFolder()->getName(), which throws for a folder named like a file (e.g. SD1.5); now recorded in constraints.md as the remaining getFolder() use. Worth a code fix.",
+          "loc": "src/ComfyUIOrganizer/ImageInfo.php"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:59:38Z",
+          "note": "tech-stack.md and AGENTS.md needed no change; the sidecar-derived unescaped output sinks and registry gaps (BOM, size cap, is_file guard) are recorded in constraints.md but remain code-level hardening items.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:59:38Z",
+  "last_updated": "2026-10-07T13:59:38Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:49:35Z",
+      "notes": [
+        "Manifest docs (api-surface.md, data-flows.md, constraints.md, manifest README.md, AGENTS.md section 4) and .context regeneration are left to the docs stage per the WP notes; they still describe resolveCheckpoint()/ACTION_SKIP_NO_DATE/the duplicate copies.",
+        "Do not run composer index; it rewrites data/images.json."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-07T13:52:08Z",
+      "notes": [
+        "Manifest docs (api-surface, data-flows, constraints, manifest README, AGENTS.md section 4) and .context regeneration still pending for the docs stage. data/loras/loras.json and data/loras/nsfw.json show as modified/untracked but predate this WP."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:54:01Z",
+      "notes": [
+        "Security PASS, no blocking findings. Non-blocking observations on the security-audit pipeline: unescaped sidecar-derived output in ImageBrowser/ImageDetails (pre-existing sinks, medium hardening), findFolderImages lacks internal folder-name validation, LoRA IDs can collide with non-core property keys, no sidecar size cap.",
+        "Manifest docs and .context regeneration remain for the documentation stage."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:56:07Z",
+      "notes": [
+        "Version 1.2.0 set in OrganizerApp::getVersion(); changelog already in place. Manifest docs (api-surface.md, data-flows.md, constraints.md, manifest README.md, AGENTS.md section 4) still describe resolveCheckpoint()/ACTION_SKIP_NO_DATE and need updating; .context/ regeneration is the user's."
+      ]
+    }
+  ]
+}

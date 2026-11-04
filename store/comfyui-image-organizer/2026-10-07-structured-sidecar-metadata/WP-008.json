@@ -1,0 +1,195 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Lazy metadata accessor on ImageInfo",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Add `ImageInfo::getMetadata()`, which parses the image's sidecar on first access through the registry, caches the result per instance and never marks the image as changed.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageInfo.php`\n- `tests/ImageInfoTest.php` (existing class, one test added)\n\n**Deliverables:**\n- `ImageInfo::getMetadata(): ImageMetadata` that parses `$this->sidecarFile` via `MetadataRegistry::getInstance()->parseFile()` on first call, caches the result, throws `MetadataException` when the file is missing or unrecognized, never writes to the index and never calls `setDataChanged()`\n- `ImageInfoTest::testGetMetadataIsLazyAndDoesNotMarkChanged`\n- A `composer dump-autoload` run\n\n**Estimated Complexity:** Low\n\n**Rationale:** The index stores only the legacy-compatible bag plus the identity keys, so `images.json` does not grow and does not go stale on every parser change; everything else is reachable lazily, and a new `ImageMetadata` getter is usable immediately without re-indexing.\n\n**Rejected Approaches:** (a) Persisting all extra metadata in `images.json`: bloats a 6.7 MB index and goes stale on every parser change. (b) Persisting nothing new: forces a sidecar scan for any future flow-type filter.\n\n**Notes:** Depends on WP-005 (`parseFile()`), on the formats (WP-003, WP-004) and on the WP-001 fixtures the test reads. `ImageInfo` keeps the sidecar path from the index entry, so a `-meta.json` sidecar needs no other change (`moveToFolder()` and `deleteImage()` already operate on the stored sidecar path). Documentation (docs stage): `api-surface.md` (`ImageInfo::getMetadata()`) and `data-flows.md` (note on the lazy metadata path), shared with other WPs' docs stages.\n\n**Code Observations:**\n- `ImageInfo::fromEntry()`, `toEntry()`, `serialize()`; `$dataChanged` is a public flag set by `setDataChanged()`. [brief]\n- Lazy per-instance caching with a \"set\" flag already exists in `ImageProperties::getUpscaledImage()` (L170–L189). [brief]\n- `ImageInfo::moveToFolder()` and `ImageCollection::deleteImage()` operate on the stored sidecar path. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-003",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "For an `ImageInfo` built through `ImageInfo::fromEntry()` over a fixture sidecar path, `getMetadata()` returns an `ImageMetadata` for a legacy fixture and for a structured fixture.",
+      "met": true
+    },
+    {
+      "criterion": "After `getMetadata()`, `isDataChanged()` is still false, and a second call returns the same cached object.",
+      "met": true
+    },
+    {
+      "criterion": "`getMetadata()` throws `MetadataException` when the sidecar file is missing or its content is unrecognized.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:30:44Z",
+      "completed_at": "2026-10-07T13:31:43Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Added ImageInfo::getMetadata(), which parses the stored sidecar through MetadataRegistry::parseFile() on first call and caches the result per instance without touching the changed flag.",
+        "Added ImageInfoTest coverage for lazy access, no changed flag, cache identity, and MetadataException for a missing or unrecognized sidecar."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageInfo.php",
+          "tests/ImageInfoTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 153,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:31:43Z",
+          "note": "Lazy per-instance caching uses a nullable property, matching the intent of ImageProperties::getUpscaledImage() but without a separate 'set' flag since ImageMetadata is never null once parsed.",
+          "loc": "src/ComfyUIOrganizer/ImageInfo.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:31:43Z",
+          "note": "Added a second test (missing/unrecognized sidecar throws) beyond the one named in the WP, to cover the throwing acceptance criterion.",
+          "loc": "tests/ImageInfoTest.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:31:43Z",
+          "note": "getSearchWords() and moveToFolder() still use getFolder()->getName(), which FolderInfo rejects for folder names that look like file names (e.g. `SD1.5`).",
+          "loc": "src/ComfyUIOrganizer/ImageInfo.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:35:46Z",
+      "completed_at": "2026-10-07T13:36:11Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Full suite (156 tests, no warnings) and PHPStan level 9 (no errors) pass.",
+        "ImageInfo::getMetadata() reviewed: lazy parse through MetadataRegistry::parseFile(), per-instance cache, no setDataChanged() or index write.",
+        "ImageInfoTest covers legacy and structured fixtures, unchanged flag, cache identity, and the missing/unrecognized throw; malformed-JSON, empty and scalar sidecars also verified manually to throw MetadataException."
+      ],
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:36:11Z",
+          "note": "No test for malformed-JSON sidecar; behavior verified manually (MetadataException 183002).",
+          "loc": "tests/ImageInfoTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:40:23Z",
+      "completed_at": "2026-10-07T13:40:49Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Reviewed 2 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. ImageInfo::getMetadata() is a minimal lazy accessor with a per-instance cache that delegates to the registry and never touches the index or the changed flag; tests cover legacy and structured fixtures, cache identity, and the throw cases."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageInfo.php",
+          "tests/ImageInfoTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:40:49Z",
+          "note": "[documentation-forward] api-surface.md needs ImageInfo::getMetadata() (returns ImageMetadata, lazy per-instance cache, throws MetadataException for a missing or unrecognized sidecar); data-flows.md needs a note on the lazy metadata path that never touches the index or the changed flag.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:44:04Z",
+      "completed_at": "2026-10-07T13:45:02Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Added ImageInfo::getMetadata() to api-surface.md, the lazy metadata path to data-flows.md, and a constraints.md rule on reading extra sidecar data through it (lazy, per-instance cache, no index write, MetadataException on a missing or unrecognized sidecar). Updated the module-consumer notes; CTX context regenerated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:45:01Z",
+          "note": "getSearchWords() and moveToFolder() still use getFolder()->getName(), which throws for folder names like SD1.5; constraints.md already lists the rule, the code is not yet fixed.",
+          "loc": "src/ComfyUIOrganizer/ImageInfo.php"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:45:02Z",
+  "last_updated": "2026-10-07T13:45:02Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:31:43Z",
+      "notes": [
+        "ImageInfo::getMetadata() throws MetadataException (ERROR_INVALID_STRUCTURE) for a missing or unrecognized sidecar; the result is cached per instance and never sets dataChanged/modified.",
+        "Docs stage: api-surface.md (ImageInfo::getMetadata()) and data-flows.md (lazy metadata path)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:36:11Z",
+      "notes": [
+        "All ACs verified; no defects. Corrupt, empty and non-object sidecars throw MetadataException; the cache is per instance and the changed flag is never set."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:40:49Z",
+      "notes": [
+        "Review PASS, no blocking findings. Documentation: ImageInfo::getMetadata() in api-surface.md and the lazy metadata path in data-flows.md."
+      ]
+    }
+  ]
+}

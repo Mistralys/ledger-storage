@@ -1,0 +1,188 @@
+{
+  "work_package_id": "WP-006",
+  "title": "ImageProperties flow keys and Closure typing",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Extend `ImageProperties` with the persisted flow keys and typed getters, and replace the loose `callable` typing of the modified callback with `Closure`.\n\n**Scope:**\n- `src/ComfyUIOrganizer/ImageProperties.php`\n- `tests/ImagePropertiesTest.php` (new)\n\n**Deliverables:**\n- Constants `KEY_FLOW_TYPE = 'flowType'`, `KEY_IS_PREVIEW = 'isPreview'`, `KEY_WORKFLOW_VERSION = 'workflowVersion'`\n- Getters `getFlowType(): ?string`, `getWorkflowVersion(): ?int` (reads the one `workflowVersion` key; `null` when absent or empty; no `flowVersion` key and no fallback rule), `isPreview(): bool`\n- The `$modifiedCallback` property and constructor parameter typed `Closure` instead of `callable`\n- `ImagePropertiesTest::testFlowGetters`\n\n**Estimated Complexity:** Low\n\n**Rationale:** The version reuses the existing `workflowVersion` key so a future version filter queries one key across both formats; `flowType` and `isPreview` are genuinely new and stay new keys, so a future filter does not need to re-read thousands of sidecars. The `Closure` typing is a one-line fix in a class this WP edits anyway; the only caller passes a first-class callable closure.\n\n**Rejected Approaches:** (a) A new `flowVersion` key with a fallback getter: keeps two keys for one concept and a permanent two-key reading rule. (b) Reshaping the flat bag into typed objects: changes the `images.json` contract for 3,208 entries, far outside this work. (c) Strict `in_array()` in `getLoRASummary()`: rejected here and recorded as a deferred item.\n\n**Notes:** `ImageProperties.php` is also edited by WP-003 (only the `KEY_VAE_NAME` constant); the edits are disjoint and the Sequencer should order the two. No other WP is blocked on this one, except that WP-007's `testIndexesStructuredSidecar` reads the bag keys directly and does not depend on the getters. Documentation (docs stage): `api-surface.md` (`ImageProperties` new keys, getters, `Closure` constructor parameter), shared with other WPs' docs stages.\n\n**Code Observations:**\n- `ImageProperties` is a typed getter set over an `ArrayDataCollection` bag; `getBool` accepts `true` and the string `'true'` (case-insensitive); there is no `getIntN`. [brief]\n- The only construction site of `ImageProperties` is `ImageInfo::__construct()`, which passes `$this->onPropertiesModified(...)`. [brief]\n- Neither `ImageProperties` nor `ImageInfo` is `final`; both can be constructed with non-existent paths. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`getWorkflowVersion()` returns the `workflowVersion` value as `int` and `null` when the key is absent or empty; `getFlowType()` returns `null` when absent; `isPreview()` reflects the `isPreview` key (`testFlowGetters`).",
+      "met": true
+    },
+    {
+      "criterion": "`ImageProperties` declares no `flowVersion` key and no fallback getter.",
+      "met": true
+    },
+    {
+      "criterion": "The `ImageProperties` constructor parameter and the `$modifiedCallback` property are typed `Closure`, and the existing `ImageInfo::__construct()` call site still works unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`composer test` passes with no warnings and `composer analyze` stays at level 9 with zero findings, no baseline and no ignore comments.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:18:10Z",
+      "completed_at": "2026-10-07T13:19:18Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Added flow key constants and getFlowType()/getWorkflowVersion()/isPreview() to ImageProperties; typed the modified callback as Closure.",
+        "Added ImagePropertiesTest covering the flow getters."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageProperties.php",
+          "tests/ImagePropertiesTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:19:18Z",
+          "note": "getLoRASummary() uses non-strict in_array() against LoRA IDs; strict comparison would be safer. Deferred per WP.",
+          "loc": "src/ComfyUIOrganizer/ImageProperties.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:20:42Z",
+      "completed_at": "2026-10-07T13:21:15Z",
+      "duration_ms": 33000,
+      "summary": [
+        "composer test (137 tests, no warnings) and composer analyze (level 9, 0 errors) pass.",
+        "All 4 AC verified: getters/null handling, no flowVersion key or fallback, Closure typing confirmed via reflection and the unchanged ImageInfo call site (only construction site).",
+        "Ad hoc edge cases (float, negative, whitespace, bool, array, zero) raise no exceptions; one low-priority observation recorded."
+      ],
+      "metrics": {
+        "tests_passed": 137,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:21:09Z",
+          "note": "Ad hoc probing: a float value (32.0) yields null, while numeric strings like '32.7' or '1e3' are truncated/cast to 32/1000, and 0 is returned as 0 (not null). Current ImageIndexer output only stores string/int versions, so no real impact, but tests do not cover float, negative or whitespace input. Consider documenting or tightening (ctype_digit) if the version feeds a filter.",
+          "loc": "src/ComfyUIOrganizer/ImageProperties.php::getWorkflowVersion"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:23:11Z",
+      "completed_at": "2026-10-07T13:23:28Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed 2 files (ImageProperties, ImagePropertiesTest). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Single workflowVersion key reused, Closure typing correct, tests cover present/absent/empty/non-numeric cases. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/ImageProperties.php",
+          "tests/ImagePropertiesTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:23:28Z",
+          "note": "is_numeric() accepts '32.7'/'1e3'; harmless now, tighten to a digits-only check if the version feeds a filter.",
+          "loc": "src/ComfyUIOrganizer/ImageProperties.php::getWorkflowVersion"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:23:28Z",
+          "note": "call_user_func() on a Closure can be a direct invocation; cosmetic.",
+          "loc": "src/ComfyUIOrganizer/ImageProperties.php::handleModified"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T13:24:40Z",
+      "completed_at": "2026-10-07T13:25:22Z",
+      "duration_ms": 42000,
+      "summary": [
+        "Updated the ImageProperties section of api-surface.md with the flow key constants, getFlowType()/getWorkflowVersion()/isPreview(), the Closure parameter and the single workflowVersion key. Regenerated .context via ctx generate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/ (regenerated via ctx generate)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-07T13:25:22Z",
+          "note": "ImageProperties section lacked flow keys, getters and Closure typing; added, including getWorkflowVersion() cast behavior reported by QA/Reviewer.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T13:25:22Z",
+          "note": "Non-strict in_array() against LoRA IDs is a deferred item with no entry in constraints.md; add one if it is not fixed soon.",
+          "loc": "src/ComfyUIOrganizer/ImageProperties.php::getLoRASummary"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T13:25:22Z",
+  "last_updated": "2026-10-07T13:25:22Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T13:19:18Z",
+      "notes": [
+        "Docs stage: api-surface.md (ImageProperties KEY_FLOW_TYPE, KEY_IS_PREVIEW, KEY_WORKFLOW_VERSION, getFlowType/getWorkflowVersion/isPreview, Closure constructor parameter)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T13:21:15Z",
+      "notes": [
+        "QA PASS. One low-priority edge-case observation on getWorkflowVersion() with float/'32.7'/'1e3' inputs (no real impact with current indexer output)."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T13:23:28Z",
+      "notes": [
+        "Code review PASS, no blockers. Docs per Developer handoff: api-surface.md for ImageProperties flow keys, getters and Closure parameter."
+      ]
+    }
+  ]
+}

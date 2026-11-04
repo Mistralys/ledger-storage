@@ -1,0 +1,248 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Metadata module foundation: exception, value objects, format interface, base format",
+  "description": "**Plan Context:** The organizer indexes images through a legacy date-keyed JSON sidecar; this plan adds a metadata module that finds and parses both the legacy and the new structured sidecar into one immutable `ImageMetadata`, extracts the per-image indexer logic into a testable `ImageAnalyzer`, and keeps legacy indexing byte-identical.\n\n**Description:** Create the `Metadata/` namespace with `MetadataException`, the immutable result and sub-objects, the resolution value objects, `SidecarFormatInterface` and the abstract `BaseSidecarFormat` with the lenient nullable readers, and register the new module in `context.yaml`.\n\n**Scope:**\n- `src/ComfyUIOrganizer/Metadata/MetadataException.php`, `ImageMetadata.php`, `FlowInfo.php`, `SamplerInfo.php`, `UpscaleInfo.php`, `LoRAUsage.php`, `ResolvedSidecar.php`, `SidecarResolution.php`, `SidecarFormatInterface.php`, `BaseSidecarFormat.php`\n- `tests/Metadata/ImageMetadataTest.php`\n- `context.yaml`\n\n**Deliverables:**\n- `MetadataException` extending `OrganizerException` with `ERROR_NO_MODEL_NAME = 183001` and `ERROR_INVALID_STRUCTURE = 183002`\n- `ImageMetadata` as an immutable object whose constructor takes only optional `null`-defaulted parameters except the format ID, with the getters named in the plan (`getFormatID()`, `getDate(): ?Microtime`, `getModelName()`, `getVaeName()`, `getClipNames(): ?string`, `getSeed()`, `getWidth()`, `getHeight()`, `getCFG()`, `getPositivePrompt()`, `getNegativePrompt()`, `getTestName()`, `getTestNumber()`, `getBatchNumber()`, `getFolderName()`, `getFilePrefix()`, `isEmbedFlow()`, `getLoRATriggers(): ?string`, `getFlow()`, `getSampler()`, `getUpscale()`, `getLoRAs(): ?LoRAUsage[]`, `getIndexProperties(): array<string,string>`, `getRawData()`); sub-objects always present with nullable fields\n- `FlowInfo` (`getTypeName()`, `getVersion()`, `isPreview()`, `isNegativePromptEnabled()`), `SamplerInfo` (`getName()`, `getScheduler()`, `getSteps()`, `getPreviewSteps()`, `getRefinerSteps()`), `UpscaleInfo` (`getFactor()`, `getSteps()`, `getCalculatedFactor()`, `isUpscaled()`, `getModelName()`), `LoRAUsage` (`getID()`, `getStrength(): ?float`, `getTriggerWords(): ?string`)\n- `ResolvedSidecar` (sidecar `JSONFile`, matched format, decoded `ArrayDataCollection`) and `SidecarResolution` (`getSidecar()`, `isResolved()`, `getUnrecognizedCandidates(): JSONFile[]`)\n- `SidecarFormatInterface` with `getID()`, `getPriority()`, `getSidecarCandidates(FileInfo): string[]`, `detect(ArrayDataCollection): bool`, `parse(ArrayDataCollection): ImageMetadata`\n- Abstract `BaseSidecarFormat` with `?string` / `?int` / `?float` / `?bool` readers built on `getKey()` with `is_*` narrowing, and `normalizeFloat()` returning `(string) round($value, 4)`\n- `tests/Metadata/ImageMetadataTest.php::testEmptyMetadataReturnsNulls`\n- A `Metadata` module block in `context.yaml` mirroring the `LoRAs` / `Workflows` blocks, and `'Metadata/'` added to the Core module's `excludePatterns`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** One value object for all formats gives the GUI and future features a single read API, with polymorphism on the parsing side where the formats differ. Nullable getters keep \"information not available\" distinguishable from \"empty\"; named arguments with `null` defaults make an absent field `null` by construction and keep formats from diverging on parameter order.\n\n**Rejected Approaches:** (a) A shared interface implemented by one metadata class per format: repeats about 25 getters per format and lets them drift. (b) Plain arrays: loses types. (c) A separate builder class for `ImageMetadata`: not justified unless the field count keeps growing. (d) A positional constructor of about 25 required parameters: invites the parameter-order drift the unified object is meant to prevent. (e) Passing a raw decoded array to the formats: the typed-boundary rule in `constraints.md` says to pass a typed data object, and `ArrayDataCollection` lets the formats use the `getKey()` narrowing that already satisfies level 9.\n\n**Notes:** `Metadata/` must not reference `ImageIndex`, `ImageIndexEntry`, `ImageIndexer` or `ImageAnalyzer`. `ImageMetadata::getDate()` is nullable because the structured sidecar has no date. Level 9 must be met without casts, `@var` overrides or ignore comments (`ArrayDataCollection` has only `getStringN()` as a nullable reader, so the readers cannot use its silent-default getters). Documentation (docs stage): `docs/agents/project-manifest/api-surface.md` (new \"Metadata\" section for the classes of this WP), `constraints.md` (`Metadata/` does not depend on core indexing classes; sidecars are read through `ArrayDataCollection`). Both files are shared with the docs stages of other WPs, which add their own sections.\n\n**Code Observations:**\n- Error codes in use across `src/`: 179301, 179401–179405, 179501, 179601, 180901–180904, 181001, 182301, 182302; the 183xxx range is unused. [brief]\n- `context.yaml` L101–L129: the Core module scans `src/ComfyUIOrganizer` and excludes `Ajax/`, `LoRAs/`, `Pages/`, `Workflows/`; each excluded folder has its own block (L131–L215); a new `Metadata/` folder silently joins Core without the same treatment. [brief]\n- `ArrayDataCollection` has `getString`, `getStringN`, `getInt`, `getFloat`, `getBool`; no `getIntN` / `getFloatN`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`MetadataException::ERROR_NO_MODEL_NAME` is `183001` and `MetadataException::ERROR_INVALID_STRUCTURE` is `183002`, and the class extends `OrganizerException`.",
+      "met": true
+    },
+    {
+      "criterion": "An `ImageMetadata` built with only the format ID as a named argument returns `null` from every scalar getter, from `getClipNames()`, `getLoRATriggers()` and `getLoRAs()`, and returns non-null `FlowInfo`, `SamplerInfo` and `UpscaleInfo` whose fields are all `null` (`testEmptyMetadataReturnsNulls`).",
+      "met": true
+    },
+    {
+      "criterion": "`ImageMetadata`, `FlowInfo`, `SamplerInfo`, `UpscaleInfo` and `LoRAUsage` have no setters and no public mutable state, and `ImageMetadata` exposes every getter listed in Deliverables, including `getRawData()` and `getIndexProperties()`.",
+      "met": true
+    },
+    {
+      "criterion": "The `BaseSidecarFormat` readers return `null` for an absent key and the value for a key of the matching type, so \"absent\" stays distinguishable from \"empty\"; `normalizeFloat(6.200000000000001)` gives `'6.2'` and `normalizeFloat(0.4000000000000001)` gives `'0.4'`.",
+      "met": true
+    },
+    {
+      "criterion": "`context.yaml` contains a `Metadata` module block and the Core module's `excludePatterns` lists `Metadata/`.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer dump-autoload`, `composer test` passes with no warnings and `composer analyze` reports zero findings at level 9 with no baseline, no ignore comments and no casts of `mixed`.",
+      "met": true
+    },
+    {
+      "criterion": "`SidecarFormatInterface` declares exactly `getID()`, `getPriority()`, `getSidecarCandidates()`, `detect()` and `parse()`; `ResolvedSidecar` exposes the sidecar `JSONFile`, the matched format and the decoded `ArrayDataCollection`; `SidecarResolution` exposes `getSidecar()`, `isResolved()` and `getUnrecognizedCandidates()`, and `isResolved()` is `false` when built without a sidecar.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-07T12:50:14Z",
+      "completed_at": "2026-10-07T12:53:35Z",
+      "duration_ms": 201000,
+      "summary": [
+        "Added the Metadata module foundation: MetadataException, immutable ImageMetadata with FlowInfo/SamplerInfo/UpscaleInfo/LoRAUsage, ResolvedSidecar, SidecarResolution, SidecarFormatInterface and abstract BaseSidecarFormat with lenient nullable readers and normalizeFloat. Registered the Metadata module in context.yaml and excluded it from Core. Added tests; composer test and composer analyze (level 9) are clean."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/MetadataException.php",
+          "src/ComfyUIOrganizer/Metadata/ImageMetadata.php",
+          "src/ComfyUIOrganizer/Metadata/FlowInfo.php",
+          "src/ComfyUIOrganizer/Metadata/SamplerInfo.php",
+          "src/ComfyUIOrganizer/Metadata/UpscaleInfo.php",
+          "src/ComfyUIOrganizer/Metadata/LoRAUsage.php",
+          "src/ComfyUIOrganizer/Metadata/ResolvedSidecar.php",
+          "src/ComfyUIOrganizer/Metadata/SidecarResolution.php",
+          "src/ComfyUIOrganizer/Metadata/SidecarFormatInterface.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "tests/Metadata/ImageMetadataTest.php",
+          "tests/Metadata/BaseSidecarFormatTest.php",
+          "tests/Metadata/SidecarResolutionTest.php",
+          "context.yaml"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 72,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-07T12:53:35Z",
+          "note": "Field types: seed is ?string (bag values are strings, seeds can exceed PHP_INT_MAX); testNumber/batchNumber ?int; cfg ?float; UpscaleInfo factor/calculatedFactor ?float. readFloat() widens JSON ints to float. Readers are protected in BaseSidecarFormat; tests use a named helper subclass in the same test file.",
+          "loc": "src/ComfyUIOrganizer/Metadata/ImageMetadata.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:53:35Z",
+          "note": "No nested-object reader yet; both formats will need one for image/prompt/sampler/flow sections. A readObject(): ?ArrayDataCollection helper would avoid duplicating the is_array narrowing.",
+          "loc": "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-07T12:53:50Z",
+      "completed_at": "2026-10-07T12:55:12Z",
+      "duration_ms": 82000,
+      "summary": [
+        "composer dump-autoload, composer test (72 tests, 75918 assertions, no warnings) and composer analyze (level 9, no baseline) are clean.",
+        "All 7 acceptance criteria verified by code inspection, tests and a throwaway reflection probe: exception codes and parent, null-only empty ImageMetadata with non-null sub-objects, no setters/public mutable state, lenient readers and normalizeFloat results, context.yaml Metadata block with Core exclusion, interface/resolution value objects.",
+        "Edge-case probe found only minor, non-blocking behaviours (recorded as observations)."
+      ],
+      "metrics": {
+        "tests_passed": 72,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:55:12Z",
+          "note": "normalizeFloat(-0.0) gives '-0'; values below 0.00005 collapse to '0'; NAN/INF pass through.",
+          "loc": "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:55:12Z",
+          "note": "readInt() rejects whole floats (5.0) while readFloat() widens ints; asymmetric but strict by design.",
+          "loc": "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:55:12Z",
+          "note": "ImageMetadata private flow/sampler/upscale are not readonly; no tests assert immutability, exception codes or the context.yaml module block.",
+          "loc": "src/ComfyUIOrganizer/Metadata/ImageMetadata.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-07T12:56:29Z",
+      "completed_at": "2026-10-07T12:57:18Z",
+      "duration_ms": 49000,
+      "summary": [
+        "Reviewed the 10 Metadata source files and context.yaml. 0 Blocking, 1 Fix-Forward applied (ImageMetadata sub-object properties made readonly; 72 tests and PHPStan level 9 still clean), 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComfyUIOrganizer/Metadata/ImageMetadata.php",
+          "src/ComfyUIOrganizer/Metadata/BaseSidecarFormat.php",
+          "src/ComfyUIOrganizer/Metadata/FlowInfo.php",
+          "src/ComfyUIOrganizer/Metadata/SamplerInfo.php",
+          "src/ComfyUIOrganizer/Metadata/UpscaleInfo.php",
+          "src/ComfyUIOrganizer/Metadata/LoRAUsage.php",
+          "src/ComfyUIOrganizer/Metadata/ResolvedSidecar.php",
+          "src/ComfyUIOrganizer/Metadata/SidecarResolution.php",
+          "src/ComfyUIOrganizer/Metadata/SidecarFormatInterface.php",
+          "src/ComfyUIOrganizer/Metadata/MetadataException.php",
+          "context.yaml"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 72,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:57:18Z",
+          "note": "Marked the private flow/sampler/upscale properties readonly (assigned once in the constructor) so the immutability guarantee is enforced by the language, addressing the QA coverage-gap note. No behavior change; tests and PHPStan re-run clean.",
+          "loc": "src/ComfyUIOrganizer/Metadata/ImageMetadata.php"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-07T12:57:18Z",
+          "note": "[documentation-forward] Add the Metadata module to api-surface.md and document the lenient-reader contract (null = absent or wrong type; readInt strict vs readFloat widening; normalizeFloat rounds to 4 decimals, -0.0 gives '-0') and the Metadata/ constraints in constraints.md.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-07T12:57:36Z",
+      "completed_at": "2026-10-07T12:59:51Z",
+      "duration_ms": 135000,
+      "summary": [
+        "Added a Metadata section to api-surface.md covering MetadataException, ImageMetadata, the four sub-objects, SidecarFormatInterface, BaseSidecarFormat (lenient reader contract, readInt strict vs readFloat widening, normalizeFloat rounding edge cases) and the resolution value objects.",
+        "Added a Sidecar metadata module section to constraints.md (immutability, null semantics, readers, normalizeFloat, string seed, exception range, Formats/ convention, module boundaries, not-yet-wired note) and the Tests\\Metadata namespace.",
+        "Added a Where-to-Start entry in the manifest README. Regenerated .context/ through ctx generate; context.yaml needed no change. Addressed the reviewer documentation-forward item."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/README.md",
+          ".context/modules/metadata/architecture-metadata.md",
+          ".context/modules/core/architecture-core.md",
+          ".context/project-manifest.md",
+          ".context/project-folder-structure.md",
+          ".context/project-overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:59:51Z",
+          "note": "Metadata sections state that no resolver, concrete format or consumer exists yet; revise api-surface.md, constraints.md and data-flows.md when the formats, resolver and ImageAnalyzer land in later work packages.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-07T12:59:51Z",
+          "note": "No further documentation observations — data-flows.md, tech-stack.md and README.md remain accurate because the indexer still reads the legacy sidecar and the module is not yet consumed."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-07T12:59:51Z",
+  "last_updated": "2026-10-07T12:59:51Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-07T12:53:35Z",
+      "notes": [
+        "Metadata foundation is in place. ImageMetadata uses named null-defaulted constructor args (seed ?string, testNumber/batchNumber ?int). BaseSidecarFormat exposes protected readString/readInt/readFloat/readBool/normalizeFloat. Docs stage: add Metadata section to api-surface.md and the Metadata/ dependency and ArrayDataCollection rules to constraints.md. 72 tests pass, PHPStan level 9 clean. Unrelated pre-existing working-tree changes (.gitattributes, data/loras/loras.json) were not touched."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-07T12:55:12Z",
+      "notes": [
+        "QA passed. Code-review: note ImageMetadata's non-readonly private sub-object properties and the readInt/readFloat asymmetry (low priority). The unrelated working-tree changes (.gitattributes, data/loras/loras.json) were not touched."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-07T12:57:18Z",
+      "notes": [
+        "Code review PASS. Documentation: add Metadata section to api-surface.md and Metadata/ rules to constraints.md (see documentation-forward comment). Fix-forward: ImageMetadata sub-object props now readonly."
+      ]
+    }
+  ]
+}
