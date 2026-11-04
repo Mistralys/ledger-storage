@@ -1,0 +1,158 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Version alias guard in the core planner",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Validate every `version` override against the package's root `require`/`require-dev` constraint before any write, blocking the switch with an actionable message on conflict instead of letting `composer update` fail mid-switch, and surface the same conflict as a `switch-describe` warning.\n\n**Scope:**\n- `src/Utils/DevConfigTransformer.php` (`apply()`, `deriveAlias()` area only — classifier methods are WP-008)\n- `src/State/DevTransformResult.php`\n- `src/ConfigSwitcher.php` (`switch_planProdToDev()`, `switch_planDevRefresh()`, `describe()`)\n- `tests/TestSuites/TestDevConfigTransformer.php` (conflict-detection tests only)\n- `tests/TestSuites/TestSwitching.php`\n- `tests/TestSuites/TestDescribe.php`\n- `tests/IntegrationSuites/TestVersionOverride.php`\n\n**Deliverables:**\n- `DevConfigTransformer::apply()` extended with an optional `?VersionConstraintChecker` (default: a new instance), populating a new `DevTransformResult::getVersionConflicts()` (`{packageName, version, constraint, section, check, lockedVersion}`); `SOURCE_LOCKED` aliases are never checked.\n- `MESSAGE_VERSION_OVERRIDE_CONFLICT = 182230` (level `Warning`).\n- `switch_planProdToDev()` and `switch_planDevRefresh()` run `apply()` before any `copyTo`/`putData`, blocking through `switch_blockedPlan()` on any conflict with a message naming the package, pinned version, constraint, locked version, file and fix.\n- `describe()` reports the same conflict as a warning.\n- `test_conflictingOverrideIsReported`, `test_lockedAliasIsNotChecked`, `test_requireDevConstraintIsUsed`, `test_unverifiableCheckYieldsNoConflict` in `TestDevConfigTransformer.php`.\n- `test_conflictingOverrideBlocksProdToDev`, `test_conflictingOverrideBlocksDevRefresh` (new), and `test_malformedOverrideBlocks` (converted from `test_malformedVersionIsWrittenVerbatim`, L572, which is removed) in `TestSwitching.php`.\n- `test_conflictingOverrideWarning` in `TestDescribe.php`.\n- `test_malformedVersionFailsComposerUpdate` replaced by `test_malformedVersionBlocksSwitch`, new `test_conflictingVersionBlocksSwitch`, and `test_switchProdRecoversAfterRejectedVersion` (L201) rewritten as `test_switchDevSucceedsAfterRemovingRejectedPin` in `TestVersionOverride.php`, with docblocks rewritten to drop cross-references to the removed write-then-fail behavior.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Block instead of silently falling back on a conflicting pin, because the `version` key is an explicit user statement and silently overriding it would break the v3 transparency rule as surely as the current failure does; blocking before any write keeps the project untouched and names exactly which line to change. The check is scoped to the root constraint only, since transitive constraints are Composer's solver's job.\n\n**Rejected Approaches:** Falling back to the locked version with a warning in the change set — rejected because it silently overrides an explicit user setting. Letting Composer fail (status quo) — rejected because it leaves the project half-switched. Prompting to drop the pin — rejected because it would require writing the user's `local-repositories.json`, an extra file mutation outside the confirmed change set.\n\n**Notes:** Depends on WP-001 (`VersionConstraintChecker`) and WP-002 (the `Warning` level for the block message, and the `addMessage()` signature it calls). WP-008 is sequenced **after** this WP, since both touch `src/Utils/DevConfigTransformer.php` and the plan explicitly calls out the conflicting-edit risk. `src/ConfigSwitcher.php` is also touched by WP-002, WP-004 (construction sites only), WP-006 and WP-007 — land WP-002 first. Snapshot copy currently runs before `apply()` in `switch_planProdToDev()`; this WP must reorder so validation precedes the first write.\n\n**Code Observations:** `DevConfigTransformer::deriveAlias()` (≈L265–L280) returns `[override, SOURCE_OVERRIDE]` whenever `LocalRepository::getVersionOverride()` is non-null, falling back to `LockFile::getLockedVersion()` (`SOURCE_LOCKED`) only when there is no override, with the override never checked against the root constraint [brief]. `DevTransformResult` already has `SOURCE_OVERRIDE`/`SOURCE_LOCKED`/`SOURCE_NONE` constants and `getVersionDerivations()` [brief]. The blocked-precondition pattern (`switch_blockedPlan()`, warning message, `ERROR_SWITCH_BLOCKED`) already exists for the stale PROD lock in `switch_planProdToDev()` (≈L917–L935) [brief]. `switch_planProdToDev()`'s snapshot copy (`copyTo`, `tryCopyTo`) runs before `DevConfigTransformer::apply()` today, so validation must be reordered ahead of the first write [brief]. `TestVersionOverride.php`'s fixture uses constraint `^2.0`, locked `2.0.0` [brief]; `test_explicitVersionPinsResolvedPackage()` (L87) uses override `2.1.0` against `^2.0`, which satisfies the constraint and is unaffected [brief]. `IntegrationTestCase.php::setLocalRepositoryVersionOverride(?string $version)` (L237) accepts `null` to remove the pin; `bootstrapProd()` (L74), `runSwitch()` (L138), `readFile()` (L188) and `decodeJsonFile()` (L204) are the helpers the rewritten recovery test uses [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A version override that violates the package's root constraint blocks switch-dev/switch-update before any file is written or operation recorded, with code 182230 naming the package, pinned version, constraint, locked version and fix; composer.json is byte-identical to its pre-switch content and no composer/composer-prod.json snapshot is created.",
+      "met": true
+    },
+    {
+      "criterion": "A malformed version override (ConstraintCheck::Invalid) blocks the same way instead of failing inside composer update.",
+      "met": true
+    },
+    {
+      "criterion": "With no semver engine available (VersionConstraintChecker built with a nonexistent class name), a violating override yields no conflict and the switch proceeds with SOURCE_OVERRIDE applied, unblocked.",
+      "met": true
+    },
+    {
+      "criterion": "A SOURCE_LOCKED alias produces no conflict regardless of outcome.",
+      "met": true
+    },
+    {
+      "criterion": "switch-describe lists a conflicting override as a warning naming the package and the constraint.",
+      "met": true
+    },
+    {
+      "criterion": "The constraint is read from require-dev when the package is declared there instead of require.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:41:46Z",
+      "completed_at": "2026-10-08T09:53:12Z",
+      "duration_ms": 686000,
+      "summary": [
+        "Extended DevConfigTransformer::apply() with an optional VersionConstraintChecker (defaulting to a new instance) that validates every SOURCE_OVERRIDE alias against the package's root require/require-dev constraint (read before that same iteration overwrites it), populating a new DevTransformResult::getVersionConflicts() entry per violating/unparseable override; SOURCE_LOCKED aliases and packages with no root constraint are never checked. Added ConfigSwitcher::MESSAGE_VERSION_OVERRIDE_CONFLICT (182230, Warning level) and a switch_reportVersionConflicts() helper that names the package, pinned version, constraint, PROD-locked version, the local-repositories.json file to fix, and the fix itself. Wired the check into switch_planProdToDev() (reordered so apply() and the conflict check run before the composer-prod.* snapshot copy and composer.json write) and switch_planDevRefresh() (checked right after apply(), before putData()), both blocking via switch_blockedPlan() on any conflict. Added describe_versionConflictWarnings() so switch-describe reports the same conflict non-blockingly, checking against the production snapshot in DEV mode or the main composer.json otherwise. Converted test_malformedVersionIsWrittenVerbatim into test_malformedOverrideBlocks and added test_conflictingOverrideBlocksProdToDev/test_conflictingOverrideBlocksDevRefresh in TestSwitching.php; added five conflict-detection tests to TestDevConfigTransformer.php; added test_conflictingOverrideWarning to TestDescribe.php; replaced test_malformedVersionFailsComposerUpdate and test_switchProdRecoversAfterRejectedVersion with test_malformedVersionBlocksSwitch, test_conflictingVersionBlocksSwitch and test_switchDevSucceedsAfterRemovingRejectedPin in the Tier 2 TestVersionOverride.php, updating cross-referencing docblocks to drop the removed write-then-fail narrative."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/DevTransformResult.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestDevConfigTransformer.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/IntegrationSuites/TestVersionOverride.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-08T09:53:12Z",
+          "note": "Code Insights section: observations recorded incrementally via ledger_add_observation during implementation. (decision, medium) DevConfigTransformer::apply() reads the root constraint before overwriting it with '*' in the same loop iteration -- safe only because each package is touched once per apply() call; worth flagging to a reviewer since it's a read-before-write-in-the-same-pass pattern. (decision, low) writeMessage()-style discussion N/A here; instead: ConfigSwitcher::describe_versionConflictWarnings() reuses the full DevConfigTransformer::apply() purely to read getVersionConflicts(), discarding the rebuilt config -- avoids duplicating the constraint-check logic a second time, safe since apply() is pure. No code smells or dead code encountered in the touched files beyond what's already noted."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T13:57:18Z",
+      "completed_at": "2026-10-08T13:58:08Z",
+      "duration_ms": 50000,
+      "summary": [
+        "Full Verification Stack executed against WP-004 (version alias guard). Build/runtime check: composer test 288/288, composer test-integration 78/78, composer analyze (PHPStan, 84 files) all green. All 6 ACs verified by direct code reading against DevConfigTransformer::apply()/ConfigSwitcher: (1) switch_planProdToDev()'s conflict check (switch_reportVersionConflicts) runs at L1011-1014, strictly before the composer-prod.* snapshot copy (L1019-1020) and the composer.json write (L1022), blocking via switch_blockedPlan() with MESSAGE_VERSION_OVERRIDE_CONFLICT (182230) naming package/version/constraint/locked version/file/fix; (2) ConstraintCheck::Invalid.blocks()===true, same code path blocks malformed overrides; (3) VersionConstraintChecker::check() returns Unverifiable (blocks()===false) when either duck-typed semver class is missing, so an unverifiable check never populates getVersionConflicts(); (4) the conflict-population guard in apply() (L115) requires source===SOURCE_OVERRIDE, structurally excluding SOURCE_LOCKED; (5) describe_versionConflictWarnings() (wired into describe() at L488) reuses apply() to report the same conflicts non-blockingly; (6) the constraint read at L112/L116 picks require-dev over require whenever the package is declared there. switch_planDevRefresh()'s equivalent check (L1103-1106) also precedes its putData(). No regressions found; no new coverage gaps beyond those already flagged by the Developer."
+      ],
+      "metrics": {
+        "test_coverage": "composer test 288/288, composer test-integration 78/78, PHPStan 84 files clean",
+        "tests_passed": 366,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T13:58:08Z",
+          "note": "No new test observations beyond those already recorded incrementally during this pipeline (build/regression check and the blocking-order/structural-exclusion edge-case review) — test infrastructure and coverage are adequate for the verified scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T13:59:57Z",
+      "completed_at": "2026-10-08T14:00:47Z",
+      "duration_ms": 50000,
+      "summary": [
+        "Reviewed all 7 modified files (DevConfigTransformer.php, DevTransformResult.php, ConfigSwitcher.php, TestDevConfigTransformer.php, TestSwitching.php, TestDescribe.php, TestVersionOverride.php). Verified the conflict check runs before any write in both switch_planProdToDev() and switch_planDevRefresh(), the describe() warning path reuses apply() correctly, and the new test coverage matches each AC precisely. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/DevTransformResult.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestDevConfigTransformer.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/IntegrationSuites/TestVersionOverride.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:00:47Z",
+          "note": "No blocking issues. The version-conflict guard is well-architected: DevConfigTransformer::apply() stays a pure reporter (never blocks itself), leaving the blocking decision to ConfigSwitcher's callers, which correctly run the check before any copyTo/putData in both planning paths. Message 182230 names package, pinned version, constraint, section, PROD-locked version, the file to fix and the fix itself, matching the AC verbatim. Test coverage (TestDevConfigTransformer, TestSwitching, TestDescribe, TestVersionOverride) is thorough: conflicting override reported but not blocking inside apply(), require-dev constraint preference, SOURCE_LOCKED exclusion, unverifiable-checker fallback, and the full blocking integration path are each independently tested."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:02:29Z",
+      "completed_at": "2026-10-08T14:04:35Z",
+      "duration_ms": 126000,
+      "summary": [
+        "Updated docs/agents/project-manifest/api-surface.md with the new MESSAGE_VERSION_OVERRIDE_CONFLICT (182230) constant and its prose, DevTransformResult::getVersionConflicts()/hasVersionConflicts(), DevConfigTransformer::apply()'s new ?VersionConstraintChecker parameter, and a describe()-warning cross-reference. Updated docs/agents/project-manifest/switching-decision-table.md's Row 1/Row 2 'Blocked when' cells to document the new pre-write version-conflict guard. Updated docs/agents/project-manifest/constraints.md's error-code range (182201-182230) and MESSAGE_VERSION_OVERRIDE_CONFLICT description. Added a README.md Features bullet describing the new guard, since it is the plan's headline user-facing deliverable. Code review produced 0 documentation-forward items."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/switching-decision-table.md",
+          "docs/agents/project-manifest/constraints.md",
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:04:35Z",
+          "note": "No observations beyond those already recorded incrementally via ledger_add_observation during this pipeline."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T14:04:35Z",
+  "last_updated": "2026-10-08T14:04:35Z"
+}

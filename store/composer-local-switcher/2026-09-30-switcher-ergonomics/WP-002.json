@@ -1,0 +1,213 @@
+{
+  "work_package_id": "WP-002",
+  "title": "FileSystem Write Choke-Point and File-Abstraction Rework",
+  "description": "**Plan Context:** This plan makes the composer-local-switcher's switching mechanism observable and programmatically consumable by replacing prose-only reporting with typed value objects, a single write choke-point, unified reconciliation, a state-description call, and structured exception context, shipped as v3.0.0.\n\n**Description:** Introduce `src/Utils/FileSystem.php` as the single point through which every file mutation passes, with a dry-run overlay, and route all existing I/O in `BaseFile`, `ConfigFile`, `LockFile`, `FlagFile` and `ConfigSwitcher` through it.\n\n**Scope:**\n- New `src/Utils/FileSystem.php`\n- `src/Utils/BaseFile.php` (delegate `exists()`, `getModifiedDate()`, `delete()`, `copyTo()`, `tryCopyTo()`)\n- `src/Utils/ConfigFile.php` (delegate `getData()`/`putData()`; propagate the facade to its eager `LockFile`)\n- `src/Utils/LockFile.php` (`getContent()` delegation)\n- `src/Utils/FlagFile.php` (`create()` delegation)\n- `src/ConfigSwitcher.php` (construct and own one `FileSystem`; propagate it to `$mainFile`, `$prodFile`, `$devFile`, `$statusFile` and every `FlagFile` from `getFlagFile()`; add `getFileSystem()`)\n\n**Deliverables:**\n- `FileSystem` with `exists()`, `read()`, `modifiedTime()`, `write()`, `copy()`, `delete()`, `setDryRun()`, `isDryRun()`, `getOperations()`, `clearOperations()`.\n- Real-mode behavior: perform the I/O then record an applied `FileOperation`, throwing the existing `ComposerSwitcherException` codes (`ERROR_CANNOT_WRITE_FILE`, `ERROR_CANNOT_DELETE_FILE`, `ERROR_CANNOT_COPY_FILE`, `ERROR_CANNOT_READ_FILE`).\n- Dry-run mode behavior: an in-memory overlay (`path → pending content|null`) that `exists()`/`read()`/`modifiedTime()` consult before the disk, no mutating PHP function ever called, and `copy()` resolving its source through `read()` so a copy of a pending write works.\n- `BaseFile::tryCopyTo()` condition changed from `$this->exists() && $target->exists()` to `$this->exists()` only, with the docblock updated.\n- All four file classes and `ConfigSwitcher` routed through one shared `FileSystem` instance per switcher.\n- `tests/TestSuites/TestSwitching.php::test_tryCopyToCreatesMissingTarget` (new) proving the first PROD→PROD lock backup now produces `composer-prod.lock`.\n\n**Estimated Complexity:** High — justified: this WP is the plan's single architectural seam, touching five files simultaneously (the facade plus its four existing consumers) because the choke-point guarantee only holds if every mutation site is converted in the same pass; splitting it across WPs would leave an interim state where some I/O is routed and some is not, which is exactly the half-migration risk the plan's own Risks table calls out.\n\n**Rationale:** The `FileSystem` facade is the load-bearing decision of the plan. Routing all I/O through one object makes the dry-run guarantee structural — a dry run cannot write because the writer refuses to, not because every caller remembered to ask.\n\n**Rejected Approaches:**\n- A `$dryRun` boolean threaded through `switchTo()` → `switch_copyLockFiles()` → the four case methods → `switch_adjustConfigForDev()` — rejected because it would have to be honoured at roughly a dozen independent mutation sites, and any site that forgets it writes to disk during a \"preview\".\n- A separate `previewSwitch()` that recomputes the effects independently, without a facade — rejected because an independent preview duplicates the state machine and will drift from it, the same two-implementations problem the plan is fixing for reconciliation.\n- No in-memory overlay (reads always hit disk) — rejected because a preview of the first-ever switch would then crash: `switch_adjustConfigForDev()` reads `composer-prod.json`, which the init step would only just have \"created\".\n- Copy the project to a temp directory and run for real — rejected as far heavier than an overlay, since it would have to rewrite every absolute path in the status file.\n\n**Notes:** Precedes WP-005, WP-006 and WP-008, which all record operations or set the dry-run flag through this facade. The static guard test enforcing AC criterion 2 for the *entire* `src/` tree (including files WP-005/006/008 later touch) is delivered as `test_noFilesystemCallsOutsideFacade` in `tests/TestSuites/TestDryRun.php` by WP-008 — see WP-008's Notes for the corresponding cross-reference, since that test file is created there, not here.\n\n**Code Observations:** `tryCopyTo()`'s target-must-exist condition means the first lock backup in `switch_case_PROD_PROD()` (L432, L438) silently never happens today `[brief]`. There is no single point through which file mutations pass today, so a dry-run mode cannot be added without either threading a flag through a dozen call sites or duplicating the switch logic `[brief]`. `ConfigFile`'s eager `new LockFile($this)` in its constructor (L21) means the facade must be propagated to the lock file explicitly `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "BaseFile::tryCopyTo() copies when the source exists and the target does not; test_tryCopyToCreatesMissingTarget passes.",
+      "met": true
+    },
+    {
+      "criterion": "No PHP filesystem function (file_get_contents, file_put_contents, copy, unlink, file_exists, filemtime) is called anywhere in src/Utils/BaseFile.php, src/Utils/ConfigFile.php, src/Utils/LockFile.php, src/Utils/FlagFile.php or src/ConfigSwitcher.php except inside src/Utils/FileSystem.php itself and ConfigSwitcher::installGitHooks().",
+      "met": true
+    },
+    {
+      "criterion": "In real mode, every write/copy/delete performed through the facade produces one applied FileOperation in getOperations() matching the mutation that occurred.",
+      "met": true
+    },
+    {
+      "criterion": "In dry-run mode, write(), copy() and delete() never touch disk, and a subsequent read()/exists()/modifiedTime() call in the same run observes the pending overlay state instead of the on-disk state.",
+      "met": true
+    },
+    {
+      "criterion": "composer analyze reports zero new PHPStan errors introduced by this WP.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T13:17:26Z",
+      "completed_at": "2026-09-30T13:24:57Z",
+      "duration_ms": 451000,
+      "summary": [
+        "Introduced src/Utils/FileSystem.php as the single choke-point for every file mutation, with a real mode (perform I/O, record an applied FileOperation, throw the existing ComposerSwitcherException codes) and a dry-run mode (in-memory path=>pending-content|null overlay consulted by exists()/read()/modifiedTime() before disk, with copy() resolving its source through read()). Routed BaseFile, ConfigFile (propagating the facade to its eager LockFile), LockFile, FlagFile and ConfigSwitcher (constructing/owning one FileSystem, propagating it to mainFile/prodFile/devFile/statusFile and every FlagFile from getFlagFile(), and exposing getFileSystem()) through it. Changed BaseFile::tryCopyTo() to only require the source to exist. Added tests/TestSuites/TestSwitching.php::test_tryCopyToCreatesMissingTarget proving the fixed PROD-PROD lock backup, and a new tests/TestSuites/TestFileSystem.php covering the facade's real-mode operation recording and dry-run overlay semantics directly."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/FileSystem.php",
+          "src/Utils/BaseFile.php",
+          "src/Utils/ConfigFile.php",
+          "src/Utils/LockFile.php",
+          "src/Utils/FlagFile.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestFileSystem.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 63,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "FileSystem::write()/copy()/delete() take an optional $reason parameter (default ''), becoming FileOperation::getReason() at each call site — not explicitly named in the WP's method list, but required since FileOperation's constructor needs a reason string. setDryRun() unconditionally clears the overlay on every call so a fresh preview never inherits stale pending state.",
+          "loc": "src/Utils/FileSystem.php"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "Modernized BaseFile's $path to a readonly typed property while touching this file for the delegation work, per constraints.md's opportunistic-modernization allowance.",
+          "loc": "src/Utils/BaseFile.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "ConfigFile::getData()'s read-failure exception previously carried no error code at all; routing through FileSystem::read() now attaches ERROR_CANNOT_READ_FILE as a side effect of the migration.",
+          "loc": "src/Utils/ConfigFile.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "FlagFile::create()'s write-failure exception message text changed (base name only -> full path) since it now goes through the facade's generic message; no test depends on the exact text.",
+          "loc": "src/Utils/FlagFile.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "FileSystem::read()'s file_get_contents() call is unsuppressed (pre-existing pattern), so a missing-file read raises a PHP warning alongside the thrown exception; now directly exercised by TestFileSystem::test_realMode_readMissingFileThrows as a PHPUnit warning (not a failure).",
+          "loc": "src/Utils/FileSystem.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:24:57Z",
+          "note": "Verified the full Tier 2 integration suite (real git + composer binary) still passes end-to-end after the choke-point migration, confirming no behavioral drift in the real switch/backup/lock-file flows.",
+          "loc": "src/Utils/FileSystem.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T13:32:42Z",
+      "completed_at": "2026-09-30T13:35:46Z",
+      "duration_ms": 184000,
+      "summary": [
+        "Verified the FileSystem choke-point and its propagation through BaseFile/ConfigFile/LockFile/FlagFile/ConfigSwitcher. Build clean (php -l, PHPStan 0 errors). All five ACs confirmed: tryCopyTo() fix verified by its dedicated test and by reading the source; the raw-filesystem-function grep across the five listed files found only the documented installGitHooks() exclusion; real-mode operation recording and dry-run overlay semantics (write/copy/delete never touching disk, reads observing pending state, copy() resolving a pending-write source) confirmed via TestFileSystem.php plus a manual reproduction script covering additional edge cases (dry-run delete of a real file, copy from a pending write). Full Tier 1 (composer test: 69/69, 253 assertions) and Tier 2 (composer test-integration, real git+composer: 55/55, 292 assertions) regression suites both green. No defects found — PASS."
+      ],
+      "metrics": {
+        "tests_passed": 124,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:35:46Z",
+          "note": "No blocking observations. See incrementally-recorded observations for a medium-priority coverage-gap note on ConfigFile/LockFile facade-propagation wiring not having a dedicated regression test — non-blocking, worth a follow-up test if that wiring is ever refactored."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T13:42:29Z",
+      "completed_at": "2026-09-30T13:44:02Z",
+      "duration_ms": 93000,
+      "summary": [
+        "Reviewed the FileSystem choke-point (src/Utils/FileSystem.php) and its propagation through BaseFile, ConfigFile, LockFile, FlagFile, and ConfigSwitcher, plus the two touched test files (TestSwitching.php's new test_tryCopyToCreatesMissingTarget, and the new TestFileSystem.php unit suite). 0 Blocking, 0 Fix-Forward needed, 0 Documentation-Forward. Confirmed via grep that the only raw filesystem call remaining across the five in-scope files is the explicitly-excluded ConfigSwitcher::installGitHooks(). composer analyze: 0 errors. composer test: 69/69 passing (1 pre-existing unrelated warning, already known). The dry-run overlay design is a well-executed architectural seam that makes the \"no disk writes during preview\" guarantee structural. One medium-priority architectural observation carried forward from QA: ConfigFile's manual facade-propagation to its eager LockFile is correctly documented but structurally fragile, and lacks a dedicated regression test — non-blocking, worth a follow-up test. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/FileSystem.php",
+          "src/Utils/BaseFile.php",
+          "src/Utils/ConfigFile.php",
+          "src/Utils/LockFile.php",
+          "src/Utils/FlagFile.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestFileSystem.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-09-30T13:44:02Z",
+          "note": "Carrying forward QA's medium-priority coverage-gap observation on ConfigFile/LockFile facade-propagation wiring lacking a dedicated regression test — agreed this is worth a follow-up test given how silently that wiring could break (see architecture observation on ConfigFile.php), but not blocking since integration coverage currently exercises the happy path end-to-end."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T13:46:33Z",
+      "completed_at": "2026-09-30T13:47:17Z",
+      "duration_ms": 44000,
+      "summary": [
+        "No documentation changes made for this WP. Verified README.md, changelog.md, and all docs/agents/project-manifest/*.md files for references to tryCopyTo()/copyTo()/FileSystem/dry-run: api-surface.md only lists BaseFile::tryCopyTo()'s signature (no behavioral prose to correct), and data-flows.md's PROD-to-PROD reconciliation section (4) never documented the lock-file backup step at all, so it isn't newly wrong, only still incomplete. Per the plan's established pattern (confirmed on WP-001), manifest/README updates for the new architectural surface (src/Utils/FileSystem.php, ConfigSwitcher::getFileSystem(), and the corrected reconciliation flow) are consolidated into WP-010 (\"Documentation, Manifest Updates, and Final Verification Sweep\"), which depends on all functional WPs including WP-006 (Unified Reconciliation) so the reconciliation flow is documented once in its final shape rather than twice. Both gaps recorded as observations for WP-010's pickup. All five acceptance criteria are code-level and already verified met by code-review."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T13:47:17Z",
+          "note": "No further documentation observations beyond the doc-gap already recorded incrementally (data-flows.md section 4 lock-backup omission, missing FileSystem/getFileSystem() manifest entries) — both deferred to WP-010 by design."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T13:47:17Z",
+  "last_updated": "2026-09-30T13:47:17Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-30T13:24:57Z",
+      "notes": [
+        "FileSystem::write()/copy()/delete() carry an optional $reason parameter (not explicitly listed in the WP's method signature list) since FileOperation::getReason() needs a value from somewhere — every call site in BaseFile/ConfigFile/FlagFile now supplies a short human-readable reason. Full Tier 1 (composer test) and Tier 2 (composer test-integration, real git+composer) suites both pass end-to-end against the new facade. WP-008's test_noFilesystemCallsOutsideFacade guard test (per this WP's own Notes) should also cover src/Utils/FileSystem.php, src/ConfigSwitcher.php's installGitHooks() exclusion, and the new src/State/ classes once they gain I/O (they don't yet)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-30T13:35:46Z",
+      "notes": [
+        "All five ACs pass, both regression tiers green. One medium-priority coverage gap noted: no dedicated test asserts ConfigFile's eager LockFile shares the parent's FileSystem instance after setFileSystem() — a future refactor of that propagation could silently break dry-run/operation-recording consistency for lock files without any current test catching it."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-30T13:44:02Z",
+      "notes": [
+        "All five ACs verified against verbatim criteria text and confirmed met, including a direct grep confirming the only raw filesystem call in the five in-scope files is the explicitly-excluded installGitHooks(). No blocking issues, no fix-forward edits needed, no documentation-forward items. The FileSystem dry-run overlay pattern (see gold-nugget observation) is a strong architectural reference point worth highlighting in any future documentation of the library's internals."
+      ]
+    }
+  ]
+}

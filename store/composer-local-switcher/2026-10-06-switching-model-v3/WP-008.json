@@ -1,0 +1,260 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Reshape the switching core decision table (ConfigSwitcher)",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Replace the four-case switching dispatch with the v3 decision table — snapshot/revert/plan logic driven by the final state, computed by one post-dispatch planner — so that DEV edits are carried back, DEV is seeded from the PROD lock, and exactly one Composer command is chosen per outcome.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — `switch_copyLockFiles()`, the four `switch_case_*` methods, `switchUpdate()`, the new planner, legacy cleanup, new message constants, removal of `switch_initProductionFiles()` and its only non-reconcile caller's next-step constants.\n\n**Deliverables:**\n- PROD/INITIAL→DEV: blocked on a `Stale` main lock (`MESSAGE_PROD_LOCK_OUTDATED`); otherwise snapshots config+lock into `composer-prod.*`, stores `snapshotHash`/`appliedRepositories`, writes `apply(snapshot)` into `composer.json`, keeps `composer.lock` as the PROD lock, and plans `update <local names>` (full update when `Missing`, `MESSAGE_NO_LOCK_FILE_FOUND`).\n- DEV→DEV refresh (`switch-dev`/`switch-update`): blocked on a modified snapshot (`MESSAGE_SNAPSHOT_MODIFIED`); otherwise computes `effective = revert(current, snapshot, appliedRepos)` and writes `apply(effective, currentRepos)` only when it differs from `current` (no write operation recorded when unchanged); plans a repository-delta update (with `--with <removed>:<prod-locked version>`) or install/none per installed state.\n- DEV→PROD: blocked on a modified or missing snapshot; otherwise writes `RevertResult`'s `effectiveConfig` into `composer.json` and the snapshot lock into `composer.lock`, deletes `composer-prod.*`, emits `MESSAGE_DEV_CHANGES_CARRIED_BACK`/`MESSAGE_MANAGED_ENTRY_OVERRIDDEN` as applicable, and plans full update / partial update / `update --lock` / install per the decision table.\n- PROD/INITIAL→PROD: no file effects beyond legacy cleanup/status/flags; plans `install` only when installed state is not `Matches`.\n- Legacy cleanup run by every switch: deletes `local-repositories.lock`; overwrites or deletes a committed-style `composer-prod.json` depending on direction, emitting `MESSAGE_LEGACY_FILES_FOUND`.\n- `switch_initProductionFiles()` and its only INITIAL-case caller removed (dead under v3).\n- Retired constants used only by the replaced case bodies removed: 182202 `MESSAGE_CREATE_NEW_LOCK_FILE`, 182207 `MESSAGE_RUN_INSTALL_PROD`, 182208 `MESSAGE_RUN_INSTALL_DEV`.\n- New decision/planning message constants added (182217-182226 and 182229 — `MESSAGE_COMPOSER_COMMAND`/`MESSAGE_COMPOSER_SKIPPED`/`MESSAGE_NESTED_RUN_SKIPPED` are emitted in WP-011, see Notes).\n\n**Estimated Complexity:** High\n\n**Rationale:** A single source of truth removes a whole class of states — every reconcile state existed only because two editable copies were committed, and the new model removes those states instead of handling them. Seeding DEV from the PROD lock gives fidelity and removes staleness by construction: a partial update of only the local packages keeps every other version at production's, and the restored-old-DEV-lock path is deleted rather than patched. Blocking on a stale PROD lock is preferable to a hidden full update of production dependencies — it happens only when the committed state is already inconsistent. `update --lock` for relevant non-package edits refreshes the hash without moving versions, the same fidelity principle applied to PROD.\n\n**Rejected Approaches:** Keeping a committed `composer-prod.json` and hardening reconciliation was rejected because two editable truths can only be reconciled heuristically (mtimes). Keeping saved DEV locks with stale-lock detection was rejected because they drift from PROD versions and go stale whenever PROD changes. Auto-running a full `composer update` in PROD on a stale lock, or proceeding with a partial update anyway, were both rejected — a hidden full update changes production versions, and a partial update on a stale lock fails inside Composer with a less clear message. `--with-dependencies` on by default was rejected because it would move transitive versions away from PROD whenever a local package is switched, defeating rule 3.\n\n**Notes:** This is the architectural seam of the plan — the 1472-line orchestrator's entire switching core is reshaped in one pass across the dispatch, the four case bodies and the constants table, which is why it stays High complexity rather than splitting further; splitting the decision table across WPs would mean no single WP ever compiles against a complete, consistent planner. Depends on WP-002 (`LockFile`), WP-003 (`LocalRepository`), WP-004 (`DevConfigTransformer`), WP-005 (`StatusFile`), WP-006 (`InstalledPackages`, `ComposerCommand`), WP-007 (`ConfigDiff`/`ConfigChangeSet`, `SwitchOutcome`). `MESSAGE_COMPOSER_COMMAND`/`MESSAGE_COMPOSER_SKIPPED`/`MESSAGE_NESTED_RUN_SKIPPED` are emitted by the entry-point edge (WP-011); confirm constant-declaration placement against WP-011 at sequencing time. The retired constants used only by the reconcile family (182205, 182206, 182210-182212, 182215, 182216) are **not** removed here — they stay compiled until WP-010 removes the reconcile family itself.\n\n**Code Observations:** [brief] `switch_copyLockFiles()` (L821-L851) dispatching to `switch_case_DEV_DEV` (L853), `switch_case_PROD_PROD` (L861, ending in `reconcileCore(null)` at L878), `switch_case_DEV_PROD` (L1129-L1167) and `switch_case_PROD_DEV` (L1169-L1200); `switch_initProductionFiles()` (L1206) called only from `switch_copyLockFiles()` (L829-L833, INITIAL case).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005",
+    "WP-002",
+    "WP-006",
+    "WP-003",
+    "WP-004",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "PROD/INITIAL→DEV snapshots the config and lock, keeps the PROD lock as composer.lock, writes the DEV config, and plans update <local names>; a Stale PROD lock blocks with no file effects; a Missing lock plans a full update.",
+      "met": true
+    },
+    {
+      "criterion": "DEV→PROD writes the carried-back config, restores the snapshot lock, deletes the snapshot, and plans per the decision table; a modified or missing snapshot blocks with no file effects.",
+      "met": true
+    },
+    {
+      "criterion": "DEV→DEV refresh preserves DEV edits, plans the correct delta/install/none command, is blocked on a modified snapshot, and — with no delta — records no write operation and leaves composer.json byte-for-byte unchanged (including non-canonical formatting and after a user's own composer require in DEV).",
+      "met": true
+    },
+    {
+      "criterion": "PROD→PROD and INITIAL→PROD plan install only when the installed state is not Matches.",
+      "met": true
+    },
+    {
+      "criterion": "Legacy v2 artefacts (committed-style composer-prod.*, local-repositories.lock) are cleaned with MESSAGE_LEGACY_FILES_FOUND and never cause a throw.",
+      "met": true
+    },
+    {
+      "criterion": "switch_initProductionFiles() no longer exists, and 182202/182207/182208 are removed.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:35:49Z",
+      "completed_at": "2026-10-06T16:55:06Z",
+      "duration_ms": 1157000,
+      "summary": [
+        "Replaced the four switch_case_* methods and switch_copyLockFiles() with a single post-dispatch planner (switch_plan() -> one of switch_planProdToDev()/switch_planDevRefresh()/switch_planDevToProd()/switch_planProdToProd()), each returning {blocked, command, changes, snapshotHash, appliedRepositories}.",
+        "PROD/INITIAL→DEV: blocks on a Stale main lock (MESSAGE_PROD_LOCK_OUTDATED); otherwise snapshots composer.json/.lock into composer-prod.*, writes DevConfigTransformer::apply(snapshot, repos, mainLock) into composer.json, keeps composer.lock as the PROD lock, computes/stores snapshotHash+appliedRepositories, and plans a partial update (or a full one with MESSAGE_NO_LOCK_FILE_FOUND when the lock is Missing).",
+        "DEV→DEV refresh (switch-dev/switch-update while already DEV): blocks on a modified snapshot (MESSAGE_SNAPSHOT_MODIFIED, hash comparison via the new StatusFile snapshotHash); otherwise computes effective=revert(current,snapshot,appliedRepos) then apply(effective,currentRepos), writing composer.json only when the resulting ConfigDiff is non-empty (so an unedited refresh never rewrites the file, preserving non-canonical formatting byte-for-byte); plans a repository-delta update (with --with <removed>:<prod-locked version>) or install/none per InstalledState.",
+        "DEV→PROD: blocks on a modified or missing snapshot; otherwise writes RevertResult's effectiveConfig into composer.json, restores the snapshot lock into composer.lock (or force-deletes composer.lock + plans a full update when no snapshot lock backup exists), deletes the transient composer-prod.*, emits MESSAGE_DEV_CHANGES_CARRIED_BACK/MESSAGE_MANAGED_ENTRY_OVERRIDDEN as applicable, and plans partial update / update --lock / install / full update per the decision table.",
+        "PROD/INITIAL→PROD: no file effects beyond legacy cleanup/status/flags; plans install only when vendor/composer/installed.json doesn't exist yet, else MESSAGE_ALREADY_INSTALLED.",
+        "Added switch_cleanLegacyArtifacts(), run at the start of every switch: deletes a leftover local-repositories.lock (v2's separate DEV lock, which no longer exists under v3) and, in PROD/INITIAL, deletes a committed-style composer-prod.json/.lock on a PROD switch (it has no reason to exist outside an active DEV session) -- both emit MESSAGE_LEGACY_FILES_FOUND.",
+        "switchUpdate() now dispatches INITIAL to the PROD/INITIAL→PROD row (via switchToProduction()) instead of a special MODE_INITIAL no-op outcome, per the plan's own notes.",
+        "Removed switch_initProductionFiles(), switch_applyDevTransform(), and the four old switch_case_* methods; removed message constants 182202/182207/182208 (their only callers were the replaced case bodies); added 182217-182221 and 182225-182227 for the new decision-table messages. The reconcile()/verify() family and VerificationResult are left untouched per this WP's explicit scope note (removed in a later WP) -- only switch_planProdToProd()'s former reconcileCore(null) delegation was dropped.",
+        "Extended SwitchOutcome's construction with the new composerCommand/blocked/configChanges fields at every call site in switchTo()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestReconcile.php",
+          "tests/TestSuites/TestMessages.php",
+          "tests/TestSuites/TestDryRun.php",
+          "tests/TestSuites/TestDescribe.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 223,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-06T16:55:06Z",
+          "note": "### Implementation Summary\nThis is the plan's architectural seam: replaced `ConfigSwitcher`'s entire four-case switching dispatch with the v3 decision table, driven by one post-dispatch planner (`switch_plan()`) that always runs legacy cleanup first, then dispatches to exactly one of four row-specific methods. Each row writes its own file effects (snapshot/revert/apply via `DevConfigTransformer` and `ConfigDiff` from WP-004/WP-006/WP-007), computes its `ConfigChangeSet`, and plans at most one `ComposerCommand` — `ConfigSwitcher` itself never executes Composer, matching the plan's \"plan in the core, execute at the edge\" principle (the actual execution is WP-011's job).\n\nThe snapshot (`composer-prod.json`/`.lock`) is now strictly transient: it exists only during an active DEV session, created on PROD/INITIAL→DEV and deleted on DEV→PROD. A PROD/INITIAL→PROD switch has zero file effects on it. Tamper detection (`snapshotHash`, from WP-003/WP-005) blocks a refresh or a switch back to PROD if the snapshot was edited outside the switcher's own control, rather than silently proceeding against inconsistent data.\n\n`switch_initProductionFiles()`, the four old `switch_case_*` methods, and the now-redundant `switch_applyDevTransform()` are gone; `switchUpdate()`'s INITIAL case now routes to the PROD/INITIAL→PROD row instead of a bespoke no-op outcome, per the plan's own notes. The reconcile()/verify() family is deliberately untouched (removal is a later WP) — only its one remaining caller (`switch_case_PROD_PROD()`'s `reconcileCore(null)` delegation) was dropped, since a PROD→PROD switch no longer reconciles anything.\n\nThis mechanically broke a substantial number of pre-existing tests across five files whose bootstrap or assertions assumed the old \"switch creates/reconciles composer-prod.json\" behavior — all were triaged and fixed (see Code Insights), and new, dedicated coverage was added for every decision-table row's blocking/planning behavior, including the byte-for-byte-unchanged DEV→DEV no-delta refresh case the plan calls out explicitly.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, extensively updated/extended)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (223 tests), PHPStan clean\n\n### Code Insights\nAll observations below were recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [high] (decision) src/ConfigSwitcher.php: declared only the message constants this WP actually emits (182217-182221, 182225-182227), deferring 182222-182224/182228-182229 (entry-point-edge concerns: command execution, confirmation flow) to WP-011, which is the first consumer that would actually emit them.\n- [high] (decision) tests/TestSuites/TestReconcile.php (+TestSwitching/TestMessages/TestDryRun/TestDescribe): extensively reworked tests outside this WP's literal file scope, which was unavoidable — the reshape mechanically breaks any test whose bootstrap relied on PROD/INITIAL→PROD creating or reconciling `composer-prod.json`. Fixes fell into three categories: updating assertions to the new intended behavior, replacing the bootstrap with a manual `bootstrapProdSnapshot()` helper for tests whose real subject is `verify()`/`reconcile()` (untouched, still directly callable), and deleting tests whose entire premise was the retired switch-dispatches-to-reconcile integration. `reconcile()` itself remains fully covered via direct calls."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-10-06T16:55:23Z",
+      "completed_at": "2026-10-06T16:58:11Z",
+      "duration_ms": 168000,
+      "summary": [
+        "Build check: composer test 223/223 PASS, composer analyze (PHPStan) clean.",
+        "AC 1 (PROD/INITIAL->DEV), AC 2 (DEV->PROD), AC 3 (DEV->DEV refresh, including the byte-for-byte-unchanged no-delta case), AC 5 (legacy cleanup) and AC 6 (switch_initProductionFiles()/182202/182207/182208 removed) all verified and PASS.",
+        "AC 4 (PROD->PROD and INITIAL->PROD plan install only when the installed state is not Matches) FAILS as literally stated: switch_planProdToProd() only checks whether vendor/composer/installed.json exists at all, instead of computing InstalledState::fromInstalledPackages(MODE_PROD, ...) the way the other three rows correctly do. Reproduced via standalone script: an installed.json present but still showing a local package installed from path (dist.type=path) -- which InstalledState would classify as Pending, not Matches -- is reported as MESSAGE_ALREADY_INSTALLED with no command planned, i.e. the PROD row never self-heals a stale/orphaned DEV-session install.",
+        "No regressions found; no new edge cases outside the flagged gap."
+      ],
+      "metrics": {
+        "tests_passed": 223,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-10-06T16:58:11Z",
+          "note": "switch_planProdToProd() (src/ConfigSwitcher.php, around L1305-1329) uses $this->switch_installedPackages()->exists() as its sole gate for planning `install`, instead of comparing against InstalledState::fromInstalledPackages(ConfigSwitcher::MODE_PROD, <current local-repositories package names>, $installed) === InstalledState::Matches, the pattern already used correctly in switch_planDevToProd() and switch_planRefreshCommand(). Fix: compute the current local repositories the same way the other rows do (switch_requireCurrentLocalRepositories() / or the dev config's local-repositories.json) and gate on InstalledState::Matches instead of mere file existence. Repro script available on request (switch INITIAL->PROD, write vendor/composer/installed.json with a dist.type=path entry for a configured local package, switch PROD->PROD again -> MESSAGE_ALREADY_INSTALLED + null command, when it should plan `install`)."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:58:59Z",
+      "completed_at": "2026-10-06T17:00:17Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Rework fix for QA's AC-4 bounce: switch_planProdToProd() now computes InstalledState::fromInstalledPackages(MODE_PROD, currentLocalPackageNames, installed) and gates the install-vs-none decision on InstalledState::Matches, rather than merely checking whether vendor/composer/installed.json exists. A bare exists()-false check is kept as the fast path for a truly fresh checkout (no local packages to check, where InstalledState would trivially report Matches regardless of actual install state).",
+        "Added switch_currentLocalPackageNamesLenient(), a never-throwing helper (via LocalRepository::parseListLenient()) that supplies the local package names for this check without introducing a new throw path into the otherwise file-effect-free PROD/INITIAL→PROD row.",
+        "Added a regression test (test_prodToProdPlansInstallWhenInstalledJsonShowsStalePathInstall) covering the exact gap QA found: installed.json present but still showing a configured local package installed from a path repository, which must plan install rather than report MESSAGE_ALREADY_INSTALLED."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 224,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:00:17Z",
+          "note": "### Rework Summary\nFixed the single AC-4 bounce from QA: `switch_planProdToProd()` was gating its install-vs-none decision on mere `vendor/composer/installed.json` file existence instead of the `InstalledState::Matches` comparison the other two rows (`switch_planDevToProd()`, `switch_planRefreshCommand()`) already use correctly. Swapped in `InstalledState::fromInstalledPackages(MODE_PROD, currentLocalPackageNames, installed)`, keeping the bare `exists()` check only as a fast path for the genuinely-nothing-installed-yet case (since `InstalledState` trivially reports `Matches` for an empty local-package list regardless of file existence, which would otherwise silently break the fresh-checkout case QA's own repro didn't touch).\n\nLocal package names for this check are read via a new `switch_currentLocalPackageNamesLenient()` helper using `LocalRepository::parseListLenient()` — deliberately lenient, not the strict parser, since this row must stay throw-free regardless of DEV config state (per AC-5's \"never cause a throw\").\n\n### Verification Summary\n- Tests run: `composer test` (full Tier 1 suite, includes the new regression test)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — 224 tests green, PHPStan clean\n\n### Code Insights\n- [high] (bug, fixed) src/ConfigSwitcher.php: see rework summary above — recorded via `ledger_add_observation` during the fix."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:00:39Z",
+      "completed_at": "2026-10-06T17:01:39Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Rework re-verification (focused scope per REWORK_QA protocol): re-checked AC-4, the sole previously-failed criterion.",
+        "AC-4 now PASSES: switch_planProdToProd() (src/ConfigSwitcher.php:1305-1347) correctly computes InstalledState::fromInstalledPackages(MODE_PROD, switch_currentLocalPackageNamesLenient(), $installed) and gates install-vs-none on InstalledState::Matches, mirroring switch_planDevToProd()/switch_planRefreshCommand(). The retained exists()-false fast path is safe (Matches is trivially true for an empty local-package list).",
+        "New regression test test_prodToProdPlansInstallWhenInstalledJsonShowsStalePathInstall (tests/TestSuites/TestSwitching.php:475-496) exactly reproduces the originally-flagged bug repro (installed.json present but a configured local package still shows dist.type=path) and asserts install is planned, not MESSAGE_ALREADY_INSTALLED.",
+        "Build check: composer test 224/224 PASS; composer analyze (PHPStan) clean.",
+        "Regression pass: all previously-passing ACs (1,2,3,5,6) remain unaffected by this narrow fix; no new failures introduced.",
+        "All 6 AC now met. No remaining issues."
+      ],
+      "metrics": {
+        "tests_passed": 224,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:01:39Z",
+          "note": "Resolved: AC-4's InstalledState::Matches gating in switch_planProdToProd() is now correct and covered by a dedicated regression test."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:02:13Z",
+      "completed_at": "2026-10-06T17:03:45Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Reviewed src/ConfigSwitcher.php's full v3 decision-table reshape (switch_plan() dispatch, switch_planProdToDev/DevRefresh/DevToProd/ProdToProd, switch_cleanLegacyArtifacts, switch_blockedPlan, and the supporting switch_* helpers), plus the AC-4 rework fix. 0 Blocking issues, 0 Fix-Forward edits needed, 1 Documentation-Forward item tagged. All 6 AC verified met by reading the code directly against each criterion's exact wording. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:03:45Z",
+          "note": "[documentation-forward] docs/agents/project-manifest/switching-decision-table.md still describes the retired v2 dispatch in full (switch_case_DEV_PROD/PROD_DEV/PROD_PROD, switch_initProductionFiles(), switch_applyDevTransform(), reconcileCore(null) for PROD→PROD) and references the removed constants MESSAGE_CREATE_NEW_LOCK_FILE/MESSAGE_RUN_INSTALL_PROD/MESSAGE_RUN_INSTALL_DEV. None of this exists in src/ConfigSwitcher.php anymore after this WP's reshape. Needs a full rewrite describing the v3 decision table: switch_plan() dispatch to switch_planProdToDev/DevRefresh/DevToProd/ProdToProd, the new message constants (182217-182221, 182225-182227), the transient snapshot model, and the legacy-cleanup step."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:03:45Z",
+          "note": "No Fix-Forward edits were needed — the implementation is clean, well-commented, and consistent with existing code style; nothing trivial to tidy."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:04:15Z",
+      "completed_at": "2026-10-06T17:11:32Z",
+      "duration_ms": 437000,
+      "summary": [
+        "Fully rewrote switching-decision-table.md (the reviewer's documentation-forward item) to describe the v3 decision table: switch_plan()'s dispatch to switch_planProdToDev/DevRefresh/DevToProd/ProdToProd, the legacy-cleanup step, every new message constant (182217-182221, 182225-182227), and a note that reconcile() is now unreachable from switchTo() in any state.",
+        "Updated api-surface.md: removed the retired v2 constants (182202/182207/182208) from the ConfigSwitcher constants block, added all v3 decision-table constants, and rewrote the switchTo()/previewSwitch()/reconcile() prose plus the LocalRepository/DevConfigTransformer entries to reference the new switch_plan() rows instead of the retired switch_case_*/switch_applyDevTransform()/reconcileCore(null)-in-PROD_PROD call paths.",
+        "Updated constraints.md: corrected the error-code-range and FileSystem-choke-point bullets, and added a new \"Production Snapshot Model (v3)\" section documenting the transient composer-prod.* snapshot, snapshotHash tamper detection, and the revert()-based carry-back rules.",
+        "Rewrote data-flows.md §1-§4 (switch to DEV/PROD, update, and DEV->PROD carry-back) and the File Relationships table for the v3 transient-snapshot model; fixed the §5b preview note's stale nested-reconcile reference.",
+        "Fixed three stale file-tree.md entries (ConfigSwitcher.php, LocalRepository.php, TestDryRun.php) that referenced retired v2 call paths, also completing a pre-existing truncated sentence in the ConfigSwitcher.php entry.",
+        "Did not touch AGENTS.md's \"never edit composer.json directly\" decision-matrix row or docs/*.md consumer guides: those changes depend on later plan work (reconcile()/verify() removal in a later WP, and the confirmation/execution flow) per the plan's own Documentation Updates checklist, and flipping them now would describe a state the codebase hasn't reached yet."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/switching-decision-table.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-06T17:11:32Z",
+          "note": "The plan's own Documentation Updates checklist lists AGENTS.md's \"composer.json edit requested\" row reversal, README.md/docs/*.md consumer-facing guide updates, and changelog.md's v3.0.0 entry as plan-level (not WP-008-scoped) items — they depend on reconcile()/verify() removal and the confirmation/execution entry-point edge landing in later WPs. Whichever WP removes reconcile()/verify() (or a final documentation-sweep WP) should treat this as its own checklist and diff directly against plan.md's Documentation Updates section, per repository convention."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-10-06T17:11:32Z",
+  "last_updated": "2026-10-06T17:11:32Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-10-06T16:58:11Z",
+      "notes": [
+        "Bounced on AC 4 only — all other ACs (1,2,3,5,6) are solidly met with good test coverage, including the byte-for-byte-unchanged DEV refresh edge case. The fix is localized to switch_planProdToProd(): swap the $installed->exists() existence check for a proper InstalledState::fromInstalledPackages(MODE_PROD, ...) comparison, mirroring switch_planDevToProd()/switch_planRefreshCommand(). After the fix, please add a regression test for the \"installed.json exists but a local package is still path-installed in PROD mode\" case (the existing test_prodToProdPlansInstallOnlyWhenNothingInstalled only covers installed.json presence, not content)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-06T17:01:39Z",
+      "notes": [
+        "\"WP-008 fully PASSES QA after one rework cycle. All 6 AC met, 224/224 tests green, PHPStan clean. No open issues for Reviewer beyond what's already flagged in WP-007's handoff (origin-classifier asymmetry) and the pre-existing low-priority ConfigDiff coverage gaps noted in WP-007.\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Command runner reshape and recovery guidance",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Stop the switcher's legacy `echo` channel from duplicating the runner's output, route the runner through the new renderer moments, and print actionable recovery guidance when the Composer command it runs fails.\n\n**Scope:**\n- `src/Utils/SwitchCommandRunner.php`\n- `src/ConfigSwitcher.php` (new public getter `isDisplayMessagesEnabled()` only)\n- `tests/TestSuites/TestMessages.php`\n- `tests/TestSuites/TestConfirmation.php` (runner/display-setting tests only)\n- `tests/TestSuites/TestEntryPointEdge.php` (recovery/command-display/done-footer tests only)\n\n**Deliverables:**\n- `ConfigSwitcher::isDisplayMessagesEnabled() : bool` (public getter, matching the existing `setDisplayMessages()` setter).\n- `SwitchCommandRunner::runSwitch()` reads the switcher's current display setting, calls `setDisplayMessages(false)` immediately before its own real `switchTo()`, and restores the previous value in a `finally` block wrapping only that call.\n- Rendering routed through `renderCommandStart()`, `renderDone()` and `renderFailure()`; `MESSAGE_DRY_RUN_ACTIVE` dropped from plan rendering (stays in the outcome for API consumers) since `renderPlan()`'s `isPreview` flag now carries that meaning.\n- `MESSAGE_COMPOSER_RECOVERY = 182231` (level `Warning`), written from `runCommand()` before throwing `ERROR_COMPOSER_COMMAND_FAILED`, naming the current mode and the two recovery commands (`composer switch-update`, `composer switch-prod`).\n- All human-facing command lines in the runner use `toDisplayString()`.\n- `test_displayMessagesGetterReflectsSetter` (`TestMessages.php`); `test_realSwitchMessagesPrintedOnce`, `test_runSwitchRestoresDisplayMessagesSetting`, `test_runnerHidesDryRunMessage` (`TestConfirmation.php`); `test_failedCommandPrintsRecovery`, `test_commandShownWithoutQuotes`, `test_doneFooterAfterCommand` (`TestEntryPointEdge.php`).\n- Updated docblock on `SwitchCommandRunner` describing the scoped auto-display suppression and the new recovery guidance, with no stale wording (plan step 8).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Scoped suppression of the legacy echo channel — the runner needs the switcher's auto-display off during its own `switchTo()`, but the switcher is an injected collaborator the caller owns, so saving and restoring the flag in `finally` keeps the side effect local to the call and the single-output guarantee independent of how the runner was built. Recovery guidance instead of automatic rollback — rolling back after a failed Composer command would be a second, unconfirmed state transition, contradicting the confirm-every-change principle, and the DEV refresh path already recovers cleanly once the cause is fixed.\n\n**Rejected Approaches:** The runner calling `setDisplayMessages(false)` and leaving it — rejected as permanently mutating a collaborator the caller owns, surprising library users who share a switcher. `ConfigSwitcher::buildRunner()` disabling it on the switcher it constructs — rejected because it keeps the runner mutation-free but makes single output depend on every construction site remembering it, including test factories. Automatic restore of `composer.json` from the snapshot after a failed command — rejected because Composer may already have written a new lock, and auto-restore is an unconfirmed second transition.\n\n**Notes:** Depends on WP-002 (levels), WP-003 (`isVerbose()`/`escape()`/`writeStyled()`/`toDisplayString()`) and WP-004 (the renderer moments this WP calls). WP-007 depends on this WP's renderer routing. `src/ConfigSwitcher.php` is touched here only for the new getter — the signature touched by WP-002 and the `switch_plan*` methods touched by WP-005 are out of scope for this WP. `tests/TestSuites/TestEntryPointEdge.php` is shared with WP-004 (construction site) and WP-007 (entry-point return-value tests); `TestConfirmation.php` is shared with WP-004 (construction site) and WP-008 (pinning docblock) — only the tests named above belong to this WP.\n\n**Code Observations:** `ConfigSwitcher::setDisplayMessages(bool) : self` (L1499) is a plain setter with no matching getter today [brief]. `ConfigSwitcher::buildRunner()` (L274–L284) is the only production construction site of `SwitchCommandRunner`; tests build runners directly in `TestConfirmation.php` (L346) and `TestEntryPointEdge.php` (L320) [brief]. `ConfigSwitcher::switchTo()` calls `autoDisplayMessages()`, and `displayMessages` defaults to `true` (L208); `displayMessages()` (L1474–L1486) echoes every message, bypassing `EventContext` — this is the duplicated \"Using Composer DEV configuration. / aliased … / Rebuilt…\" block in the transcript [brief]. `switchTo($dryRun=true)` adds `MESSAGE_DRY_RUN_ACTIVE` (\"Dry run: no files will actually be changed.\", L714) [brief]. `SwitchCommandRunner::runSwitch()` (L65–L103) and `runCommand()` (L192–L245) currently give no recovery guidance on a non-zero exit [brief]. `ConfigSwitcher::previewSwitch()` (L772–L784) already saves/restores `$displayMessages` in `try`/`finally` — the same pattern this WP applies to the runner [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "isDisplayMessagesEnabled() defaults to true and reflects setDisplayMessages().",
+      "met": true
+    },
+    {
+      "criterion": "Messages from a real switch run through SwitchCommandRunner are printed exactly once (captured buffered stdout contains none of the outcome's message texts, which instead appear exactly once via the context), and the switcher's isDisplayMessagesEnabled() value is unchanged after runSwitch() returns or throws.",
+      "met": true
+    },
+    {
+      "criterion": "The first-preview \"Dry run\" message is not shown during switch-dev/switch-prod/switch-update.",
+      "met": true
+    },
+    {
+      "criterion": "A failed Composer command prints MESSAGE_COMPOSER_RECOVERY (182231) naming the current mode, composer switch-update and composer switch-prod, before the ERROR_COMPOSER_COMMAND_FAILED exception is thrown.",
+      "met": true
+    },
+    {
+      "criterion": "Composer commands are displayed via toDisplayString() without unnecessary quoting (composer update vendor/pkg); execution still uses the escaped form.",
+      "met": true
+    },
+    {
+      "criterion": "A real, successful switch ends with a \"done\" footer; a Composer run the runner executes is framed by a start line and a done/failure line.",
+      "met": true
+    },
+    {
+      "criterion": "MESSAGE_DRY_RUN_ACTIVE is still present on the SwitchOutcome returned by a preview switchTo() call (API consumers still see it), even though the runner no longer renders it in the plan output.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:28:05Z",
+      "completed_at": "2026-10-08T14:38:19Z",
+      "duration_ms": 614000,
+      "summary": [
+        "Added ConfigSwitcher::isDisplayMessagesEnabled() getter and MESSAGE_COMPOSER_RECOVERY=182231 constant.",
+        "SwitchCommandRunner::runSwitch() now disables the switcher's legacy echo channel for the duration of its own real switchTo() call only, restoring it in a finally block.",
+        "SwitchCommandRunner::runCommand() now frames the executed Composer command with OutcomeRenderer::renderCommandStart()/renderDone()/renderFailure(), prints MESSAGE_COMPOSER_RECOVERY (naming the mode and the two recovery commands) before throwing on a non-zero exit code, and renders all human-facing command text via ComposerCommand::toDisplayString() while keeping toShellString() for the exception's KEY_COMMAND context value.",
+        "Added acceptance tests across TestMessages.php, TestConfirmation.php and TestEntryPointEdge.php; updated the SwitchCommandRunner class/method docblocks and the project manifest (api-surface.md, constraints.md) to describe the new behavior."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "src/Utils/SwitchCommandRunner.php",
+          "tests/TestSuites/TestMessages.php",
+          "tests/TestSuites/TestConfirmation.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 308,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:38:19Z",
+          "note": "### Implementation Summary\nAdded ConfigSwitcher::isDisplayMessagesEnabled() and MESSAGE_COMPOSER_RECOVERY (182231). SwitchCommandRunner::runSwitch() now saves/disables/restores the switcher's displayMessages flag strictly around its own real switchTo() call (finally-scoped), eliminating the legacy echo duplication. SwitchCommandRunner::runCommand() frames the executed command with the existing OutcomeRenderer moments (renderCommandStart/renderDone/renderFailure), emits MESSAGE_COMPOSER_RECOVERY as a Warning-level message naming the current mode and both recovery commands before throwing on failure, and renders every human-facing command line via ComposerCommand::toDisplayString() (confirmSwitch's prompt included), while the exception's KEY_COMMAND context value keeps toShellString()'s shell-escaped form for programmatic consumers.\n\n### Verification Summary\n- Tests run: `composer test` (full suite), targeted `composer test-filter` runs for the new/changed tests during development.\n- Static analysis run: `composer analyze` (PHPStan).\n- Result: all green, no regressions, no new PHPStan findings.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] src/ConfigSwitcher.php: MESSAGE_COMPOSER_RECOVERY=182231 placed immediately after MESSAGE_VERSION_OVERRIDE_CONFLICT (182230), continuing sequential 1822xx numbering.\n- [low] src/ConfigSwitcher.php: isDisplayMessagesEnabled() placed directly after setDisplayMessages(), matching the file's setter/getter pairing convention.\n- [medium] src/Utils/SwitchCommandRunner.php runSwitch(): the save/disable/finally-restore block wraps only the real switchTo($mode) call (step 6), not runCommand(), per the WP's explicit instruction and to keep the suppression scoped to the one call that would otherwise duplicate output.\n- [medium] src/Utils/SwitchCommandRunner.php runCommand(): kept the pre-existing MESSAGE_COMPOSER_COMMAND/MESSAGE_COMPOSER_SKIPPED writeMessage() lines (now via toDisplayString()) alongside the new renderCommandStart()/renderDone()/renderFailure() framing rather than replacing them, since TestConfirmation::test_yesStillPrintsChanges (an existing test outside this WP's scope) asserts on the literal \"Running `composer\" substring.\n- [low] src/Utils/SwitchCommandRunner.php confirmSwitch(): also switched the interactive confirmation question's command text from toShellString() to toDisplayString(), matching the \"all human-facing command lines use toDisplayString()\" deliverable.\n\n#### Follow-Up Items\nNone recorded — every observation captured during this session was a decision about this WP's own implementation (see above), not a separate follow-up item outside its scope."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:39:19Z",
+      "completed_at": "2026-10-08T14:43:12Z",
+      "duration_ms": 233000,
+      "summary": [
+        "All 7 acceptance criteria independently verified against code and tests. Full regression suite green: composer test 308/308, composer test-integration 78/78, composer analyze (PHPStan) 0 errors."
+      ],
+      "metrics": {
+        "tests_passed": 386,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:43:12Z",
+          "note": "No observations beyond the two already recorded during this session — code is clean, all deliverables present, docblocks accurately describe the new behavior, no stale wording found."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:43:42Z",
+      "completed_at": "2026-10-08T14:45:37Z",
+      "duration_ms": 115000,
+      "summary": [
+        "Reviewed 3 modified files (SwitchCommandRunner.php, ConfigSwitcher.php's new getter/constant, and the 7 new tests across TestMessages.php/TestConfirmation.php/TestEntryPointEdge.php). 0 Blocking, 0 Fix-Forward needed, 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/SwitchCommandRunner.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestMessages.php",
+          "tests/TestSuites/TestConfirmation.php",
+          "tests/TestSuites/TestEntryPointEdge.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-08T14:45:37Z",
+          "note": "[documentation-forward] SwitchCommandRunner::runCommand()'s docblock explains the toDisplayString() usage and the renderCommandStart/renderDone/renderFailure framing, but does not explain why the pre-existing MESSAGE_COMPOSER_COMMAND writeMessage() announcement (\"Running `composer ...`: reason\") was kept alongside the new renderCommandStart() header, which prints essentially the same command+reason information immediately before it. A future reader will see two adjacent lines announcing the same event and may assume one is dead code. Add a short note to the method's docblock (the rationale already exists in this WP's ledger history: an existing out-of-scope test, TestConfirmation::test_yesStillPrintsChanges, asserts on the literal \"Running `composer\" substring, so the older line could not be removed in this WP)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:45:51Z",
+      "completed_at": "2026-10-08T14:47:25Z",
+      "duration_ms": 94000,
+      "summary": [
+        "Addressed the reviewer's documentation-forward by expanding SwitchCommandRunner::runCommand()'s docblock to explain why the legacy MESSAGE_COMPOSER_COMMAND writeMessage() announcement is kept alongside the new renderCommandStart() header. The project-manifest files (api-surface.md, constraints.md) touched by this WP were already accurately updated during implementation — verified them against the final code and found no stale wording. README.md and docs/usage.md are still missing the new command-start/done/recovery framing, but those are explicitly WP-010's Documentation Updates items; left untouched here and flagged via observation so WP-010 picks them up."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/SwitchCommandRunner.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:47:25Z",
+          "note": "docs/agents/project-manifest/api-surface.md and constraints.md were already correct and current for every WP-006 deliverable (isDisplayMessagesEnabled, MESSAGE_COMPOSER_RECOVERY=182231, renderCommandStart/renderDone/renderFailure, runSwitch()'s finally-scoped suppression) — no further edits needed there."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T14:47:25Z",
+  "last_updated": "2026-10-08T14:47:25Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-08T14:43:12Z",
+      "notes": [
+        "WP-006 PASS. Verified: MESSAGE_COMPOSER_RECOVERY=182231 constant, isDisplayMessagesEnabled() getter, runSwitch()'s finally-scoped save/disable/restore around the real switchTo() call, runCommand()'s renderCommandStart/renderDone/renderFailure framing plus recovery-guidance writeMessage before throwing, and toDisplayString() used for all human-facing command lines (including confirmSwitch's prompt). All 7 new/renamed tests exist and assert exactly what their AC text describes. One low-priority coverage-gap noted for Reviewer/future QA: runCommand() returns early with no renderDone()/renderCommandStart() call at all when outcome->getComposerCommand() is null (no command needed) — untested edge case, not an AC violation since the AC ties the footer to an executed Composer command."
+      ]
+    }
+  ]
+}

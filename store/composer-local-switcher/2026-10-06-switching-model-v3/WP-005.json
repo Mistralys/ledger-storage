@@ -1,0 +1,185 @@
+{
+  "work_package_id": "WP-005",
+  "title": "LockFile reader extension",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Extend the path-holder `LockFile` into a reader exposing content hash, derived lock status and locked package versions, all through `FileSystem` with no caching.\n\n**Scope:**\n- `src/Utils/LockFile.php` (modify)\n- `tests/TestSuites/TestLockFile.php` (new)\n\n**Deliverables:**\n- `LockFile::getContentHash(): ?string`\n- `LockFile::getLockStatus(): LockStatus`, checked against its own config\n- `LockFile::getLockedVersion(string $package): ?string`, reading both `packages` and `packages-dev`\n- All three go through `FileSystem`, never throw, never cache.\n\n**Estimated Complexity:** Low\n\n**Notes:** Depends on WP-001 (`LockStatus`). Must preserve the existing no-caching convention (insight `5d0fa468`/`1eea7425`).\n\n**Code Observations:** [brief] `src/Utils/LockFile.php` (L1-L27) is currently a path holder with `getContent()`/`getConfigFile()` only and never parses the lock.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "getLockStatus() returns Missing/Fresh/Stale/Unknown correctly for missing, matching-hash, mismatched-hash, non-JSON, hash-less and malformed-config lock files, none of which throw.",
+      "met": true
+    },
+    {
+      "criterion": "getLockStatus() is re-derived (not cached) after the underlying config changes.",
+      "met": true
+    },
+    {
+      "criterion": "The dry-run FileSystem overlay is observed by all three new methods.",
+      "met": true
+    },
+    {
+      "criterion": "getLockedVersion() returns null for an unknown package or an unreadable lock.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:51:39Z",
+      "completed_at": "2026-10-06T15:53:26Z",
+      "duration_ms": 107000,
+      "summary": [
+        "Extended src/Utils/LockFile.php (previously a pure path holder) with three new reader methods: getContentHash(): ?string, getLockStatus(): LockStatus (compares the lock's recorded content-hash against ComposerContentHash::fromConfigData() on its owning ConfigFile's current data), and getLockedVersion(string $package): ?string (searches both packages and packages-dev).",
+        "All three go through the inherited BaseFile/FileSystem choke-point (exists()/read()), so the dry-run overlay is observed automatically, and none caches — each re-reads and re-decodes fresh on every call, matching StatusFile's existing no-caching convention.",
+        "All three degrade to null/LockStatus::Unknown rather than throwing for every failure mode: missing lock, non-JSON lock content (the Tier 1 fixture lock is literally the text PROD/DEV), a lock with no content-hash key, an unreadable/malformed owning config, and an unknown package name.",
+        "Added tests/TestSuites/TestLockFile.php (Tier 1, throwaway temp work root, following TestFileSystem.php's established convention) covering every status/hash/version scenario plus explicit dry-run-overlay and no-caching assertions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/LockFile.php",
+          "tests/TestSuites/TestLockFile.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 177,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:53:26Z",
+          "note": "### Implementation Summary\nExtended `LockFile` (src/Utils/), previously a pure path holder (`getContent()`/`getConfigFile()` only), into a reader exposing the three facts the lock/planning layer needs: its own recorded `content-hash`, its derived freshness against its owning `ConfigFile` (via `ComposerContentHash::fromConfigData()` from WP-001), and an individual package's locked version across both `packages` and `packages-dev`. All three inherit `BaseFile`'s `FileSystem`-backed `exists()`/`read()` access, so the dry-run overlay is observed for free, and none caches — each call re-reads and re-decodes the lock (and, for `getLockStatus()`, the config) fresh, matching `StatusFile`'s existing no-caching convention cited in the WP's notes.\n\nEvery failure mode degrades rather than throws: a missing lock reports `LockStatus::Missing`; non-JSON lock content (the Tier 1 fixture lock is literally the text `PROD`/`DEV`), a lock with no `content-hash` key, or an unreadable/malformed owning config all report `LockStatus::Unknown` (or `null` for the two getter methods); a mismatched hash reports `LockStatus::Stale`; a matching hash reports `LockStatus::Fresh`.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, includes the new TestLockFile)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (177 tests), PHPStan clean\n\n### Code Insights\nObservation recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) src/Utils/LockFile.php: `getLockStatus()` treats a config-side read failure (`ComposerSwitcherException` from `ConfigFile::getData()`) as `Unknown` rather than letting it propagate — the method's \"never throws\" contract holds even though the failure originates on the config side of the comparison, not the lock side."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:53:42Z",
+      "completed_at": "2026-10-06T15:54:43Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Build/runtime: composer test (177/177 passing) and composer analyze (PHPStan, no errors) both pass clean on the full Tier 1 suite, including the new TestLockFile.php.",
+        "AC verification: all four acceptance criteria independently confirmed against the Verification Stack — LockStatus derivation (Missing/Fresh/Stale/Unknown) for all six listed scenarios, non-caching re-derivation after config mutation, dry-run overlay observance for all three new methods, and null-safety of getLockedVersion() for unknown packages / unreadable locks.",
+        "Regression: ran composer test-file against tests/TestSuites/TestLockFile.php in isolation (16/16 passing) and the full suite (177/177) — no regressions in other suites.",
+        "Edge-case stress test: manually verified (script outside the committed suite) that getLockedVersion() degrades to null for malformed package-list entries not covered by the committed tests — non-array list items, entries missing 'name'/'version', and a non-string 'version' value — confirming the is_array()/is_string() guards hold under adversarial lock data without throwing."
+      ],
+      "metrics": {
+        "tests_passed": 177,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:54:43Z",
+          "note": "Build/runtime check: composer test (177/177) and composer analyze (PHPStan, no errors) both pass cleanly on the full suite including the new TestLockFile.php. No build issues found.",
+          "loc": "src/Utils/LockFile.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:54:43Z",
+          "note": "Manually verified (outside the committed suite) that getLockedVersion() also degrades safely for malformed package list entries not covered by TestLockFile.php: non-array list items, entries missing 'name' or 'version', and entries with a non-string 'version' (e.g. an int) — all return null rather than throwing a TypeError. Recommend adding an explicit regression test for this to TestLockFile.php to lock in the behavior, since the is_array()/is_string() guards in the foreach loop are easy to accidentally remove during future refactors.",
+          "loc": "tests/TestSuites/TestLockFile.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:55:25Z",
+      "completed_at": "2026-10-06T15:56:35Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Reviewed 2 files (src/Utils/LockFile.php, tests/TestSuites/TestLockFile.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. All I/O correctly routed through the inherited BaseFile/FileSystem choke-point (via the existing exists()/read() + loadData() helper), preserving the dry-run overlay and no-caching conventions from prior insights (5d0fa468/1eea7425). Verified composer test (177/177) and composer analyze (PHPStan clean) both pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/LockFile.php",
+          "tests/TestSuites/TestLockFile.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 177,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:56:35Z",
+          "note": "Low-priority test coverage gap (carried forward from QA): getLockedVersion() guards against malformed package-list entries (non-array items, missing name/version, non-string version) but this is not covered by an explicit regression test in TestLockFile.php. Behavior verified correct manually; recommend adding the test in a future pass."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:57:06Z",
+      "completed_at": "2026-10-06T15:58:29Z",
+      "duration_ms": 83000,
+      "summary": [
+        "Updated the project manifest to reflect LockFile's extension from a pure path-holder into a reader. api-surface.md's LockFile entry now lists getContentHash()/getLockStatus()/getLockedVersion() with a prose description of their semantics, FileSystem routing, and no-caching behavior. file-tree.md's LockFile.php line was rewritten to describe the reader capability, and the previously-missing tests/TestSuites/TestLockFile.php entry was added to the test-suite listing. data-flows.md and switching-decision-table.md were checked but correctly left untouched for this WP — they describe the pre-v3 flow and have no consumer of the new LockFile readers yet; that update belongs to the later carry-back-flow/v3-decision-table work packages per plan.md's Documentation Updates checklist."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-10-06T15:58:29Z",
+          "note": "api-surface.md's LockFile entry was stale (pre-extension signature); updated with the three new methods and semantics."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:58:29Z",
+          "note": "file-tree.md's LockFile.php line and missing TestLockFile.php test-suite entry were updated."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:58:29Z",
+          "note": "No carried-forward reviewer documentation-forward items (code review found 0 Documentation-Forward). The one carried QA/Reviewer coverage-gap note (malformed package-list entries in getLockedVersion()) is a test-coverage suggestion, not a documentation gap — no doc action needed."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T15:58:29Z",
+  "last_updated": "2026-10-06T15:58:29Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-06T15:54:43Z",
+      "notes": [
+        "WP-005 PASSES QA. All four AC verified against the full Verification Stack (build, AC check, regression, edge-case stress test). One low-priority suggestion recorded for the next engineer/reviewer: consider adding an explicit regression test for malformed package-list entries (non-array items, missing name/version, non-string version) in TestLockFile.php — current behavior is correct (returns null) but untested in the committed suite."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-06T15:56:35Z",
+      "notes": [
+        "Code review PASS, no blocking issues. One carried-forward low-priority coverage-gap note for malformed package-list entries in getLockedVersion() (see QA and Reviewer comments) — not a blocker, just a suggestion for a future test addition."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,208 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Config change diffing & SwitchOutcome extension",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Add the structural diff engine and immutable change-record types that let a preview, a confirmation prompt and `describe()` all read the same change set, and extend `SwitchOutcome` to carry it alongside the planned command and blocked state.\n\n**Scope:**\n- `src/Utils/ConfigDiff.php` (new)\n- `src/State/ConfigChange.php` (new)\n- `src/State/ConfigChangeSet.php` (new)\n- `src/State/ConfigChangeOrigin.php` (new)\n- `src/State/SwitchOutcome.php` (modify)\n- `src/Utils/DevConfigTransformer.php` — origin classifier only\n- `tests/TestSuites/TestConfigDiff.php` (new)\n\n**Deliverables:**\n- `ConfigDiff::between(array $before, array $after, callable $classifier): ConfigChange[]`, recursing associative arrays to leaf paths and comparing list items (`repositories`) by value as added/removed.\n- `ConfigChange`: `path`, `before`, `after`, `kind` (`Added`/`Removed`/`Changed`), `origin`, `isVersionChange()`.\n- `ConfigChangeOrigin` enum: `LocalSwitch | CarriedBack | Discarded`.\n- `ConfigChangeSet` with `composerJson`/`prodConfig` sections, `isEmpty()`, `hasPermanentChanges()`, `toArray()`, `getProdChangedKeys()`, `getProdChangedPackages()` (both derived from `prodConfig` — no separate production-change type).\n- `DevConfigTransformer` gains the origin classifier that `ConfigDiff` consumes (knows the managed entries and, via `RevertResult`, the overridden ones).\n- `SwitchOutcome` extended with `getComposerCommand(): ?ComposerCommand`, `isBlocked(): bool`, `getConfigChanges(): ConfigChangeSet`, `requiresConfirmation(): bool` (true iff `composerJson` is non-empty), `hasSameEffectsAs(SwitchOutcome $other): bool` (compares `isBlocked()`, `getConfigChanges()->toArray()`, `getComposerCommand()?->toArray()` and file operations; ignores messages), and new `toArray()` keys `composerCommand`/`blocked`/`configChanges`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Two diff sections exist because \"what changes in `composer.json`\" and \"what changes in production\" are different questions — the `composerJson` diff is mostly routine transform noise, while permanent production changes need a deliberate decision and get their own section with a \"no\" default. The differ runs over the actual before/after arrays that are written, so the shown set can never drift from what every code path actually produces, including the DEV→DEV refresh where `revert` and `apply` compose.\n\n**Rejected Approaches:** Having the transformer emit `ConfigChange` records directly from `apply()`/`revert()` was rejected because the refresh path composes `revert` and `apply`, so records would have to be merged and could disagree with what is actually written; diffing the real output is correct by construction. A separate `State\\ProdChanges` value object was rejected as a duplicate of the `prodConfig` section and folded into `ConfigChangeSet` instead.\n\n**Notes:** Depends on WP-004 (`DevConfigTransformer`, `RevertResult`) and WP-006 (`ComposerCommand`, for the new `SwitchOutcome` getter). This WP does not yet wire the planner — WP-008 is the first consumer that fills a `ConfigChangeSet` during a real switch.\n\n**Code Observations:** [brief] No existing source implements diffing today; the Scope Sketch marks these value objects as \"new code\" throughout.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "ConfigDiff produces leaf-path changes for nested associative structures and value-based added/removed changes for list entries (repositories).",
+      "met": true
+    },
+    {
+      "criterion": "Each ConfigChange reports the correct kind, and isVersionChange() is true exactly for require/require-dev paths and repositories[…].options.versions.",
+      "met": true
+    },
+    {
+      "criterion": "Origins come from the transformer's classifier (LocalSwitch/CarriedBack/Discarded) and are correctly attached per change.",
+      "met": true
+    },
+    {
+      "criterion": "ConfigChangeSet::getProdChangedKeys()/getProdChangedPackages() correctly report the keys/packages derived from its prodConfig section.",
+      "met": true
+    },
+    {
+      "criterion": "SwitchOutcome::hasSameEffectsAs() returns true for identical outcomes and false when only the change set, the command, an operation, or the blocked flag differs, while ignoring message differences.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:19:41Z",
+      "completed_at": "2026-10-06T16:27:32Z",
+      "duration_ms": 471000,
+      "summary": [
+        "Added src/Utils/ConfigDiff.php: a structural diff engine comparing two composer.json-shaped arrays, recursing associative structures to leaf paths and comparing list entries (repositories) item-by-item by value as whole Added/Removed changes.",
+        "Added src/State/ConfigChange.php (path/before/after/kind/origin, isVersionChange()), src/State/ConfigChangeOrigin.php (LocalSwitch|CarriedBack|Discarded), and src/State/ConfigChangeSet.php (composerJson/prodConfig sections, isEmpty(), hasPermanentChanges(), getProdChangedKeys()/getProdChangedPackages(), toArray()).",
+        "Added DevConfigTransformer::makeOriginClassifier(repos, ?revertResult): callable, the classifier ConfigDiff consumes to attach LocalSwitch/CarriedBack/Discarded per change, using the managed-entry knowledge the transformer already has plus RevertResult's overridden-entries list.",
+        "While wiring the classifier's repositories branch, found and fixed a real bug in the existing isManagedRepositoryEntry() helper: it reused the package-name-in-URL substring heuristic (meant for finding pre-existing VCS entries to replace) to identify apply()'s own managed path entries, which does not generally hold for real path URLs (e.g. '../local-one' rarely contains the package's vendor/name). Fixed by matching managed path entries by exact path equality against the applied repos' own getPath() values.",
+        "Extended SwitchOutcome with three new optional constructor parameters (composerCommand, blocked, configChanges, all defaulted so every existing call site keeps compiling unchanged), their getters, requiresConfirmation(), hasSameEffectsAs() (compares blocked/configChanges/command/operations, ignores messages), and three new toArray() keys.",
+        "Added tests/TestSuites/TestConfigDiff.php (leaf-path/added/removed/list diffing, isVersionChange() for both require/require-dev and repositories[...].options.versions, origin classification via the real DevConfigTransformer classifier, and ConfigChangeSet's derived views) and extended tests/TestSuites/TestStateValueObjects.php's SwitchOutcome region with the new getters, defaults, and every hasSameEffectsAs() branch."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/ConfigDiff.php",
+          "src/State/ConfigChange.php",
+          "src/State/ConfigChangeOrigin.php",
+          "src/State/ConfigChangeSet.php",
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/SwitchOutcome.php",
+          "tests/TestSuites/TestConfigDiff.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 218,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-06T16:27:32Z",
+          "note": "### Implementation Summary\nAdded the structural diff engine (`ConfigDiff`) and the immutable change-record types (`ConfigChange`, `ConfigChangeOrigin`, `ConfigChangeSet`) that let a preview, a confirmation prompt and `describe()` all read the same change set, plus `DevConfigTransformer::makeOriginClassifier()`, which attaches the correct origin to each change using the transformer's own managed-entry knowledge and `RevertResult`'s overridden-entries list. `SwitchOutcome` gained the new carrier fields (`composerCommand`, `blocked`, `configChanges`) and the `requiresConfirmation()`/`hasSameEffectsAs()` comparison logic the confirmation flow (WP-008+) will rely on.\n\nWhile wiring the classifier's repositories branch, a genuine pre-existing bug surfaced and was fixed: `isManagedRepositoryEntry()` relied on the same package-name-in-URL heuristic `apply()` uses to find *old* VCS entries to replace, but that heuristic does not generally hold for the actual `path` URL `apply()` itself writes (a relative/absolute filesystem path rarely contains the package's `vendor/name` substring) — it only happened to pass in earlier tests because those used VCS-style URLs that embedded the name. The fix matches managed path entries by exact path equality against the applied repos' own paths instead, which is both correct and robust regardless of naming conventions.\n\nThe diff engine runs over actual before/after arrays rather than having the transformer emit change records itself, per the WP's own rationale — this is what keeps the shown change set from ever disagreeing with what a composed `revert()`+`apply()` DEV→DEV refresh actually writes. No wiring into `ConfigSwitcher`'s real switch flow happens in this WP; that is explicitly WP-008's job.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, includes the new TestConfigDiff and the extended SwitchOutcome region in TestStateValueObjects)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (218 tests), PHPStan clean\n\n### Code Insights\nAll observations below were recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [high] (decision) src/State/ConfigChange.php: `isVersionChange()` for `repositories` paths is content-based (inspecting the entry's own before/after value for `options.versions`), not path-based, since list entries are diffed whole-item rather than recursed into — an approximation inherent to item-level list diffing.\n- [medium] (decision) src/State/SwitchOutcome.php: the three new constructor parameters all default safely so every existing call site (3 in `ConfigSwitcher.php`, 3 in tests) keeps compiling unchanged.\n\n#### Follow-Up Items\n- [high] (bug, fixed in this WP) src/Utils/DevConfigTransformer.php: `isManagedRepositoryEntry()`'s name-substring heuristic was unreliable for real path URLs; now matches by exact path equality. This also resolves the cross-cutting concern QA/Reviewer flagged on WP-006 about managed/non-managed classification reliability, though the separate cross-section-duplication edge case they found (a managed package moved between `require`/`require-dev` between `apply()`/`revert()`) remains open and unrelated to this fix."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:27:48Z",
+      "completed_at": "2026-10-06T16:29:27Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build/runtime: `composer test` 218/218 green, `composer analyze` (PHPStan) clean. All 5 AC independently verified against the real implementation (ConfigDiff leaf-path/list diffing, isVersionChange(), origin classification through a real DevConfigTransformer apply()+revert() round trip including the Discarded path, ConfigChangeSet's prodConfig-derived views, and every hasSameEffectsAs() branch). Regression pass confirmed the isManagedRepositoryEntry() exact-path-equality fix does not break existing behavior. Edge-case stress test (standalone script exercising ConfigDiff directly) found no bugs — scalar/array type changes, null-valued added/removed keys, duplicate identical list entries, and malformed non-list repositories all degrade sensibly with no crashes; only minor test-coverage gaps noted (non-blocking)."
+      ],
+      "metrics": {
+        "tests_passed": 218,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-06T16:29:27Z",
+          "note": "Minor untested ConfigDiff edge cases found via a standalone verification script (not a bounce — all current AC are met): duplicate-identical list entries, malformed non-list `repositories`, and scalar<->array type changes at the same key all behave sensibly but have no dedicated TestConfigDiff cases. Worth adding if ConfigDiff sees future changes.",
+          "loc": "src/Utils/ConfigDiff.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T16:29:27Z",
+          "note": "The repositories-branch origin classifier in DevConfigTransformer::makeOriginClassifier() never returns Discarded for a managed path-repository entry (only LocalSwitch/CarriedBack) — this appears intentional since apply() always regenerates managed path entries from scratch rather than ever carrying a DEV-time edit to one back, but worth a quick confirmation in code review that this asymmetry with the require/require-dev branch (which can return Discarded) is deliberate.",
+          "loc": "src/Utils/DevConfigTransformer.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:30:05Z",
+      "completed_at": "2026-10-06T16:31:30Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Reviewed all 8 files (ConfigDiff, ConfigChange, ConfigChangeOrigin, ConfigChangeSet, SwitchOutcome, DevConfigTransformer's classifier, TestConfigDiff, and the SwitchOutcome call sites in ConfigSwitcher.php that must keep compiling unchanged). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. All 5 AC independently verified against the implementation. composer test (218/218) and composer analyze (PHPStan) both re-run clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/ConfigDiff.php",
+          "src/State/ConfigChange.php",
+          "src/State/ConfigChangeOrigin.php",
+          "src/State/ConfigChangeSet.php",
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/SwitchOutcome.php",
+          "tests/TestSuites/TestConfigDiff.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-06T16:31:30Z",
+          "note": "[documentation-forward] api-surface.md does not yet document the new public surface added in this WP: ConfigDiff::between(), ConfigChange (path/before/after/kind/origin/isVersionChange()/toArray()), ConfigChangeOrigin enum, ConfigChangeSet (isEmpty/hasPermanentChanges/getProdChangedKeys/getProdChangedPackages/toArray/getComposerJsonChanges/getProdConfigChanges), DevConfigTransformer::makeOriginClassifier(), and SwitchOutcome's new getComposerCommand()/isBlocked()/getConfigChanges()/requiresConfirmation()/hasSameEffectsAs() methods and toArray() keys. Add entries for all of these per the project's api-surface.md maintenance rule."
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-10-06T16:31:30Z",
+          "note": "Per repository insight 63ca78c4 (README.md must be cross-checked against implementation independently of code-review's documentation-forward findings), the Documentation agent should independently verify README.md/data-flows.md/switching-decision-table.md do not need updates for this WP's new value objects, even though no drift was found during this review — code-review passing clean has historically not been sufficient evidence that the manifest docs are current on this repo."
+        },
+        {
+          "type": "reviewer-note",
+          "priority": "low",
+          "timestamp": "2026-10-06T16:31:30Z",
+          "note": "Confirmed QA's open question: DevConfigTransformer::makeOriginClassifier()'s repositories-branch never returning ConfigChangeOrigin::Discarded (only LocalSwitch/CarriedBack) is intentional per the method's own docblock — managed path-repository entries are always regenerated wholesale by apply(), never carried back from a DEV edit, so there is no overridden state to report for that branch. No action needed, not a bug."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T16:31:56Z",
+      "completed_at": "2026-10-06T16:35:23Z",
+      "duration_ms": 207000,
+      "summary": [
+        "Updated docs/agents/project-manifest/api-surface.md to document the entire new WP-007 public surface: ConfigDiff::between() (new Utils entry), ConfigChange/ConfigChangeOrigin/ConfigChangeSet (new State entries), DevConfigTransformer::makeOriginClassifier() plus the isManagedRepositoryEntry() exact-path-equality fix, and SwitchOutcome's extended constructor/getters (getComposerCommand/isBlocked/getConfigChanges/requiresConfirmation/hasSameEffectsAs)/toArray() — fully resolving the reviewer's documentation-forward item.",
+        "Updated docs/agents/project-manifest/file-tree.md to list the four new src/State files, the new src/Utils/ConfigDiff.php, and the new tests/TestSuites/TestConfigDiff.php, and refreshed the SwitchOutcome.php/TestStateValueObjects.php one-line descriptions.",
+        "Updated docs/agents/project-manifest/constraints.md's State namespace class list for completeness.",
+        "Independently verified (per repository insight 63ca78c4 / memory readme_api_surface_sync, project_manifest_sync) that README.md, data-flows.md, and switching-decision-table.md do not need changes for this WP: none mention the touched classes yet, and SwitchOutcome's new fields are not populated by any ConfigSwitcher code path until WP-008 wires the planner — describing them in the narrative docs now would be premature. These remain tracked under the plan's own final Documentation Updates sweep."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-06T16:35:23Z",
+          "note": "api-surface.md was fully missing the WP-007 surface — now documents ConfigDiff, ConfigChange, ConfigChangeOrigin, ConfigChangeSet, makeOriginClassifier(), and the extended SwitchOutcome."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-06T16:35:23Z",
+          "note": "file-tree.md was missing the four new src/State files, src/Utils/ConfigDiff.php, and tests/TestSuites/TestConfigDiff.php — all added."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T16:35:23Z",
+          "note": "README.md/data-flows.md/switching-decision-table.md independently checked and confirmed current for this WP's scope; deferred to the plan's final documentation sweep once WP-008 wires the planner."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T16:35:23Z",
+  "last_updated": "2026-10-06T16:35:23Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-06T16:29:27Z",
+      "notes": [
+        "WP-007 PASSED QA with no bounces. All 5 AC verified directly against the implementation (not just the test suite's own assertions), including an end-to-end apply()+revert() round trip to exercise the Discarded origin path. Two low-priority, non-blocking items left for Reviewer: (1) minor ConfigDiff edge-case coverage gaps (duplicate list entries, malformed non-list repositories) — informational only, no bug found; (2) confirm the repositories-branch origin classifier's LocalSwitch/CarriedBack-only behavior (no Discarded) is an intentional asymmetry with the require/require-dev branch, since managed path entries are always regenerated by apply() rather than carried back."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,312 @@
+{
+  "work_package_id": "WP-011",
+  "title": "Entry-point edge: confirmation, execution and rendering",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Move Composer process execution and console rendering out of the orchestrator into four new collaborators, and reduce every `composerSwitch*` static to a one-line delegation that builds an `EventContext` and a `SwitchCommandRunner` — the only place that executes Composer or prompts the user.\n\n**Scope:**\n- `src/Utils/ComposerProcess.php` (new)\n- `src/Utils/OutcomeRenderer.php` (new)\n- `src/Utils/EventContext.php` (new)\n- `src/Utils/SwitchCommandRunner.php` (new)\n- `src/ConfigSwitcher.php` — static entry-point signatures and bodies\n- `src/ComposerSwitcherException.php` — new codes\n- `resources/git-hooks/pre-commit` — Guard 1 text\n\n**Deliverables:**\n- `ComposerProcess::run(ComposerCommand $command, string $workingDir): int`, via `proc_open` with the array form and inherited STDIN/STDOUT/STDERR, environment = `getenv()` + `COMPOSER_SWITCHER_NESTED=1`, `COMPOSER_BINARY` resolution with a `PATH` fallback checked via `is_executable()` (not bare `file_exists()`), scoped-error-handler warning capture, and an injectable binary path.\n- `OutcomeRenderer` taking over `printPreview()`/`formatOperation()`, rendering `ConfigChangeSet` as a grouped list with `[version]`/`[permanent]`/`[discarded]` markers plus the planned command and file operations, writing through `EventContext::write()`.\n- `EventContext::fromEvent(?object $event): self`, the sole duck-typing site for Composer's event/IO (`getArguments()`, `getIO()`, `isInteractive()`, `askConfirmation()`, `write()`, each probed once via `method_exists`), with the specified fallbacks for a null event and an event without IO; not `final`, so it can be extended by a test double.\n- `SwitchCommandRunner::runSwitch(string $mode)`, `runUpdate()`, `runPreview(string $mode)`: the full confirmation sequence (preview → render → confirm-or-skip → second preview compared via `hasSameEffectsAs()` → run the real switch → execute its command unless `--no-install`), the nested-run guard, `--yes`/`--no-install`/`--with-dependencies` parsing, `--no-interaction` forwarding to the child when the parent is non-interactive, and exit-code/exception mapping.\n- Every `composerSwitch*`/`composerSwitchPreview*` static reduced to `?object $event = null`, building `EventContext::fromEvent($event)` and a `SwitchCommandRunner` for `getcwd()`, then delegating.\n- `composerSwitchDescribe()`/`composerSwitchDescribeJson()` updated to build an `EventContext` and render through `OutcomeRenderer`.\n- New exception codes: 182112 `ERROR_COMPOSER_COMMAND_FAILED`, 182113 `ERROR_COMPOSER_BINARY_NOT_FOUND`, 182114 `ERROR_SWITCH_BLOCKED`, 182115 `ERROR_CONFIRMATION_REQUIRED`, 182116 `ERROR_INPUTS_CHANGED`.\n- Guard 1 text in `resources/git-hooks/pre-commit` updated to the single command `composer switch-prod`.\n\n**Estimated Complexity:** High\n\n**Rationale:** Plan in the core, execute at the edge — `switchTo()` stays pure, deterministic and dry-runnable, and only the static entry points spawn Composer, so API consumers get the same `ComposerCommand` and can run it with their own runner. Confirmation lives at the edge and reuses the preview, because `previewSwitch()` already guarantees the change set shown is the change set applied — there is no second diff implementation that could drift. The entry-point sequence gets its own class because prompting, re-previewing, process execution and failure mapping are more new control flow than the rendering already being extracted, and it gives three entry points one place to change and the edge tests one injectable target. Duck-typing is confined to one adapter so the zero-dependency rule's event-probing happens once, with everything downstream taking a typed object. Non-interactive runs need `--yes`, not an implicit \"yes\", because auto-proceeding after printing would make confirmation meaningless for agents. The second preview closes the gap between showing and applying by checking the applied-equals-confirmed property directly, rather than hashing a hand-maintained list of input files that every future planner input would have to be added to.\n\n**Rejected Approaches:** Programmatic `Composer\\Installer` execution in-process was rejected because it needs Composer classes and reuses an instance loaded from the pre-switch config; chained `@composer` script arrays were rejected because they cannot pass dynamic package lists — a subprocess is exactly what `@composer` does internally. Requiring consumers to remove their `post-update-cmd` hooks instead of an environment guard was rejected because consumers will not all migrate at once. Prompting only for permanent changes, or for every switch including install-only ones, were both rejected in favour of prompting whenever `composer.json` would change — install-only runs change no config, so prompting there adds friction without information. Auto-proceeding after printing, or requiring `--yes` even interactively, were both rejected as alternatives to the chosen print-then-refuse-without-`--yes` non-interactive behaviour. Fingerprinting input files before/after the prompt was rejected because it guards a hand-maintained list that silently erodes; applying first with an undo was rejected as a second write path to get right; no re-check at all was rejected because it leaves the shown-equals-applied property unguarded. Inlining the entry-point sequence in the static methods, or splitting it into private static helpers per entry point, were both rejected because either would add 150+ lines of branching to the orchestrator the plan is already shrinking and would keep tests on static state. Scattering `method_exists` probes at each use site, or typing directly against Composer's `Script\\Event` class, were both rejected — the former scatters duck-typing with PHPStan left seeing `object`, and the latter needs `composer/composer` for analysis and real events in tests.\n\n**Notes:** Depends on WP-007 (`ConfigChangeSet`/`hasSameEffectsAs`), WP-008 (the reshaped `ConfigSwitcher` core it drives), WP-009 (the describe reshape it renders) and WP-010 (the entry points it rewrites no longer include the two reconcile/verify statics WP-010 deletes). The fake-composer test asset and `ScriptedEventContext` test double, needed to exercise this WP, are built in WP-012, not here (per the plan's explicit step-11 grouping) — treat this WP as implementation-only; its own behaviour is verified once WP-012 lands.\n\n**Code Observations:** [brief] Composer 2.9.5 `Script\\Event`/`EventDispatcher`/`IOInterface` verified method surfaces (`getArguments`, `getIO`, `isInteractive`, `askConfirmation`, `write`); `tests/TestClasses/ComposerRunner.php` appends `--no-interaction` after all arguments today — this WP's runner must not assume that ordering, since WP-013 fixes the Tier 2 runner separately.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-008",
+    "WP-009",
+    "WP-010"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "switch-dev/switch-prod/switch-update execute the planned command via the running Composer binary in one invocation, exit non-zero on a blocked switch (ERROR_SWITCH_BLOCKED) or a failed command (ERROR_COMPOSER_COMMAND_FAILED, with command/exit-code context); --no-install prints the command instead; --with-dependencies is forwarded to partial updates.",
+      "met": true
+    },
+    {
+      "criterion": "Inside a switcher-launched process (COMPOSER_SWITCHER_NESTED), the switch entry points no-op with MESSAGE_NESTED_RUN_SKIPPED; outside it, a user-run update/require with the hook retained runs as an ordinary, safe refresh.",
+      "met": true
+    },
+    {
+      "criterion": "Every entry point prints the full ConfigChangeSet and the planned command before writing anything; the confirmation default is \"no\" with permanent/discarded changes and \"yes\" otherwise; declining writes nothing and exits 0; a switch with no composer.json change never prompts.",
+      "met": true
+    },
+    {
+      "criterion": "A non-interactive run without --yes prints the changes, emits MESSAGE_CONFIRMATION_REQUIRED, throws ERROR_CONFIRMATION_REQUIRED and leaves every file untouched; with --yes it applies in one command; --no-interaction is forwarded to the child exactly when the parent is non-interactive.",
+      "met": true
+    },
+    {
+      "criterion": "The second preview is compared with the first via hasSameEffectsAs(); a mismatch throws ERROR_INPUTS_CHANGED and writes nothing.",
+      "met": true
+    },
+    {
+      "criterion": "The switch/update/preview statics only build an EventContext and a SwitchCommandRunner and delegate; method_exists probing of Composer's event/IO occurs only inside EventContext::fromEvent().",
+      "met": true
+    },
+    {
+      "criterion": "Guard 1 of the pre-commit hook instructs the single command composer switch-prod.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:49:06Z",
+      "completed_at": "2026-10-06T18:01:06Z",
+      "duration_ms": 720000,
+      "summary": [
+        "Moved Composer process execution and console rendering out of the orchestrator into four new collaborators (ComposerProcess, OutcomeRenderer, EventContext, SwitchCommandRunner), and reduced every composerSwitch*/composerSwitchPreview* static to a one-line EventContext+SwitchCommandRunner delegation via a new private buildRunner() helper. composerSwitchDescribe()/DescribeJson() now build an EventContext and render through OutcomeRenderer instead of inline echo statements. Added the 5 new exception codes (ERROR_COMPOSER_COMMAND_FAILED, ERROR_COMPOSER_BINARY_NOT_FOUND, ERROR_SWITCH_BLOCKED, ERROR_CONFIRMATION_REQUIRED, ERROR_INPUTS_CHANGED) and 2 context keys on ComposerSwitcherException, and the 5 new message constants on ConfigSwitcher. SwitchCommandRunner implements the full confirmation sequence from plan.md's \"Confirmation (transparency)\" section: first preview → render → blocked check → confirm-or-skip (--yes / interactive ask with a permanent-or-discarded-aware default / non-interactive-without-yes refusal) → second preview compared via hasSameEffectsAs() → real switch → command execution (respecting --no-install, forwarding --with-dependencies to partial updates only, and --no-interaction when the parent context is non-interactive) → exit-code/exception mapping. Updated Guard 1's text in resources/git-hooks/pre-commit to the single composer switch-prod command (AC-18); left Guard 2's still-two-command text untouched since it is out of this WP's scope (recorded as a follow-up observation). Per the WP's own notes, this is implementation-only — the fake-composer test asset and ScriptedEventContext double needed to exercise SwitchCommandRunner/EventContext land in WP-012, so this WP's own runtime behavior is verified once that WP's tests exist."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComposerSwitcherException.php",
+          "src/ConfigSwitcher.php",
+          "src/Utils/EventContext.php",
+          "src/Utils/ComposerProcess.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/Utils/SwitchCommandRunner.php",
+          "resources/git-hooks/pre-commit"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 206,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:01:06Z",
+          "note": "### Implementation Summary\nSee pipeline summary above for the full description of the four new collaborators and the entry-point rewrite.\n\n### Verification Summary\n- Tests run: composer test (Tier 1 suite)\n- Static analysis run: composer analyze (PHPStan)\n- Result: both pass with zero errors after two fixes surfaced during verification (see Code Insights)\n\n### Code Insights\nCompiled from ledger_add_observation calls made during this session, not from recall.\n\n#### Implementation Decisions\n- [low] (decision) src/Utils/OutcomeRenderer.php: render() labels the planned-command line \"Would run: composer …\" for a dry-run outcome and \"Planned command: composer …\" otherwise, keyed off SwitchOutcome::isDryRun(), so runSwitch() and runPreview() can share one renderer call instead of two rendering paths.\n- [medium] (decision) src/Utils/SwitchCommandRunner.php: derives its working directory from dirname($switcher->getMainFile()->getPath()) instead of a 5th constructor parameter, since plan.md names exactly 4 injectable collaborators for this class.\n\n#### Follow-Up Items\n- [low] (improvement) resources/git-hooks/pre-commit: Guard 2 still echoes the old two-command \"Switch to PROD config first / Then run composer install\" text. AC-18 only scoped Guard 1, so Guard 2 was left as-is, but it is now inconsistent with Guard 1's single-command message — worth aligning in a later pass.\n\n### Verification incidents fixed before completion\n- A Tier 1 guard test (TestDryRun::test_noFilesystemCallsOutsideFacade) scans raw src/ file content for forbidden filesystem-function substrings; a docblock in ComposerProcess.php that mentioned `file_exists()` in prose tripped the substring match. Reworded the comment to describe the same behavior without the literal forbidden substring — no behavior change.\n- PHPStan flagged `is_array($env)` after `getenv()` with no arguments as an always-true check (function.alreadyNarrowedType), since its stubs already type that call as array<string,string>. Removed the redundant guard in ComposerProcess::buildEnvironment().",
+          "loc": "resources/git-hooks/pre-commit"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-10-06T18:01:24Z",
+      "completed_at": "2026-10-06T18:06:34Z",
+      "duration_ms": 310000,
+      "summary": [
+        "Build/regression layer is clean (composer test: 206/206, composer analyze: 0 errors), and 5 of 7 AC pass on inspection, but two concrete, reproducible bugs were found via standalone scripts exercising SwitchCommandRunner directly (bypassing WP-012's still-unbuilt test harness, which is not required to find these): (1) AC-3's confirmation-default rule is wrong for CarriedBack-origin composerJson changes — the UI labels them \"[permanent]\" but the default passed to askConfirmation() is still \"yes\". (2) AC-2/AC-4's named message codes (MESSAGE_NESTED_RUN_SKIPPED, MESSAGE_CONFIRMATION_REQUIRED, and the other 3 new codes) are declared but never referenced anywhere in SwitchCommandRunner — they are dead code, so the specific AC requirement that the runner \"emit\"/\"no-op with\" these codes is unmet. Both are narrow, mechanical fixes. Bouncing back to Developer."
+      ],
+      "metrics": {
+        "tests_passed": 206,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-10-06T18:06:34Z",
+          "note": "FIX NEEDED: SwitchCommandRunner::hasPermanentOrDiscardedChanges() (src/Utils/SwitchCommandRunner.php:263) must also return true when any composerJson-section ConfigChange has origin ConfigChangeOrigin::CarriedBack, matching OutcomeRenderer's own \"[permanent]\" labeling (src/Utils/OutcomeRenderer.php:205-208). Currently it only checks ConfigChangeSet::hasPermanentChanges() (prodConfig non-empty) and composerJson entries with origin Discarded, so a CarriedBack-origin repository removal is rendered as \"[permanent]\" to the user but the interactive confirmation still defaults to \"yes\". Repro: PROD->DEV switch where DEV config drops VCS repository entries for local packages (origin becomes CarriedBack) — confirm() is called with default=true despite the printed [permanent] markers.",
+          "loc": "src/Utils/SwitchCommandRunner.php:263"
+        },
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-10-06T18:06:34Z",
+          "note": "FIX NEEDED: wire the 5 new ConfigSwitcher::MESSAGE_* constants (MESSAGE_COMPOSER_COMMAND=182222, MESSAGE_COMPOSER_SKIPPED=182223, MESSAGE_NESTED_RUN_SKIPPED=182224, MESSAGE_CONFIRMATION_REQUIRED=182228, MESSAGE_SWITCH_CANCELLED=182229) into the actual output SwitchCommandRunner produces at emitNestedRunSkipped(), confirmSwitch() (both the non-interactive-refusal and decline branches) and runCommand() (both the --no-install and executing branches). Right now these constants are declared with docblocks claiming SwitchCommandRunner as their origin, but grep confirms zero references outside the declarations — confirmed live via a standalone script that none of the printed lines or thrown exceptions carry these codes anywhere inspectable. AC-2 and AC-4 name these specific codes as part of the expected behavior, so they need to be surfaced in a way a caller/test double can actually detect (e.g. prefixing the written line, or exposing them via a new EventContext/SwitchCommandRunner API), not just exist as unused constants.",
+          "loc": "src/ConfigSwitcher.php:140-170 (MESSAGE_* constants) / src/Utils/SwitchCommandRunner.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:06:34Z",
+          "note": "Everything else checked out clean: nested-run guard correctly no-ops before any preview and leaves files untouched; non-interactive-without---yes path correctly throws ERROR_CONFIRMATION_REQUIRED (182115) and leaves composer.json byte-identical to the original; --yes bypasses the prompt entirely (confirmCalls stays empty); interactive accept proceeds to run the real switch and then execute the planned command via ComposerProcess, correctly throwing ERROR_COMPOSER_COMMAND_FAILED (182112) when the child process fails. ComposerProcess::resolveBinary()'s is_executable()-gated PATH fallback and EventContext::fromEvent()'s null/no-IO fallbacks both behave as documented. The entry-point statics (composerSwitchDev/Prod/Update/PreviewDev/PreviewProd) are confirmed to only build an EventContext + SwitchCommandRunner and delegate, with method_exists probing confined entirely to EventContext::fromEvent() as required by AC-6.",
+          "loc": "src/Utils/SwitchCommandRunner.php, src/Utils/ComposerProcess.php, src/Utils/EventContext.php"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T18:08:20Z",
+      "completed_at": "2026-10-06T18:09:33Z",
+      "duration_ms": 73000,
+      "summary": [
+        "Fixed both bugs QA bounced: (1) SwitchCommandRunner::hasPermanentOrDiscardedChanges() now treats a composerJson-section ConfigChange with origin ConfigChangeOrigin::CarriedBack as a permanent change (matching OutcomeRenderer's own \"[permanent]\" labeling), not just ConfigChangeSet::hasPermanentChanges() (prodConfig) and Discarded-origin entries, so the interactive confirmation default now correctly reads \"no\" whenever the user is shown a \"[permanent]\" marker. (2) Added EventContext::writeMessage(int $code, string $text) — the edge-layer equivalent of the core's SwitchMessage(code, text) pairing — which prefixes the written line with \"[<code>]\", and wired all 5 new MESSAGE_* constants through it at their actual call sites in SwitchCommandRunner (emitNestedRunSkipped, both branches of confirmSwitch, both branches of runCommand), so they are no longer dead docblock-only declarations and are now inspectable in the output stream a caller/test double reads."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/SwitchCommandRunner.php",
+          "src/Utils/EventContext.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 206,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-06T18:09:33Z",
+          "note": "### Implementation Summary\nRework addressing the QA bounce on WP-011: fixed the confirmation-default origin check and wired the 5 dead MESSAGE_* constants into actual output via a new EventContext::writeMessage() helper.\n\n### Verification Summary\n- Tests run: composer test (Tier 1 suite, 206/206 passing, no regressions)\n- Static analysis run: composer analyze (PHPStan, 0 errors)\n- Additional targeted verification: a standalone reflection-based script directly invoked SwitchCommandRunner::hasPermanentOrDiscardedChanges() with CarriedBack/Discarded/LocalSwitch-origin ConfigChangeSets (confirming CarriedBack and Discarded both return true, routine LocalSwitch returns false) and called EventContext::writeMessage() directly (confirming the \"[182224]\" prefix appears in the written output) — both QA-flagged defects confirmed fixed before resubmission.\n- Result: PASS\n\n### Code Insights\nCompiled from ledger_add_observation calls made during this rework cycle, not from recall.\n\n#### Follow-Up Items\nNone beyond the pre-existing WP-011 observations already on record (Guard 2's stale two-command text, the OutcomeRenderer dry-run label decision, and the SwitchCommandRunner working-directory derivation decision) — no new out-of-scope issues surfaced during this rework.",
+          "loc": "src/Utils/SwitchCommandRunner.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T18:09:48Z",
+      "completed_at": "2026-10-06T18:11:47Z",
+      "duration_ms": 119000,
+      "summary": [
+        "Rework verification PASS. Both previously-bounced defects are confirmed fixed: (1) SwitchCommandRunner::hasPermanentOrDiscardedChanges() now correctly treats CarriedBack-origin composerJson changes as permanent (default=\"no\"), matching OutcomeRenderer's [permanent] labeling — verified via reflection-based standalone test against CarriedBack/Discarded/LocalSwitch origins. (2) All 5 new MESSAGE_* constants are now wired via EventContext::writeMessage(), prefixing output lines with \"[<code>]\" — verified live and confirmed by call-site grep across emitNestedRunSkipped/confirmSwitch/runCommand. Regression pass clean: composer test 206/206, composer analyze 0 errors. Guard 1 pre-commit text re-confirmed intact. All 7 AC now met."
+      ],
+      "metrics": {
+        "tests_passed": 206,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:11:47Z",
+          "note": "No new observations beyond those already recorded via ledger_add_observation during this rework pass (AC-3 fix confirmation, MESSAGE_* wiring confirmation, regression pass clean). Guard 2 of pre-commit still has the stale two-command text (out of this WP's scope per the Developer's own earlier note) — left as a pre-existing follow-up item, not a blocker."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-06T18:12:23Z",
+      "completed_at": "2026-10-06T18:14:29Z",
+      "duration_ms": 126000,
+      "summary": [
+        "Audited all 7 changed/new files (ComposerProcess, OutcomeRenderer, EventContext, SwitchCommandRunner, ConfigSwitcher's entry-point statics, ComposerSwitcherException, pre-commit hook) across all 14 audit areas. No Critical, High, or Medium findings. Process execution uses proc_open's array-argument form with no shell interpolation (A03 closed), the duck-typing surface is confined to EventContext::fromEvent() with string-filtered arguments (A04/input-validation closed), no new third-party dependency was introduced (A06 closed — composer.json require/require-dev untouched), and no authn/authz, crypto, SSRF, or logging/monitoring surface applies to this CLI library (A01, A02 core, A07, A09, A10 swept and closed with no corresponding attack surface). Three Low/Info hardening observations were recorded via ledger_add_observation (PATH-based binary resolution trust, full-environment inheritance to the child process, and a positive confirmation of the injection-prevention pattern). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComposerSwitcherException.php",
+          "src/ConfigSwitcher.php",
+          "src/Utils/EventContext.php",
+          "src/Utils/ComposerProcess.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/Utils/SwitchCommandRunner.php",
+          "resources/git-hooks/pre-commit"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:14:29Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (A01-A10 OWASP Top 10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns); no Critical, High, or Medium issues identified. Three non-blocking Low/Info observations were recorded separately via ledger_add_observation: (1) ComposerProcess::resolveBinary()'s PATH-fallback trust for locating `composer` carries the same inherent risk as any normal `composer` invocation, not a new attack surface introduced by this WP; (2) buildEnvironment() passes the full parent getenv() to the child process, which is necessary/expected subprocess behavior, not a new exposure; (3) a positive confirmation that EventContext's string-filtering of getArguments() plus ComposerProcess's array-form proc_open() together implement the injection-prevention pattern the plan's rationale calls for."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T18:15:03Z",
+      "completed_at": "2026-10-06T18:16:20Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Reviewed all 7 changed/new files (ComposerProcess, OutcomeRenderer, EventContext, SwitchCommandRunner, ConfigSwitcher's entry-point statics, ComposerSwitcherException, pre-commit hook). 0 Blocking findings, 0 Fix-Forward edits needed, 0 Documentation-Forward gaps. Architecture matches the plan's \"plan in the core, execute at the edge\" rationale cleanly: all four new collaborators are focused, single-responsibility, well-documented classes; duck-typing is genuinely confined to EventContext::fromEvent(); the entry-point statics in ConfigSwitcher are true one-line delegations. The rework cycle's two QA-flagged defects (confirmation-default origin check, dead MESSAGE_* constants) are both correctly and durably fixed — not just patched to pass the specific repro. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ComposerSwitcherException.php",
+          "src/ConfigSwitcher.php",
+          "src/Utils/EventContext.php",
+          "src/Utils/ComposerProcess.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/Utils/SwitchCommandRunner.php",
+          "resources/git-hooks/pre-commit"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:16:20Z",
+          "note": "No Fix-Forward edits applied — the code did not need any trivial non-behavioral improvements."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:16:20Z",
+          "note": "No Documentation-Forward items tagged — docblocks across all reviewed files are thorough and already cross-reference the plan's rationale where relevant."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T18:16:48Z",
+      "completed_at": "2026-10-06T18:25:10Z",
+      "duration_ms": 502000,
+      "summary": [
+        "Documented the entry-point edge introduced by this WP across user-facing docs and the project manifest. docs/usage.md's Switching section now describes the single-command finish (no more separate `composer update` step) and gained a new \"What you will be asked to confirm\" section (sample output, [version]/[permanent]/[discarded] markers, confirmation defaults, --yes/--no-install/--with-dependencies flags). docs/api.md documents getComposerCommand()/isBlocked()/getConfigChanges()/requiresConfirmation()/hasSameEffectsAs(), a new ComposerProcess usage example for custom runners, and the 5 new ERROR_* codes. docs/git-hooks.md's remedy text now matches Guard 1's single-command composer switch-prod message. README.md's quick-start and Features list were corrected to the one-command flow and the carried-back-edits feature (removing stale two-step/reconcile text). AGENTS.md's decision matrix gained the plan's requested --yes row and had its still-backwards composer.json-edit row reversed to match the v3 single-source-of-truth model.",
+        "Rewrote docs/agents/project-manifest/data-flows.md §7 (entry points) and added a new §7a \"Confirmation sequence\" diagramming the full SwitchCommandRunner.runSwitch() control flow. Added a Confirmation column/section to switching-decision-table.md. Updated constraints.md's error-handling bullet for the now-declared codes and added a new \"Entry-Point Edge (Confirmation & Execution)\" section, plus corrected its stale composer.json-edit workflow rule. api-surface.md gained the 5 new MESSAGE_* constants, 5 new ERROR_* codes, 2 new context keys, updated entry-point signatures, and full entries for the 4 new Utils classes (ComposerProcess, OutcomeRenderer, EventContext, SwitchCommandRunner). file-tree.md and tech-stack.md updated for the same 4 new files and the plan-in-core/execute-at-edge pattern.",
+        "Surfaced several pre-existing v2-era documentation gaps unrelated to this WP's own deliverables (docs/setup.md's contradictory composer-prod.json edit warning and Version Control table) via ledger_add_observation rather than fixing them outside scope, per the plan's dedicated WP-015 documentation sweep."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "AGENTS.md",
+          "docs/usage.md",
+          "docs/api.md",
+          "docs/git-hooks.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/switching-decision-table.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/tech-stack.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T18:25:00Z",
+          "note": "All observations from this pass were recorded incrementally via ledger_add_observation after each document (doc-stale items on docs/setup.md and README.md's pre-existing gaps, doc-gap items confirming each project-manifest file's required update). No pending-observation fallback needed."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-10-06T18:25:10Z",
+  "last_updated": "2026-10-06T18:25:10Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-10-06T18:11:47Z",
+      "notes": [
+        "Rework bounce resolved — both AC-3 confirmation-default and AC-2/AC-4 dead-MESSAGE_*-constant defects verified fixed. Ready for security-audit/code-review."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-06T18:14:29Z",
+      "notes": [
+        "Security audit PASS, 0 blocking findings. Three Low/Info hardening observations recorded for the record (PATH-based binary resolution trust, full environment inheritance to child process, and a positive confirmation of the injection-prevention pattern) — none require action before release. Ready for code-review."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-06T18:16:20Z",
+      "notes": [
+        "Code review PASS, 0 blocking findings. Architecture is clean and matches the plan's rationale. One low-priority maintainability observation on record for future reference: SwitchCommandRunner::hasPermanentOrDiscardedChanges() duplicates OutcomeRenderer's origin-to-marker logic rather than sharing it — acceptable now, worth consolidating if a third origin-based decision point appears. Guard 2 of the pre-commit hook still has stale two-command text (pre-existing, out of this WP's scope, already on record from implementation)."
+      ]
+    }
+  ]
+}

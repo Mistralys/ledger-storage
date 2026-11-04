@@ -1,0 +1,150 @@
+{
+  "work_package_id": "WP-001",
+  "title": "FileSystem: keep native warnings inside the facade",
+  "description": "**Plan Context:** This rework closes every actionable item from the switcher-ergonomics v3.0.0 synthesis and the carried-forward deferrals that fit a rework, so `composer-local-switcher`'s reconcile path, I/O facade, test runner, pre-commit hook and test harness all stop throwing, warning or leaving coverage gaps where they used to.\n\n**Description:** Give `FileSystem`'s real-mode `read()`, `write()`, `copy()`, `delete()` and `modifiedTime()` a scoped native-error capture so a filesystem failure surfaces only as a typed `ComposerSwitcherException`, never a bare PHP warning that Composer's `ErrorHandler` would turn into an `\\ErrorException`.\n\n**Scope:**\n- `src/Utils/FileSystem.php`\n- `src/ComposerSwitcherException.php`\n- `tests/TestSuites/TestFileSystem.php` (warning-capture tests only — `test_realMode_failuresRaiseNoNativeWarning`, `test_realMode_readMissingFileThrows` (modified), `test_realMode_errorHandlerRestoredAfterFailure`)\n- `tests/TestSuites/TestExceptionContext.php` (`test_copyFailureContext` (modified), `test_readFailureCarriesErrorCode` (modified), `test_writeAndDeleteFailureContext` (new))\n\n**Deliverables:**\n- A private helper in `FileSystem` that runs a native call under a temporary `set_error_handler()`, captures the error as an `\\ErrorException` (message/severity/file/line) without letting it propagate, and restores the previous handler in `finally`; `read()`, `write()`, `copy()`, `delete()` and `modifiedTime()` are routed through it, and the file's long-form `array()` syntax is modernised to `[]` in the same pass, with the class docblock stating the \"no native warning escapes the facade\" guarantee.\n- `ComposerSwitcherException::KEY_NATIVE_ERROR` constant (docblock: holds the captured native PHP error message), with every real-mode failure's existing exception context gaining `KEY_NATIVE_ERROR` and the captured error chained as the exception's `$previous`.\n- Modified/new Tier 1 tests proving no native warning escapes a real-mode failure under a Composer-style throwing error handler, and asserting `KEY_NATIVE_ERROR` plus `getPrevious()` on every affected throw site.\n\n**Estimated Complexity:** High\n\n**Rationale:** The warning fix belongs in `src/`, not in tests: Composer's `ErrorHandler::handle()` throws `\\ErrorException` for any non-suppressed warning, so suppressing the three known warnings in tests would hide a defect every consumer hits on an I/O failure inside a Composer script. A scoped `set_error_handler()` helper is chosen over `@` plus `error_get_last()` because it captures the failing call's error as a structured value for chaining and restores the caller's handler deterministically in `finally`, rather than depending on `error_reporting` masking.\n\n**Rejected Approaches:** (a) `@` + `error_clear_last()`/`error_get_last()` — a near-tie, but less explicit and does not yield a structured error for chaining. (b) Pre-checks (`is_writable()`, etc.) before each call — racy, and misses causes such as a full disk. (c) Suppress the warnings in tests only — leaves Composer-script consumers receiving a bare `\\ErrorException` instead of the library's typed exception.\n\n**Notes:** `tests/TestSuites/TestFileSystem.php` and `tests/TestSuites/TestExceptionContext.php` are also touched by WP-004 (different, non-overlapping test methods in the same files — facade-propagation tests, not warning-capture tests); the Dependency Sequencer should order within-file edits to avoid merge friction rather than serialise the WPs. WP-002 (strict test runner) depends on this WP landing first, per the plan's explicit step ordering.\n\n**Code Observations:** `src/Utils/FileSystem.php` L76–L222 — four bare native calls (`file_get_contents` ×1, `file_put_contents` ×2, `unlink` ×1), each capable of an independent warning [brief]. `src/ComposerSwitcherException.php` L9, L70–L72 — extends `Exception`; `setContext()` does not affect the inherited constructor, so a `$previous` throwable can be chained [brief]. `tests/TestSuites/TestDryRun.php` L165–L201 — `test_noFilesystemCallsOutsideFacade()` forbids bare filesystem calls anywhere in `src/` except `FileSystem.php` and `installGitHooks()`, constraining where the fix may live [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "No real-mode FileSystem failure (read, write, copy, delete) emits a native PHP warning; with a throwing, Composer-style error handler installed, each failure surfaces as a ComposerSwitcherException with its documented code, never as an \\ErrorException.",
+      "met": true
+    },
+    {
+      "criterion": "Every exception thrown from a failed native filesystem call carries the captured native message under KEY_NATIVE_ERROR, and chains the captured error as an \\ErrorException via getPrevious(), with the same message.",
+      "met": true
+    },
+    {
+      "criterion": "tests/TestSuites/TestDryRun.php::test_noFilesystemCallsOutsideFacade still passes unchanged after this WP's edits.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-01T08:48:37Z",
+      "completed_at": "2026-10-01T08:54:46Z",
+      "duration_ms": 369000,
+      "summary": [
+        "Gave FileSystem's real-mode read()/write()/copy()/delete()/modifiedTime() a private runNative() helper that installs a temporary set_error_handler(), captures any native warning as an \\ErrorException, and restores the previous handler via restore_error_handler() in finally — no native PHP warning escapes the facade, even under a Composer-style error handler that throws on any unsuppressed warning. Added ComposerSwitcherException::KEY_NATIVE_ERROR; every affected throw site now attaches the captured error's message under that key and chains the same \\ErrorException as getPrevious(). Modernised the file's array() syntax to [] in the same pass. Added/modified Tier 1 tests proving the no-warning guarantee, the KEY_NATIVE_ERROR/getPrevious() pairing, and handler restoration, plus updated the relevant project-manifest docs (api-surface.md, constraints.md, file-tree.md)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/FileSystem.php",
+          "src/ComposerSwitcherException.php",
+          "tests/TestSuites/TestFileSystem.php",
+          "tests/TestSuites/TestExceptionContext.php",
+          "tests/TestClasses/MarkerErrorRecorder.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 103,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T08:54:46Z",
+          "note": "### Implementation Summary\nFileSystem's real-mode read()/write()/copy()/delete()/modifiedTime() now route their native PHP call through a private runNative() helper that installs a temporary set_error_handler(), captures any warning as a structured \\ErrorException (message/severity/file/line), and restores the previous handler via restore_error_handler() in a finally block regardless of outcome. Each affected throw site attaches the captured error's message under the new ComposerSwitcherException::KEY_NATIVE_ERROR context key and chains the same \\ErrorException as the thrown exception's $previous. modifiedTime() is routed through the same helper purely to suppress a possible filemtime() TOCTOU warning; it has no exception throw site to attach the captured error to, so that error is discarded there. The file's long-form array() syntax was modernised to [] throughout in the same pass, and the class docblock now states the no-native-warning guarantee explicitly.\n\n### Verification Summary\n- Tests run: composer test (full Tier 1 suite), composer test-file -- tests/TestSuites/TestFileSystem.php, composer test-file -- tests/TestSuites/TestExceptionContext.php, composer test-filter -- test_noFilesystemCallsOutsideFacade\n- Static analysis run: composer analyze (PHPStan)\n- Result: PASS — all Tier 1 tests green, zero PHPStan errors\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] src/ComposerSwitcherException.php: KEY_NATIVE_ERROR added alongside the existing context keys; its docblock cross-references FileSystem via a fully-qualified @see tag since this file does not import the Utils namespace.\n- [medium] src/Utils/FileSystem.php (modifiedTime()): routed through runNative() to suppress a native filemtime() warning on a TOCTOU race, but the captured \\ErrorException is discarded since modifiedTime() has no failure-path exception to attach it to — out of scope to add a new throw site here.\n- [low] tests/TestClasses/MarkerErrorRecorder.php: added as a new harness class (requires composer dump-autoload, already run) instead of a by-reference local variable captured in a closure, because PHPStan statically proves a by-ref array mutated only inside a closure invoked indirectly via trigger_error() can never be non-empty at the later assertion, flagging it as method.impossibleType. An object property sidesteps that false positive without widening types or suppressing the check.\n\n#### Follow-Up Items\nNone beyond the decisions above — no additional code smells, debt, or convention issues surfaced in the touched files.",
+          "loc": "src/Utils/FileSystem.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:17:09Z",
+      "completed_at": "2026-10-01T09:21:21Z",
+      "duration_ms": 252000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build: composer test (Tier 1, 124/124, 530 assertions) and composer analyze (PHPStan, 0 errors) both clean. AC verification: all 3 ACs confirmed by reading src/Utils/FileSystem.php's new private runNative() helper (L273-307) — installs a throw-suppressing set_error_handler(), restores via finally, routes read/write/copy/delete/modifiedTime through it; ComposerSwitcherException::KEY_NATIVE_ERROR (new constant) is attached at every real-mode throw site alongside chaining the captured ErrorException as $previous. Targeted tests test_realMode_failuresRaiseNoNativeWarning, test_realMode_readMissingFileThrows, test_realMode_errorHandlerRestoredAfterFailure (TestFileSystem.php) and test_copyFailureContext, test_readFailureCarriesErrorCode, test_writeAndDeleteFailureContext (TestExceptionContext.php) exercise exactly the documented behavior and pass (16/16 and 6/6 respectively). test_noFilesystemCallsOutsideFacade (TestDryRun.php) passes unchanged via composer test-filter. Regression: composer test-integration (Tier 2, real git+composer binaries) passes 64/64, 346 assertions, no regressions. Edge-case stress test via disposable scratch PHPUnit test (reflection-invoked runNative()): confirmed (1) only the last of multiple warnings in one native call is captured, and (2) a Throwable from the wrapped callable propagates uncaught while the finally block still restores the prior error handler — both correct, no defects."
+      ],
+      "metrics": {
+        "tests_passed": 124,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:21:21Z",
+          "note": "runNative() only captures the LAST of multiple warnings raised within one native call (first warning message silently discarded) - matches error_get_last() semantics, not a defect, but worth a one-line docblock note for future debugging."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:21:21Z",
+          "note": "modifiedTime()'s captured ErrorException (TOCTOU filemtime() race) is intentionally discarded since that method has no failure-path exception to attach it to - confirmed as an accepted, documented-in-implementation-comments gap, not a WP-001 regression."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:35:06Z",
+      "completed_at": "2026-10-01T09:36:00Z",
+      "duration_ms": 54000,
+      "summary": [
+        "Reviewed 5 files (src/Utils/FileSystem.php, src/ComposerSwitcherException.php, tests/TestSuites/TestFileSystem.php, tests/TestSuites/TestExceptionContext.php, tests/TestClasses/MarkerErrorRecorder.php). 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. The runNative() helper correctly scopes set_error_handler()/restore_error_handler() around each native call via try/finally, every real-mode throw site attaches KEY_NATIVE_ERROR and chains the captured ErrorException as $previous, and the new/modified tests directly exercise the no-warning guarantee, context population, and handler restoration under a Composer-style throwing handler. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/FileSystem.php",
+          "src/ComposerSwitcherException.php",
+          "tests/TestSuites/TestFileSystem.php",
+          "tests/TestSuites/TestExceptionContext.php",
+          "tests/TestClasses/MarkerErrorRecorder.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:36:00Z",
+          "note": "No blocking findings. Reviewed the private runNative() helper in FileSystem.php (L273-307), confirmed set_error_handler/restore_error_handler pairing in try/finally, and confirmed every real-mode throw site (read/write/copy/delete) attaches ComposerSwitcherException::KEY_NATIVE_ERROR and chains the same ErrorException via getPrevious(). modifiedTime()'s discarded captured error (no throw site to attach to) was already flagged and accepted during QA as an intentional, non-regressing gap."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:38:23Z",
+      "completed_at": "2026-10-01T09:39:21Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Verified implementation-stage updates to docs/agents/project-manifest/api-surface.md, constraints.md, and file-tree.md already accurately describe the new runNative() helper, KEY_NATIVE_ERROR context key, and getPrevious() chaining — no changes needed there. Independently cross-checked README.md's 'Handling exceptions' section against the new public-facing behavior (per past-session guidance that README lags api-surface.md even with 0 documentation-forward items): README documented setContext()/getContext()/getContextValue() and common context keys but was silent on the new no-native-warning reliability guarantee and KEY_NATIVE_ERROR/getPrevious() chaining. Added a short paragraph and code snippet documenting this for consumers."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-10-01T09:39:21Z",
+          "note": "README.md's 'Handling exceptions' section was missing KEY_NATIVE_ERROR and getPrevious() chaining documentation despite 0 documentation-forward items from code-review; resolved by adding a short paragraph + snippet.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-01T09:39:21Z",
+  "last_updated": "2026-10-01T09:39:21Z"
+}

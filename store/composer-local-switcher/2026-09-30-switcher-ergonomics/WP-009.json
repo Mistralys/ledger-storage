@@ -1,0 +1,220 @@
+{
+  "work_package_id": "WP-009",
+  "title": "describe(), Dry-Run Preview, and New Entry Points",
+  "description": "**Plan Context:** This plan makes the composer-local-switcher's switching mechanism observable and programmatically consumable by replacing prose-only reporting with typed value objects, a single write choke-point, unified reconciliation, a state-description call, and structured exception context, shipped as v3.0.0.\n\n**Description:** Assemble the full state-of-the-world payload via `describe()`, add a true dry-run preview built on the `FileSystem` overlay, and expose both plus reconciliation through five new Composer entry points.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — new `describe()`, `previewSwitch()`, `switchTo()`'s `$dryRun` parameter, and five new static entry points.\n\n**Deliverables:**\n- `describe(): SwitchDescription` assembling mode, last switch date, per-file existence/modification-date records for all four configs and three lock files, flag-file presence per mode, the `VerificationResult` from `verify()`, and the parsed `local-repositories` list — degrading to an empty list plus a warning (not an exception) when the dev file is missing or malformed.\n- `SwitchDescription::toJSON(): string` encoding with `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES`.\n- `previewSwitch(string $mode): SwitchOutcome` validating the mode then running `switchTo($mode, true)` with message display suppressed.\n- `switchTo(string $mode, bool $dryRun = false)`: sets the facade's dry-run flag and `MESSAGE_DRY_RUN_ACTIVE` for the duration, restoring the previous value in a `finally` block.\n- Five static entry points: `composerSwitchDescribe()`, `composerSwitchDescribeJson()`, `composerSwitchReconcile()`, `composerSwitchPreviewDev()`, `composerSwitchPreviewProd()` — the preview entry points print each `FileOperation` as `would <type>: <source> -> <target> (<reason>)` followed by the messages.\n- `tests/TestSuites/TestDescribe.php` with the five tests below.\n- `tests/TestSuites/TestDryRun.php` with the six tests below, including the static choke-point guard scan.\n\n**Estimated Complexity:** High — justified: this WP integrates every prior WP's output (value objects, the facade's dry-run overlay, coded messages, `VerificationResult`, `reconcile()`, and the reworked `switchTo()`) into the two user-facing capabilities the plan is named for — state inspection and true preview — so it cannot be meaningfully split without leaving one of `describe()` or `previewSwitch()` half-wired to its dependencies.\n\n**Rejected Approaches:** A single entry point switching on a `--json` argument instead of two separate `describe`/`describe-json` entry points — rejected because reading Composer's argument vector would require either the `Composer\\Script\\Event` type hint (adding a dependency to a deliberately zero-dependency library) or `$_SERVER['argv']` parsing, while two entry points cost three lines and keep the dependency count at zero.\n\n**Notes:** Depends on Value Objects, FileSystem, Structured Messages, verify()/VerificationResult (for `describe()`'s inputs), Unified Reconciliation (`composerSwitchReconcile()` entry point) and Missing-Lock Handling / SwitchOutcome-returning `switchTo()` (whose existing signature and `SwitchOutcome` return this WP extends with the `$dryRun` parameter). The library stays at zero runtime dependencies, which is the assumption behind the two-entry-point JSON design above. `test_noFilesystemCallsOutsideFacade` (criterion 7) enforces the choke-point rule the FileSystem WP establishes across the whole `src/` tree as it stands after all prior WPs land — see that WP's Notes for this cross-reference. (In this ledger, the draft's WP-001/002/003/004/005/006 map to ledger WP-001/WP-002/WP-004/WP-005/WP-006/WP-007 respectively.)\n\n**Code Observations:** No single method today aggregates mode + sync + file presence; callers must combine `getStatus()`, `verify()` and their own `file_exists()` checks `[brief]`. `switchTo()` currently returns `void`, so a programmatic caller has no result object beyond the side-channel `getMessages()` `[brief]`. The five existing static entry points sit at L83–L130, alongside `fromProjectRoot()` (L72–L81) which fixes the three canonical file paths the new entry points also need `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-004",
+    "WP-005",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "describe() returns a SwitchDescription reporting mode, last switch date, per-file existence and modification dates for all four configs and three lock files, flag-file presence per mode, the verification result, and the parsed local-repositories list — in INITIAL, DEV and PROD states, without throwing (test_describeInInitialState, test_describeInDevState, test_describeInProdState, test_describeToleratesMissingDevFile).",
+      "met": true
+    },
+    {
+      "criterion": "describe()->toJSON() returns valid JSON that round-trips through json_decode() into the same structure as toArray() (test_describeJsonRoundTrips).",
+      "met": true
+    },
+    {
+      "criterion": "previewSwitch() for either mode leaves every file on disk byte-identical and every modification time unchanged, from both INITIAL and PROD starting states (test_previewLeavesDiskUntouched).",
+      "met": true
+    },
+    {
+      "criterion": "A preview's operation list matches the operation list a real switch from the same starting state performs, including from INITIAL where the prod config does not yet exist (test_previewOperationsMatchRealSwitch, test_previewOfInitialSwitchSucceeds).",
+      "met": true
+    },
+    {
+      "criterion": "A real switchTo() returns a SwitchOutcome whose operations are all marked applied and match the files actually written (test_realSwitchOperationsAreApplied).",
+      "met": true
+    },
+    {
+      "criterion": "Forcing a failure mid-preview leaves the facade's dry-run flag restored to false afterward, and a subsequent real switch writes to disk (test_dryRunFlagRestoredAfterException).",
+      "met": true
+    },
+    {
+      "criterion": "No PHP filesystem function appears anywhere in src/ outside src/Utils/FileSystem.php, except within ConfigSwitcher::installGitHooks() (test_noFilesystemCallsOutsideFacade).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T15:03:20Z",
+      "completed_at": "2026-09-30T15:17:27Z",
+      "duration_ms": 847000,
+      "summary": [
+        "Implemented ConfigSwitcher::describe() (assembling mode/lastSwitchDate/per-file records/active flag/verification/local-repositories into a SwitchDescription, degrading to a warning instead of throwing on a missing or malformed dev config), SwitchDescription::toJSON(), previewSwitch() (runs the real switchTo() code path in dry-run mode with message display suppressed), switchTo()'s new $dryRun parameter (dry-run flag set/restored via try/finally so a mid-switch exception can never leave the switcher stuck in dry-run mode), and the five new static Composer entry points (composerSwitchDescribe, composerSwitchDescribeJson, composerSwitchReconcile, composerSwitchPreviewDev, composerSwitchPreviewProd). Added tests/TestSuites/TestDescribe.php and tests/TestSuites/TestDryRun.php, including the static src/ choke-point guard scan. While wiring previewSwitch(), found and fixed a real correctness bug in StatusFile's per-instance state cache: a dry-run write could leave a stale, never-applied mode cached on the object past the dry run's lifetime, corrupting a subsequent real read on the same switcher instance — fixed by reading fresh from disk/overlay on every call instead of caching."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "src/State/SwitchDescription.php",
+          "src/Utils/StatusFile.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/TestSuites/TestDryRun.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 100,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:17:27Z",
+          "note": "No additional observations beyond those already recorded incrementally via ledger_add_observation during implementation (see pipeline history): JSON_THROW_ON_ERROR addition to SwitchDescription::toJSON(), the human-report rendering living in ConfigSwitcher rather than the value object, the literal 'initial' mode string choice, the StatusFile caching bug fix, and the pre-existing INITIAL-state reconcile() gap.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T15:18:10Z",
+      "completed_at": "2026-09-30T15:29:48Z",
+      "duration_ms": 698000,
+      "summary": [
+        "All 7 acceptance criteria verified PASS. describe() correctly assembles mode/lastSwitchDate/per-file records/activeFlag/verification/localRepositories/warnings across INITIAL, DEV, and PROD states without throwing, degrading gracefully on a missing dev file. toJSON() round-trips through json_decode() into the same structure as toArray(). previewSwitch() reuses the real switchTo() code path under the FileSystem dry-run overlay, leaving disk byte-identical and mtimes unchanged from both INITIAL and PROD starting states, and its operation list matches a real switch's operation list including from INITIAL (prod config not yet existing). A real switchTo() returns a SwitchOutcome with all operations marked applied and matching files actually written. The dry-run flag is restored to false via try/finally even when an exception is forced mid-preview, and a subsequent real switch still writes to disk. The static choke-point guard test confirms no bare PHP filesystem function appears in src/ outside FileSystem.php except within the exempted installGitHooks(). Ran composer test (156/156, 704 assertions, only 3 pre-existing unrelated PHP warnings from prior WPs' TestExceptionContext/TestFileSystem), composer test-integration (56/56 against real git+composer binaries, ~104s), and composer analyze (PHPStan, 0 errors) — no regressions. Additionally stress-tested 3 edge cases via a disposable scratch test (same-mode no-op preview, non-leaking describe() warnings across repeated calls, and unicode/special-character local-repository paths in toJSON()) — all passed with no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 156,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:28:35Z",
+          "note": "Build/runtime check: composer test (100/100 unit tests, 401 assertions, 3 pre-existing PHP warnings from TestExceptionContext/TestFileSystem unrelated to this WP's changes) and composer analyze (PHPStan, 0 errors) both pass cleanly for the WP-009 diff (ConfigSwitcher.php, SwitchDescription.php, StatusFile.php, TestDescribe.php, TestDryRun.php).",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:28:35Z",
+          "note": "AC verification: all 7 acceptance criteria confirmed by reading describe()/previewSwitch()/switchTo($dryRun)/entry-point implementations in src/ConfigSwitcher.php and by running the WP's own tests/TestSuites/TestDescribe.php (5/5) and tests/TestSuites/TestDryRun.php (6/6) in isolation via composer test-file. describe()'s mode field correctly falls back to the literal 'initial' string via `$this->statusFile->getMode() ?? self::MODE_INITIAL`; switchTo()'s dry-run flag restore uses a try/finally around the full switch body so it can't leak; the choke-point guard test's regex correctly excludes ->copy()/::copy() facade calls while catching bare global calls.",
+          "loc": "src/ConfigSwitcher.php, tests/TestSuites/TestDescribe.php, tests/TestSuites/TestDryRun.php"
+        },
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:28:35Z",
+          "note": "Regression pass: full Tier 1 suite (composer test, 156 tests/704 assertions with TestDescribe+TestDryRun included, 3 pre-existing unrelated warnings, no failures) and full Tier 2 suite (composer test-integration against real git+composer binaries, 56/56, ~104s) both pass with no regressions introduced by the StatusFile caching fix or the switchTo($dryRun) rework.",
+          "loc": "tests/"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:29:20Z",
+          "note": "Edge-case stress test via disposable scratch PHPUnit test (tests/TestSuites/ZZQAScratchWP009.php, run via composer test-filter, then deleted): (1) previewSwitch() for a same-mode no-op (already DEV, preview DEV again) completes without throwing, leaves the main config file byte-identical, and correctly restores isDryRun() to false — no special-casing needed since it reuses the real switchTo() path; (2) describe()'s warnings do not leak across repeated calls on the same switcher instance (deleted dev file -> warning present, restored dev file -> warning absent on the next call), confirming SwitchDescription is a fresh, independent snapshot each time rather than an accumulating one; (3) describe()->toJSON() correctly handles a local-repository path containing unicode and spaces, keeps forward slashes unescaped (JSON_UNESCAPED_SLASHES), and round-trips through json_decode() into the same toArray() structure. All three edge cases passed on first try — no defects found. Confirmed no test-target debris was left behind by these scratch tests (all existing tests/assets/work-projects/* directories predate this QA run).",
+          "loc": "src/ConfigSwitcher.php, src/State/SwitchDescription.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T15:30:29Z",
+      "completed_at": "2026-09-30T15:32:23Z",
+      "duration_ms": 114000,
+      "summary": [
+        "Reviewed describe()/previewSwitch()/switchTo($dryRun)/the five new static entry points in src/ConfigSwitcher.php, SwitchDescription::toJSON(), the StatusFile per-instance caching bug fix, and the two new test suites (TestDescribe.php, TestDryRun.php including the static choke-point guard scan). 0 Blocking, 0 Fix-Forward needed, 0 Documentation-Forward. composer analyze: 0 errors. composer test: 100/100 passing (3 pre-existing unrelated warnings). Confirmed the StatusFile fix is sound and, per the carried-forward sanity-check request, verified via grep across BaseFile/ConfigFile/LockFile/FlagFile/StatusFile that no other class has a similar per-instance caching hazard. previewSwitch()'s \"run the real code path in dry-run mode\" design structurally guarantees preview/real parity rather than risking drift between two parallel implementations. All seven ACs verified against verbatim criteria text. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "src/State/SwitchDescription.php",
+          "src/Utils/StatusFile.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/TestSuites/TestDryRun.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:32:23Z",
+          "note": "Confirming the pre-existing, out-of-scope gap carried forward by Developer/QA: composerSwitchReconcile()/reconcile() throws ERROR_CANNOT_GET_MODIFIED_DATE when invoked from the INITIAL state. Not introduced by this WP (no prior test covered reconcile() from INITIAL) — recommend a follow-up WP or backlog item to add an INITIAL-state guard to resolveReconcileDirection() or reconcileCore()."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T15:32:45Z",
+      "completed_at": "2026-09-30T15:35:53Z",
+      "duration_ms": 188000,
+      "summary": [
+        "Synced README.md and the docs/agents/project-manifest/ manifest with WP-009's new describe()/previewSwitch()/switchTo($dryRun) capabilities and five new static entry points, none of which had any documentation coverage despite 0 documentation-forward items from code-review. README.md gained an 'Inspecting switcher state' section (describe()/SwitchDescription/composer switch-describe[-json]) and a 'Previewing a switch' section (previewSwitch()/composer switch-preview-dev/prod), plus the optional entry-point wiring block in Setup and a composer switch-reconcile example. api-surface.md's ConfigSwitcher Methods/Entry Points blocks were updated with the new signatures and a full new SwitchDescription class doc section. data-flows.md gained §5a/§5b flow diagrams and an updated §7 entry-points list. file-tree.md's stale SwitchDescription.php note and missing TestDescribe.php/TestDryRun.php entries were fixed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:35:53Z",
+          "note": "constraints.md checked for staleness against WP-009's changes — no new error/message codes were added by this WP (MESSAGE_DRY_RUN_ACTIVE was already documented by a prior WP), and the entry-point convention section doesn't enumerate individual entry points, so no edit was needed there."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T15:35:53Z",
+          "note": "Carrying forward the pre-existing, out-of-scope gap already confirmed by Developer/QA/Reviewer: composerSwitchReconcile()/reconcile() throws an unguarded ERROR_CANNOT_GET_MODIFIED_DATE from the INITIAL state. Not a documentation issue — recommend a dedicated follow-up WP as already suggested by the Reviewer."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T15:35:53Z",
+  "last_updated": "2026-09-30T15:35:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-30T15:17:27Z",
+      "notes": [
+        "describe()'s mode field uses the literal 'initial' string in the INITIAL state (not null) to match the WP's AC wording and switchUpdate()'s existing precedent — SwitchDescription's null-mode capability is otherwise untouched. A pre-existing gap (not introduced here) was found: composerSwitchReconcile()/reconcile() throws ERROR_CANNOT_GET_MODIFIED_DATE when called from the INITIAL state (prod config doesn't exist yet) — recorded as a debt observation for follow-up planning, out of this WP's scope. The StatusFile caching fix (src/Utils/StatusFile.php) is a genuine bug fix surfaced by this WP's dry-run work and is covered indirectly by test_previewOperationsMatchRealSwitch and the full existing regression suite (100/100 passing) plus Tier 2 integration tests (56/56 passing)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-30T15:29:48Z",
+      "notes": [
+        "WP-009 fully verified and passing. Carrying forward the Developer's two out-of-scope notes for the next agents: (1) composerSwitchReconcile()/reconcile() throws ERROR_CANNOT_GET_MODIFIED_DATE when invoked from the INITIAL state — pre-existing gap from WP-006/007, not introduced here, recommend follow-up planning; (2) the StatusFile per-instance caching bug (fixed in this WP) was a genuine latent correctness hazard from the dry-run overlay work — worth a Reviewer sanity check that no other BaseFile subclass caches state similarly."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-30T15:32:23Z",
+      "notes": [
+        "All seven ACs verified against verbatim criteria text and confirmed met. No blocking issues, no fix-forward edits needed, no documentation-forward items. Flag for backlog/future planning: composerSwitchReconcile()/reconcile() throws an uncoded/unguarded ERROR_CANNOT_GET_MODIFIED_DATE from the INITIAL state — pre-existing since WP-006/007, not introduced by WP-009, but now confirmed and worth a dedicated follow-up WP."
+      ]
+    }
+  ]
+}

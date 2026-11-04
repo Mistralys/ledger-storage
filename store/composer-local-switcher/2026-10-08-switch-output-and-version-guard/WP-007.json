@@ -1,0 +1,169 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Entry-point failure presentation",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Make Composer's static entry points end explained failures with a styled error line and a non-zero exit instead of a PHP stack box and usage dump, while unexpected exceptions still propagate.\n\n**Scope:**\n- `src/ConfigSwitcher.php` (`composerSwitchDev()`, `composerSwitchProd()`, `composerSwitchUpdate()` only)\n- `tests/TestSuites/TestEntryPointEdge.php` (entry-point return-value tests only)\n- `tests/IntegrationSuites/TestEntryPoints.php`\n\n**Deliverables:**\n- `composerSwitchDev()`, `composerSwitchProd()`, `composerSwitchUpdate()` changed from `void` to `bool` return type.\n- Each catches `ComposerSwitcherException` with codes `ERROR_SWITCH_BLOCKED`, `ERROR_CONFIRMATION_REQUIRED`, `ERROR_INPUTS_CHANGED` and `ERROR_COMPOSER_COMMAND_FAILED`, writes the exception message as a styled error line via `EventContext::writeStyled()`, and returns `false`; returns `true` on success; any other exception still propagates.\n- `test_entryPointReturnsFalseOnExplainedFailure`, `test_entryPointPropagatesUnexpectedException` (`TestEntryPointEdge.php`).\n- `test_switchOutputIsFramedAndNotDuplicated`, `test_verboseSwitchShowsDetails` (`TestEntryPoints.php`).\n- Updated docblocks on `ConfigSwitcher`'s three `composerSwitch*` entry points, plus a final pass over `ConfigSwitcher`'s class-level docblock reflecting WP-002, WP-005, WP-006 and WP-007's combined changes, with no stale wording (plan step 8).\n\n**Estimated Complexity:** Low\n\n**Notes:** Depends on WP-003 (`writeStyled()`) and WP-004/WP-006 (the renderer moments and runner routing whose output this WP's integration tests exercise end-to-end). `src/ConfigSwitcher.php` is also touched by WP-002, WP-004 (construction sites only), WP-005 and WP-006 in unrelated methods — this WP's edits are confined to the three `composerSwitch*` static methods, plus the final docblock pass (plan step 8), since this is the last WP to touch `ConfigSwitcher.php` before the documentation-only WP-009. This WP departs from `void` return types to `bool`, justified in the plan because Composer treats a `false` script-callback return as a failed script, the only clean non-exception failure signal Composer offers; per the plan's Assumptions, if Composer does not honor this in some version, this WP falls back to throwing and every other improvement still ships. `tests/TestSuites/TestEntryPointEdge.php` is shared with WP-004 (construction site) and WP-006 (recovery/command-display/done-footer tests) — only the two tests named above belong to this WP.\n\n**Code Observations:** `composerSwitchDev/Prod/Update()` (L244–L264) currently return `void`; runner exceptions escape to Composer, which prints the `In SwitchCommandRunner.php line 236:` box and the `switch-dev [--dev] [--no-dev] [--] [<args>...]` usage line seen in the transcript [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-005",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A blocked switch, a confirmation-required switch, an inputs-changed switch and a failed-command switch each return false from their entry point and exit non-zero through Composer without a PHP exception box or usage dump.",
+      "met": true
+    },
+    {
+      "criterion": "An exception other than the four explained codes still propagates unchanged from the entry point.",
+      "met": true
+    },
+    {
+      "criterion": "A real, framed switch run shows the header and the done footer, and bookkeeping text (e.g. \"Rebuilt a fresh DEV\") is absent at default verbosity but present at -v along with file operations.",
+      "met": true
+    },
+    {
+      "criterion": "ConfigSwitcher's docblock (class-level and on the three composerSwitch* methods) describes the new bool-returning, non-throwing-on-explained-failure behavior, with no stale wording.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:47:42Z",
+      "completed_at": "2026-10-08T14:55:19Z",
+      "duration_ms": 457000,
+      "summary": [
+        "Changed ConfigSwitcher::composerSwitchDev()/composerSwitchProd()/composerSwitchUpdate() from void to bool, routed through new private helpers (runSwitchEntryPoint/runUpdateEntryPoint -> guardEntryPoint -> buildRunnerFromContext) that catch the four explained ComposerSwitcherException codes (ERROR_SWITCH_BLOCKED, ERROR_CONFIRMATION_REQUIRED, ERROR_INPUTS_CHANGED, ERROR_COMPOSER_COMMAND_FAILED), write the exception message as a styled line via EventContext::writeStyled(), and return false; any other exception still propagates. Kept each of the three entry points as a single-line delegation so the existing no-control-flow source-scan test keeps passing. Updated the three entry-point docblocks and did a full pass over ConfigSwitcher's class-level docblock describing the WP-002/WP-005/WP-006/WP-007 combined behavior. Added the two required Tier 1 tests to TestEntryPointEdge.php and the two required Tier 2 tests to IntegrationSuites/TestEntryPoints.php."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/IntegrationSuites/TestEntryPoints.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-08T14:55:19Z",
+          "note": "Implemented the three composerSwitch*() entry points as one-line delegations to new private static helpers (runSwitchEntryPoint/runUpdateEntryPoint -> guardEntryPoint), rather than inlining try/catch directly into composerSwitchDev/Prod/Update. This keeps each entry point's body free of control-flow keywords, satisfying the pre-existing source-scan guard test_staticEntryPointsHoldNoControlFlow in TestEntryPointEdge.php, while still catching the four explained ComposerSwitcherException codes and writing a styled error line via EventContext::writeStyled() before returning false.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:55:19Z",
+          "note": "Used the <warning> style tag (not <error>) when writing the explained-failure line via EventContext::writeStyled(), because EventContext::stripStyleTags()'s echo-fallback regex only strips info/comment/warning tags (its own docblock documents this as the exact tag set writeStyled() supports) - an <error> tag would leak as literal markup into output when no Composer IO is present. EventContext.php itself is out of this WP's scope, so the tag set was not extended.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:55:19Z",
+          "note": "No further observations beyond the two decisions above - the touched files are otherwise clean and consistent with existing conventions.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:56:26Z",
+      "completed_at": "2026-10-08T14:59:53Z",
+      "duration_ms": 207000,
+      "summary": [
+        "All 4 ACs verified directly against src/ConfigSwitcher.php's diff and by running the 4 named new tests individually (test_entryPointReturnsFalseOnExplainedFailure, test_entryPointPropagatesUnexpectedException, test_switchOutputIsFramedAndNotDuplicated, test_verboseSwitchShowsDetails), all green. guardEntryPoint() correctly catches only the four explained ComposerSwitcherException codes, writes the message via writeStyled('<warning>...') (echo-fallback strips the tag but the message text itself starts with 'ERROR:', satisfying the Tier 1 assertion), and returns false; any other code (verified with ERROR_DEV_FILE_MISSING) propagates unchanged. Full composer test: 310/310 passed. Full composer test-integration: 80/80 passed. composer analyze: 86 files, 0 PHPStan errors. Class-level and per-method docblocks updated with no stale wording referencing the old void-returning/throw-only behavior."
+      ],
+      "metrics": {
+        "tests_passed": 310,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:59:53Z",
+          "note": "Only composerSwitchDev() is directly exercised for the false-return/explained-failure path; composerSwitchProd()/composerSwitchUpdate() share the same guardEntryPoint() helper so behavior is covered by construction, but no test calls them directly. Not a blocker.",
+          "loc": "tests/TestSuites/TestEntryPointEdge.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:59:53Z",
+          "note": "No bugs or regressions found - composer test (310/310), composer test-integration (80/80), composer analyze (0 errors) all green.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-09T07:33:45Z",
+      "completed_at": "2026-10-09T07:33:56Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed ConfigSwitcher entry-point changes. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Design is clean: single guard helper with explicit allow-list of explained codes, unexpected exceptions rethrown unchanged, entry points remain one-line delegations."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/IntegrationSuites/TestEntryPoints.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-09T07:33:56Z",
+          "note": "[documentation-forward] api-surface.md and switching-decision-table.md should reflect that composerSwitchDev/Prod/Update now return bool (false on the four explained failure codes, non-zero Composer exit) instead of void/throwing."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-09T07:40:30Z",
+      "completed_at": "2026-10-09T07:40:51Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Addressed the documentation-forward item: api-surface.md signatures now return bool with the guarded-entry-point behavior and helper chain; data-flows.md section 7 and switching-decision-table.md describe false-on-explained-failure and propagation of other exceptions."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/switching-decision-table.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-09T07:40:55Z",
+          "note": "README.md does not mention that the switch entry points exit non-zero with a styled error line on explained failures; consider a short note in the Composer scripts section.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-09T07:40:51Z",
+  "last_updated": "2026-10-09T07:40:55Z"
+}

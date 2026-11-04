@@ -1,0 +1,167 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Version constraint checker",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Add the new tri/quad-state semver evaluator that later steps use to validate a `version` override against the root `require`/`require-dev` constraint, duck-typing Composer's own semver library instead of adding a runtime dependency.\n\n**Scope:**\n- `src/State/ConstraintCheck.php` (new, backed enum)\n- `src/Utils/VersionConstraintChecker.php` (new)\n- `composer.json` (`require-dev` addition: `composer/semver` `^3.4`)\n- `tests/TestClasses/ThrowingVersionParser.php` (new)\n- `tests/TestSuites/TestVersionConstraintChecker.php` (new)\n\n**Deliverables:**\n- `ConstraintCheck` enum with cases `Satisfied`, `Violated`, `Invalid`, `Unverifiable`.\n- `VersionConstraintChecker::__construct(string $semverClass = 'Composer\\\\Semver\\\\Semver', string $parserClass = 'Composer\\\\Semver\\\\VersionParser')` and `check(string $version, string $constraint) : ConstraintCheck`, including the private `isDevAlias()` rule (case-insensitive `dev-` prefix / `-dev` suffix).\n- `composer/semver` added to `require-dev` only; `composer dump-autoload` run so the classmap picks up the new classes.\n- `ThrowingVersionParser` test stub whose `normalize()` always throws `UnexpectedValueException`.\n- `TestVersionConstraintChecker.php` covering satisfied, violated, invalid (non-dev and dev-alias-that-throws), missing-engine, and dev-alias-is-not-invalid cases.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Use Composer's own semver engine opportunistically (duck-typed, `Unverifiable` when absent) rather than adding a runtime dependency, because every real invocation of the switcher runs inside a Composer script process where the engine is already loaded, and direct library users without it lose nothing compared with current behavior. The check is scoped to the root constraint only, since transitive constraints are Composer's solver's job and re-implementing resolution would duplicate Composer.\n\n**Rejected Approaches:** Adding `composer/semver` as a runtime dependency — rejected because it breaks the zero-runtime-dependency policy for a library that always runs inside Composer anyway. A hand-rolled constraint parser — rejected as a large, bug-prone re-implementation of Composer's own semver logic.\n\n**Notes:** Foundational WP with no dependency on other WPs in this set; WP-005 consumes `VersionConstraintChecker` directly. The `dev-*` normalisation-failure → `Unverifiable` (not `Invalid`) rule is the single highest-risk detail here (see the plan's Risks table) — keep `isDevAlias()` as the one place that rule is defined.\n\n**Code Observations:** No semver capability exists today; the library's `require` holds only `php`, and `vendor/` contains no `composer/semver` [brief]. Inside a Composer script process, Composer's own `Composer\\Semver\\Semver`/`VersionParser` are loaded [brief]. `composer.json` autoloads `src/` via classmap, so new classes need `composer dump-autoload` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "check() returns Satisfied for 3.0.0 against ^3.0.0 and Violated for 1.0.4 against ^3.0.0, using the real composer/semver engine.",
+      "met": true
+    },
+    {
+      "criterion": "check() returns Invalid for the non-dev malformed version not-a-version against ^3.0.0, and also Invalid when a non-dev version's normalisation throws via ThrowingVersionParser.",
+      "met": true
+    },
+    {
+      "criterion": "check() returns Unverifiable when $semverClass names a non-existent class, and never returns Invalid for dev-main or 3.0.x-dev against ^3.0.0 with the real engine; with ThrowingVersionParser as $parserClass, a dev-main alias whose normalisation throws returns Unverifiable, not Invalid.",
+      "met": true
+    },
+    {
+      "criterion": "composer dump-autoload succeeds and composer/semver appears only in require-dev, not require.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:13:42Z",
+      "completed_at": "2026-10-08T09:16:37Z",
+      "duration_ms": 175000,
+      "summary": [
+        "Added the ConstraintCheck backed enum and VersionConstraintChecker, which duck-types Composer's semver engine (Composer\\Semver\\Semver/VersionParser, constructor-injectable for testing) to evaluate a version alias against a root constraint, including the dev-alias normalisation-failure rule that degrades to Unverifiable instead of Invalid. Added composer/semver to require-dev only and ran dump-autoload so the new classmap entries are picked up."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/ConstraintCheck.php",
+          "src/Utils/VersionConstraintChecker.php",
+          "composer.json",
+          "composer.lock",
+          "tests/TestClasses/ThrowingVersionParser.php",
+          "tests/TestSuites/TestVersionConstraintChecker.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 261,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:16:37Z",
+          "note": "Added ConstraintCheck::blocks() (Violated || Invalid), not explicitly required by the plan, mirroring LockStatus::requiresUpdate()'s pattern of keeping the blocking decision inside the enum rather than re-derived at each call site. WP-005 can use it directly.",
+          "loc": "src/State/ConstraintCheck.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:16:37Z",
+          "note": "check() wraps normalize() and parseConstraints() in separate narrow try/catch blocks rather than one combined try/catch, so a parseConstraints() throw can never be misrouted through the dev-alias rule (which applies only to normalize() failures on the version).",
+          "loc": "src/Utils/VersionConstraintChecker.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:16:37Z",
+          "note": "No further observations beyond the two decisions above — the touched files are new, small, and self-contained; no pre-existing debt or smells encountered."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:23:22Z",
+      "completed_at": "2026-10-08T09:24:52Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Verified VersionConstraintChecker and ConstraintCheck against all 4 ACs. Build: composer validate, php -l on all 4 touched files, composer dump-autoload all clean. AC verification: read check()'s evaluation order and the 9-test TestVersionConstraintChecker suite line by line, confirming Satisfied/Violated with the real engine, Invalid for malformed non-dev version and constraint, Invalid via ThrowingVersionParser for non-dev, Unverifiable for missing semver/parser class, and Unverifiable (never Invalid) for dev-main/3.0.x-dev with both the real engine and ThrowingVersionParser. Regression: full suite (composer test, 266 tests/956 assertions) and composer analyze (PHPStan, 84 files) both pass with zero errors. Edge-case stress test beyond the WP's own tests: empty/whitespace input -> Invalid (safe); v-prefixed/wildcard constraints -> Satisfied; and confirmed with the real (non-stubbed) Composer\\Semver\\VersionParser that a genuinely-throwing dev alias input ('-dev') correctly degrades to Unverifiable, validating the plan's highest-risk rule against the real engine, not just the test stub."
+      ],
+      "metrics": {
+        "tests_passed": 266,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:24:52Z",
+          "note": "No blocking observations — implementation is clean, well-tested, and matches the plan's design intent exactly, including the highest-risk dev-alias rule verified against the real engine."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:28:44Z",
+      "completed_at": "2026-10-08T09:29:28Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Reviewed all 6 touched files (ConstraintCheck.php, VersionConstraintChecker.php, composer.json, composer.lock, ThrowingVersionParser.php, TestVersionConstraintChecker.php). 0 Blocking, 0 Fix-Forward applied, 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/ConstraintCheck.php",
+          "src/Utils/VersionConstraintChecker.php",
+          "composer.json",
+          "composer.lock",
+          "tests/TestClasses/ThrowingVersionParser.php",
+          "tests/TestSuites/TestVersionConstraintChecker.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-10-08T09:29:28Z",
+          "note": "[documentation-forward] api-surface.md and file-tree.md do not yet document the new src/State/ConstraintCheck.php (backed enum) and src/Utils/VersionConstraintChecker.php classes added in this WP. Per AGENTS.md's manifest maintenance rules (\"New class or file added\" -> file-tree.md, api-surface.md), add entries covering ConstraintCheck's four cases and blocks(), and VersionConstraintChecker's constructor signature, check() behavior/evaluation order, and the dev-alias Unverifiable-not-Invalid rule."
+        },
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:29:28Z",
+          "note": "No Fix-Forward edits were needed — the implementation required no trivial non-behavioral changes."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:30:32Z",
+      "completed_at": "2026-10-08T09:32:34Z",
+      "duration_ms": 122000,
+      "summary": [
+        "Closed the code-reviewer's documentation-forward by adding the two new classes to the project manifest: api-surface.md now documents ConstraintCheck (enum, 4 cases + blocks()) and VersionConstraintChecker (constructor defaults, check()'s evaluation order, the dev-alias Unverifiable-not-Invalid rule); file-tree.md now lists both new src/ files plus the two new test harness files (ThrowingVersionParser.php, TestVersionConstraintChecker.php); tech-stack.md's Development dependency table now includes composer/semver ^3.4 with its dev-only rationale. Verified data-flows.md, switching-decision-table.md, constraints.md, both README.md files, and changelog.md do not yet need updates — this WP is foundational (no consumer-facing behavior change), and WP-005 (which wires VersionConstraintChecker into the switch flow) is the appropriate place for those surfaces."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/tech-stack.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:32:34Z",
+          "note": "Manifest is now fully in sync with this WP's code changes; no unresolved documentation gaps remain for WP-001."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T09:32:34Z",
+  "last_updated": "2026-10-08T09:32:34Z"
+}

@@ -1,0 +1,191 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Render the real-switch output moment and name the transition",
+  "description": "**Plan Context:** Make the console output of a real `switch-dev`/`switch-prod`/`switch-update` match the design the v3.1.0 plan promised, so a real switch no longer prints preview wording and shows the transition it is making.\n\n**Description:** Fix the runner's rendering call sites so a real switch renders its planning outcome as a real plan (or `renderBlocked()` when blocked), and give the header a transition label (`PROD → DEV`, `refresh DEV`, or the existing `to DEV` fallback) sourced from a new `previousMode` field on `SwitchOutcome`.\n\n**Scope:**\n- `src/Utils/SwitchCommandRunner.php` — `runSwitch()` (L91–L139), `runPreview()` (L161–L166), new private `renderPlanned()`\n- `src/Utils/OutcomeRenderer.php` — `renderPlan()`, `renderBlocked()`, `formatOperation()` (L293–L305), new private `describeTransition()`, `render()` docblock\n- `src/State/SwitchOutcome.php` — constructor (L33–L43), `toArray()` (L186–L196)\n- `src/ConfigSwitcher.php` — `switchTo()` (L931+, outcome constructions at L954/L971), reads `$previousMode` before `statusFile->saveState()` (L967)\n\n**Deliverables:**\n- Private `SwitchCommandRunner::renderPlanned(SwitchOutcome $outcome, bool $isPreview): void` that calls `renderBlocked($outcome)` when blocked, otherwise `renderPlan($outcome, $isPreview)`; `runSwitch()` and `runPreview()` both call it instead of `render()`\n- `OutcomeRenderer::render()` docblock marked `@deprecated`, explaining it equates dry-run with preview and is no longer used by the runner\n- `OutcomeRenderer::describeTransition(SwitchOutcome $outcome): string` producing `PROD → DEV` (previous mode `initial` displays as `PROD` via `ConfigSwitcher::MODE_INITIAL`/`MODE_PROD`), `refresh DEV` when previous equals target, and the existing `to DEV` wording when no previous mode is set; used in `renderPlan()`'s and `renderBlocked()`'s headers\n- `OutcomeRenderer::formatOperation()` gains a trailing defaulted `bool $isPreview = true` parameter; a real switch prints `will <type>: …`, a preview keeps `would <type>: …`; `renderPlan()` passes its own flag explicitly\n- `SwitchOutcome` gains optional trailing `?string $previousMode = null`, `getPreviousMode(): ?string`, and `previousMode` included in `toArray()` (shape doc updated)\n- `ConfigSwitcher::switchTo()` reads `$previousMode = $this->statusFile->getMode() ?? self::MODE_INITIAL` before `saveState()` and passes it to both `SwitchOutcome` constructions (blocked and normal)\n\n**Estimated Complexity:** High\n\n**Rationale:** The defect is one wrong flag at one call site, but the cause is a wrapper (`render()`) that equates \"dry-run outcome\" with \"preview\"; fixing only the call site while leaving `render()` as the runner's path would let the same bug return, so the runner is switched to the explicit moment methods the renderer already has. The previous-mode field is the only way to show the promised `PROD → DEV` transition without making the renderer read the status file, which would break its documented statelessness.\n\n**Rejected Approaches:**\n- Changing `render()` to infer \"real\" from context — rejected because it hides the same dry-run/preview conflation that caused the original defect.\n- Re-rendering the outcome from the real `switchTo()` after confirmation — rejected because it would print the plan after the prompt, defeating the goal of showing the change set before confirmation.\n- Having the renderer read `StatusFile` directly for the previous mode — rejected because it makes a documented stateless renderer stateful and gives it file access.\n- Having the runner pass a label string to the renderer — rejected because it spreads header-wording logic into the runner instead of keeping it in the renderer.\n- Dropping the `PROD →` part of the header entirely — rejected because it leaves the plan's promised target layout unmet.\n- Removing `OutcomeRenderer::render()` outright — rejected because removing a public method right after a minor release is a breaking change with little gain once the runner stops calling it; kept and marked `@deprecated` instead.\n\n**Notes:** This WP and WP-002 both edit `src/Utils/SwitchCommandRunner.php` (different methods: `runSwitch()`/`runPreview()` here, `runCommand()` in WP-002) — the Dependency Sequencer should order WP-002 after this WP since `test_yesStillPrintsChanges` needs both the `Next:` wording from this WP and the duplicate-line removal from WP-002 to fully pass. `describeTransition()`'s `initial`-displays-as-`PROD` mapping holds only because the first switch always starts from the PROD state — document that assumption on the method. The dry-run `Detail` message (\"Dry run: no files will actually be changed.\") stays accurate for the planning phase and is unaffected by this WP (verified by brief: confirmed that `renderMessages()` in `OutcomeRenderer.php` uses plain `write()`, not `writeStyled()`, so this WP has no dependency on WP-004's test-double fix). WP-003 also edits `ConfigSwitcher.php` (`switchTo()` here vs `buildRunnerFromContext()`/`composerSwitchDescribe()` there) and `SwitchCommandRunner.php` (`runSwitch()`/`runPreview()`/`renderPlanned()` here vs `getWorkingDir()` there) — a same-file ordering concern for the Dependency Sequencer, not a functional overlap. WP-003 also edits `ConfigSwitcher.php` and `SwitchCommandRunner.php` (different methods) — a same-file ordering concern with WP-001 and WP-002.\n\n**Code Observations:**\n- `src/Utils/SwitchCommandRunner.php` L91–L139, L161–L166: `runSwitch()`/`runPreview()` both currently call `$this->renderer->render($outcome)`, which is `renderPlan($outcome, $outcome->isDryRun())` — every pre-rendered outcome is a dry run, so a real switch always shows preview wording `[brief]`.\n- `src/Utils/OutcomeRenderer.php`: `renderBlocked()` has no caller in `src/` today — only a test calls it directly `[brief]`. `renderMessages()` (L319–L342) uses `$this->context->write()`, not `writeStyled()`, for all message levels including Warning `[verified — read L319-L353]`.\n- `src/State/SwitchOutcome.php` L33–L43: constructor has no previous-mode field today; constructed at two sites in `ConfigSwitcher::switchTo()` (blocked L954, normal L971) `[brief]`.\n- `src/ConfigSwitcher.php` L607 has the existing pattern `$mode = $this->statusFile->getMode() ?? self::MODE_INITIAL;` (`MODE_INITIAL = 'initial'`, L93) that the new previous-mode read in `switchTo()` follows `[brief]`.\n- Existing test assertions that encode the old header wording and will need related adjustment: `tests/TestSuites/TestOutcomeRenderer.php` L46, L56–L57, L152/L157; `tests/IntegrationSuites/TestEntryPoints.php` L231, L236, L245 `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "A real `switch-dev`/`switch-prod`/`switch-update` (via `runSwitch()`) prints no \"preview\" or \"nothing will be changed\" text and labels the planned command `Next:` (`tests/TestSuites/TestConfirmation.php::test_realSwitchRendersPlanWithoutPreviewWording`)",
+      "met": true
+    },
+    {
+      "criterion": "The real-switch and blocked headers name the transition (`switch PROD → DEV`, `switch PROD → DEV blocked, nothing was changed`); a refresh (same mode) shows `refresh DEV`; a `SwitchOutcome` built with no previous mode still renders the old `switch to DEV` wording (`tests/TestSuites/TestOutcomeRenderer.php`, `tests/TestSuites/TestEntryPointEdge.php::test_blockedRealSwitchRendersBlockedHeader`)",
+      "met": true
+    },
+    {
+      "criterion": "`switch-preview-dev`/`-prod` continue to print the preview header and `Would run:` (`tests/TestSuites/TestEntryPointEdge.php::test_previewEntryPointsKeepPreviewWording`)",
+      "met": true
+    },
+    {
+      "criterion": "At `-v`, a real plan's operation lines read `will <type>: …` while a preview's read `would <type>: …` (`tests/TestSuites/TestOutcomeRenderer.php::test_verboseOperationLinesUseWillForRealSwitch`, modified `test_renderPlanShowsFileOperationsAndCodedDetailMessagesWhenVerbose`, and `tests/IntegrationSuites/TestEntryPoints.php` L272–L275 updated from `would ` to `will `)",
+      "met": true
+    },
+    {
+      "criterion": "`ConfigSwitcher::switchTo()` always builds its `SwitchOutcome` with a previous mode (`initial` on the very first switch), verified by `tests/TestSuites/TestSwitching.php::test_switchToRecordsPreviousMode`; `SwitchOutcome::getPreviousMode()` defaults to `null` and round-trips through `toArray()` (`tests/TestSuites/TestStateValueObjects.php`)",
+      "met": true
+    },
+    {
+      "criterion": "`composer analyze` reports no new errors introduced by this WP's changes",
+      "met": true
+    },
+    {
+      "criterion": "`OutcomeRenderer::render()`'s docblock is marked `@deprecated`, stating that it equates dry-run with preview and is no longer used by the runner",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-15T15:47:33Z",
+      "completed_at": "2026-10-15T15:56:27Z",
+      "duration_ms": 534000,
+      "summary": [
+        "Fixed the runner's rendering call sites so a real switch-dev/switch-prod/switch-update renders its pre-confirmation plan as a real plan (not a preview), and so a blocked real switch renders through renderBlocked() instead of the preview-flavored render() wrapper. Added a previousMode field to SwitchOutcome, populated by ConfigSwitcher::switchTo(), and a new OutcomeRenderer::describeTransition() that names the transition in the plan/blocked headers (PROD → DEV, refresh DEV, or the legacy to DEV fallback). formatOperation() now distinguishes will/would by an explicit preview flag. OutcomeRenderer::render() is kept but marked @deprecated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/SwitchCommandRunner.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/State/SwitchOutcome.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestConfirmation.php",
+          "tests/TestSuites/TestOutcomeRenderer.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "tests/IntegrationSuites/TestEntryPoints.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 402,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-15T15:56:27Z",
+          "note": "Added previousMode as a trailing optional constructor param, getter, and toArray() key — kept the renderer stateless per the WP's rejected-approaches section rather than having OutcomeRenderer read StatusFile directly.",
+          "loc": "src/State/SwitchOutcome.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-15T15:56:27Z",
+          "note": "describeTransition() is private (only renderPlan()/renderBlocked() call it); render() is kept public and marked @deprecated rather than removed, per the WP's explicit rejection of removing a public method right after a minor release.",
+          "loc": "src/Utils/OutcomeRenderer.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-15T15:56:27Z",
+          "note": "Added renderPlanned() as the single dispatch point for both runSwitch()'s pre-confirmation render and runPreview()'s render, replacing two separate render() calls and making the preview/real distinction explicit at the call site instead of inferred from SwitchOutcome::isDryRun().",
+          "loc": "src/Utils/SwitchCommandRunner.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-15T15:56:27Z",
+          "note": "Read $previousMode at the top of switchTo()'s try block (before switch_plan()), not immediately before saveState() as the WP's scope note suggested — switch_plan() never mutates statusFile's mode (verified by grepping every statusFile-> call site), so one read safely serves both the blocked and normal SwitchOutcome constructions.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-15T15:56:27Z",
+          "note": "No other observations beyond the decisions above — the touched files were otherwise clean and consistent with existing conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-15T16:00:30Z",
+      "completed_at": "2026-10-15T16:01:44Z",
+      "duration_ms": 74000,
+      "summary": [
+        "Verified WP-001's real-switch output rework. composer analyze is clean (86/86 OK) and the full composer test suite passes (326 tests, 1123 assertions, no failures). All AC-named tests (test_realSwitchRendersPlanWithoutPreviewWording, test_blockedRealSwitchRendersBlockedHeader, test_previewEntryPointsKeepPreviewWording, test_verboseOperationLinesUseWillForRealSwitch, test_switchToRecordsPreviousMode, plus the TestStateValueObjects previousMode round-trip test) pass. Confirmed OutcomeRenderer::render() is no longer called anywhere in src/ (grep), matching its @deprecated docblock. Reviewed describeTransition()'s branch coverage (known transition, MODE_INITIAL-as-PROD, refresh-equal-mode, null fallback) and formatOperation()'s will/would distinction — all exercised by the Developer's added tests with correct assertions."
+      ],
+      "metrics": {
+        "tests_passed": 326,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-15T16:01:44Z",
+          "note": "No observations — code and tests are clean and consistent."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-15T16:02:24Z",
+      "completed_at": "2026-10-15T16:03:40Z",
+      "duration_ms": 76000,
+      "summary": [
+        "Reviewed all 4 production files (SwitchCommandRunner.php, OutcomeRenderer.php, SwitchOutcome.php, ConfigSwitcher.php) and 6 associated test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Independently re-ran composer analyze (86/86 OK) and composer test (326 tests, 1123 assertions, all pass). The implementation precisely matches the WP's scope and deliverables: renderPlanned() cleanly replaces the dry-run-inferred render() call sites with an explicit isPreview flag, describeTransition() correctly implements the PROD/DEV/refresh/legacy-fallback header logic with an honestly-documented INITIAL-as-PROD assumption, previousMode is a minimal, well-placed trailing optional field that preserves the renderer's stateless design and SwitchOutcome's immutable value-object shape, and render() is kept with an accurate @deprecated docblock rather than removed. Tests are thorough and well-documented, directly tied to each AC. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/SwitchCommandRunner.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/State/SwitchOutcome.php",
+          "src/ConfigSwitcher.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-15T16:03:40Z",
+          "note": "No blocking or fix-forward findings — code is clean, well-documented, and matches the WP's explicit design rationale (see rejected-approaches section) throughout."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-15T16:05:17Z",
+      "completed_at": "2026-10-15T16:09:57Z",
+      "duration_ms": 280000,
+      "summary": [
+        "Synchronized all user-facing and agent-manifest documentation with WP-001's real-switch output rework (renderPlanned()/describeTransition()/previousMode). No code-review documentation-forward items were present to address."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "docs/usage.md",
+          "docs/api.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-15T16:09:57Z",
+          "note": "Discovered during gap analysis (not an unresolved issue, folded into the fix): README.md's Quick Start preview example assumed a fresh-install first switch would show the legacy 'to DEV' header, but ConfigSwitcher::switchTo() always supplies previousMode now (initial on the very first switch, which displays as PROD) — confirmed via tests/TestSuites/TestSwitching.php and tests/IntegrationSuites/TestEntryPoints.php that real output is always transition-named ('PROD → DEV'), with the bare 'to DEV' fallback only reachable via a hand-built SwitchOutcome with no previousMode. Updated all three README examples (quick-start preview, real-switch plan, blocked) accordingly."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-15T16:09:57Z",
+  "last_updated": "2026-10-15T16:09:57Z"
+}

@@ -1,0 +1,163 @@
+{
+  "work_package_id": "WP-002",
+  "title": "LocalRepository value object & validation consolidation",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Add the single `LocalRepository` validator that replaces the duplicated local-repositories parsing, and rewire `describe()`'s lenient reader to use it.\n\n**Scope:**\n- `src/State/LocalRepository.php` (new)\n- `src/ConfigSwitcher.php` — `describe_readLocalRepositories()` only\n- `tests/TestSuites/TestLocalRepository.php` (new)\n\n**Deliverables:**\n- `LocalRepository` holding `packageName`, `path`, `?versionOverride`.\n- `static parseList(array $data, string $filePath): LocalRepository[]` — the strict validator, preserving the existing `ERROR_INVALID_JSON_STRUCTURE` code and context keys.\n- `static parseListLenient(array $data, string $filePath): array{LocalRepository[], string[]}` — shares the per-entry check with `parseList()`, preserves the exact existing warning texts (\"Dev configuration file not found…\", \"Failed to read…\", \"does not contain a valid […] list.\", and the per-entry \"Skipped a malformed entry…\" text) and per-entry skip behaviour.\n- `toArray()`/`fromArray()` for status-file round-tripping.\n- `describe_readLocalRepositories()` rewired to call `parseListLenient()`.\n\n**Estimated Complexity:** Medium\n\n**Notes:** The strict path's wiring into `switch_adjustConfigForDev()` is **not** done here — that inline logic only moves when WP-004 extracts it into `DevConfigTransformer`, which is the first consumer of `parseList()` on the strict side. This WP only rewires `describe_readLocalRepositories()`.\n\n**Code Observations:** [brief] Two existing duplicated parsers at `switch_adjustConfigForDev()` (L1313-L1446) and `describe_readLocalRepositories()` (L536-L588), with the four exact warning texts enumerated in the research brief's \"Audit additions\" area.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "parseList() parses entries with and without the optional version key.",
+      "met": true
+    },
+    {
+      "criterion": "Invalid structures throw the existing error code and context keys, unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "parseListLenient() skips a malformed entry with the existing warning text and keeps the rest; a missing/non-list key returns the existing list-level warning.",
+      "met": true
+    },
+    {
+      "criterion": "toArray()/fromArray() round-trip without loss.",
+      "met": true
+    },
+    {
+      "criterion": "describe()'s existing local-repositories warning tests (TestDescribe) continue to pass unchanged against parseListLenient().",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:29:45Z",
+      "completed_at": "2026-10-06T15:32:45Z",
+      "duration_ms": 180000,
+      "summary": [
+        "Added src/State/LocalRepository.php, the single parser replacing the two duplicated local-repositories readers: parseList() (strict, throws ERROR_INVALID_JSON_STRUCTURE with the original context keys) and parseListLenient() (never throws, preserves the exact original warning texts and per-entry skip behavior), both sharing one private per-entry validity check.",
+        "Rewired ConfigSwitcher::describe_readLocalRepositories() to call LocalRepository::parseListLenient() for the list-structure/per-entry validation, keeping only the file-existence and read-failure checks that must run before any decoded data exists; the method still returns the original array{packageName,path,version} shape SwitchDescription expects.",
+        "switch_adjustConfigForDev()'s own inline strict parser is deliberately left untouched per the WP's scope note — its migration to parseList() is WP-004's job (DevConfigTransformer).",
+        "Added toArray()/fromArray() for status-file round-tripping.",
+        "Ran composer dump-autoload to register the new classmap entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/LocalRepository.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestLocalRepository.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 143,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:32:45Z",
+          "note": "### Implementation Summary\nAdded `LocalRepository` (src/State/), the single parser replacing the two independently-maintained, duplicated readers of the DEV configuration file's `local-repositories` list: the strict one formerly inline in `switch_adjustConfigForDev()` and the lenient one formerly inline in `describe_readLocalRepositories()`. Both parsers (`parseList()`, `parseListLenient()`) share one private `isValidEntry()` check, so the two call sites can no longer silently drift on what counts as a valid entry.\n\nOnly `describe_readLocalRepositories()` was rewired to consume the new class in this WP, exactly as scoped — `switch_adjustConfigForDev()`'s inline strict logic is untouched and still throws its own, now-duplicate validation; that migration is explicitly WP-004's job once `DevConfigTransformer` exists as `parseList()`'s first strict-side consumer.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, includes the new TestLocalRepository and the existing TestDescribe local-repositories warning coverage, exercised unchanged against the new code path)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (143 tests), PHPStan clean\n\n### Code Insights\nAll observations below were recorded via `ledger_add_observation` during implementation, one per edit.\n\n#### Implementation Decisions\n- [medium] (decision) src/State/LocalRepository.php: `parseList()`/`parseListLenient()` reference `ConfigSwitcher::KEY_LOCAL_REPOSITORIES` directly rather than duplicating the `'local-repositories'` string literal — a State class depending on a Core class's constant, but only as a constant reference (no instantiation), so there's no runtime circular-dependency concern; `ConfigSwitcher` will in turn depend on `LocalRepository` once WP-004 wires the strict path in.\n\n#### Follow-Up Items\n- [low] (refactor) src/ConfigSwitcher.php: `describe_readLocalRepositories()` is now a thin wrapper (file-existence/read-failure checks plus an array_map from `LocalRepository` to the legacy array shape) — a good candidate to simplify further once `SwitchDescription` itself is reshaped to accept `LocalRepository[]` directly, if a future WP touches that boundary."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:40:28Z",
+      "completed_at": "2026-10-06T15:41:34Z",
+      "duration_ms": 66000,
+      "summary": [
+        "All 5 acceptance criteria verified. Reviewed src/State/LocalRepository.php and the rewired describe_readLocalRepositories() against the WP's exact spec (error code/context keys, warning texts). Ran TestLocalRepository.php + TestDescribe.php together (18/18 pass), confirming parseList()/parseListLenient() behavior and that describe()'s pre-existing warning/count tests pass unchanged. Ran the full composer test suite (161/161, no regressions) and composer analyze (0 PHPStan errors). Stress-tested 4 edge cases beyond the automated suite (non-string version value, empty-but-valid list, fromArray() with absent versionOverride key, non-associative entry) — all degrade gracefully as documented."
+      ],
+      "metrics": {
+        "tests_passed": 161,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:41:34Z",
+          "note": "Verified AC1/AC2/AC3 against TestLocalRepository.php's literal assertions (error code, context keys, exact warning text strings) and AC5 against TestDescribe.php — all consistent with the WP's exact required text.",
+          "loc": "tests/TestSuites/TestLocalRepository.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:41:34Z",
+          "note": "Stress-tested non-string version values, empty-but-valid lists, fromArray() with absent versionOverride, and non-associative entries beyond the automated suite — all degrade gracefully.",
+          "loc": "src/State/LocalRepository.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:45:00Z",
+      "completed_at": "2026-10-06T15:45:41Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Reviewed 3 files (LocalRepository.php, the rewired describe_readLocalRepositories() in ConfigSwitcher.php, TestLocalRepository.php). 0 Blocking, 0 Fix-Forward needed, 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/LocalRepository.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestLocalRepository.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:45:41Z",
+          "note": "[documentation-forward] New class Mistralys\\ComposerSwitcher\\State\\LocalRepository (parseList/parseListLenient/toArray/fromArray/getVersion etc.) is not yet reflected in docs/agents/project-manifest/api-surface.md or file-tree.md, per AGENTS.md's manifest maintenance rule. Also worth a one-line note in data-flows.md that describe()'s local-repositories reading now delegates to LocalRepository::parseListLenient() rather than inline parsing."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:45:41Z",
+          "note": "Verified the preserved error message text, ERROR_INVALID_JSON_STRUCTURE code, and KEY_FILE_PATH/KEY_EXPECTED/KEY_PACKAGE_NAME context keys in LocalRepository::parseList() match the still-untouched inline strict parser in ConfigSwitcher::switch_adjustConfigForDev() verbatim (lines ~1310-1335) — confirms the WP's scoping claim is accurate and the strict path remains byte-for-byte compatible for WP-004 to pick up later. No architectural or maintainability concerns; the shared isValidEntry() check is a clean de-duplication of previously drifting logic."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:48:49Z",
+      "completed_at": "2026-10-06T15:49:41Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Addressed both of the code-review's documentation-forward items: added a LocalRepository section to api-surface.md (parseList/parseListLenient/toArray/fromArray/getVersion, shared isValidEntry semantics, and which call site uses which parser today), added LocalRepository.php and TestLocalRepository.php entries to file-tree.md, and updated data-flows.md §5a to note describe()'s local-repositories read now delegates to LocalRepository::parseListLenient(). The remaining items in plan.md's full \"Documentation Updates\" checklist (constraints.md, switching-decision-table.md, README, changelog, docs/*.md) are out of this WP's scope — switch_adjustConfigForDev()'s strict path is explicitly deferred to WP-004, so no consumer-facing behavior changed yet that would require those documents to be touched now."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:49:41Z",
+          "note": "No additional documentation gaps surfaced beyond the reviewer's two forwarded items; both were addressed directly."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T15:49:41Z",
+  "last_updated": "2026-10-06T15:49:41Z"
+}

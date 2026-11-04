@@ -1,0 +1,130 @@
+{
+  "work_package_id": "WP-005",
+  "title": "LocalPackageClone clone seam",
+  "description": "**Plan Context:** This rework closes every actionable item from the switcher-ergonomics v3.0.0 synthesis and the carried-forward deferrals that fit a rework, so `composer-local-switcher`'s reconcile path, I/O facade, test runner, pre-commit hook and test harness all stop throwing, warning or leaving coverage gaps where they used to.\n\n**Description:** Open `LocalPackageClone::cloneInto()` as a protected test seam so the shared-cache concurrent-winner branch — currently unreachable — can be exercised through a real, failing `rename()` against a non-empty winner directory.\n\n**Scope:**\n- `tests/TestClasses/LocalPackageClone.php`\n- `tests/IntegrationSuites/TestLocalPackageClone.php`\n\n**Deliverables:**\n- `LocalPackageClone::cloneInto(string $targetDir) : bool` changed from `private` to `protected`, with a docblock naming it a test seam and documenting that it runs after the stale-partial purge and the `is_dir($cacheDir)` short-circuit, and before the inlined `@rename()`; the inlined `@rename()` call itself stays unchanged, and the file's remaining `array()` is modernised to `[]`.\n- Two new Tier 2 tests, each via an anonymous subclass whose `cloneInto()` calls the parent against a throwaway local repository and then materialises a cache-path directory, proving both outcomes of the real, unstubbed `rename()` losing the race.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A protected `cloneInto()` is the narrowest change that makes the branch reachable, following the local precedent of `ComposerSwitcherTestCase::getFixtureSourceDir()`'s protected-seam style, and leaves the constructor contract untouched.\n\n**Rejected Approaches:** (a) A new protected `promotePartial()` wrapping the rename, stubbed to return `false` — rejected because a stubbed result can encode outcomes the OS never produces (e.g. losing to an empty directory, which POSIX `rename()` actually allows), and it adds a method. (b) A constructor-injected `Closure $renamer` — rejected because it widens the constructor for a test-only concern.\n\n**Notes:** Independent of the other WPs; no src changes, test-class and test-suite only.\n\n**Code Observations:** `tests/TestClasses/LocalPackageClone.php` L184, L201, L206, L216 — `cloneInto()`, `allocatePartialPath()`, `cleanupPartial()`, `purgeStalePartialSiblings()` are all currently `private`; `getCacheDirectory()` (L84) is `public` [brief]. L127–L150 — `cloneInto($partialDir)` runs after the purge and the `is_dir($cacheDir)` short-circuit, and before the partial's `composer.json` check and the `@rename()`; a POSIX `rename()` onto an empty directory succeeds, so the test needs a non-empty winner [brief]. L31 — `class LocalPackageClone` is not `final`, so a test subclass is possible [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Adopting a valid, non-empty winner directory (containing composer.json) returns the cache path with REASON_NONE, and leaves no .partial-* sibling.",
+      "met": true
+    },
+    {
+      "criterion": "Adopting an invalid, non-empty winner directory (no composer.json) returns null with REASON_CLONE_FAILED, leaves no .partial-* sibling, and both tests first probe that renaming a directory onto a non-empty directory fails on the host, skipping with a named reason when it does not.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:12:48Z",
+      "completed_at": "2026-10-01T09:16:10Z",
+      "duration_ms": 202000,
+      "summary": [
+        "Changed LocalPackageClone::cloneInto() from private to protected with a docblock naming it a deliberate test seam (documenting exactly where it runs relative to the stale-partial purge, the is_dir() short-circuit, and the untouched inlined @rename() call), and modernized the file's one remaining array() to []. Added two new Tier 2 tests to TestLocalPackageClone.php: test_concurrentWinnerValidDirectoryIsAdopted() and test_concurrentWinnerInvalidDirectoryFailsClone(), each via an anonymous subclass overriding cloneInto() to perform the real clone and then materialize a competing, non-empty cache-path directory before returning, making the previously-unreachable concurrent-winner branch exercisable against a real, unstubbed rename(). Both tests first probe (via a shared helper) that rename() actually fails onto a non-empty directory on the host, skipping with a named reason otherwise."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/IntegrationSuites/TestLocalPackageClone.php",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 64,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:16:10Z",
+          "note": "### Implementation Summary\nLocalPackageClone::cloneInto() is now protected, documented as a test seam that runs after the stale-partial purge and is_dir() short-circuit and before the untouched inlined @rename() call. Two new Tier 2 tests use an anonymous subclass overriding cloneInto() to perform the real git clone via parent::cloneInto() and then materialize a competing, non-empty directory at the cache path (with or without a valid composer.json) before returning — this makes ensureAvailable()'s real @rename() genuinely lose the race against a real directory, exercising the previously-unreachable concurrent-winner branch without stubbing rename() itself. Both tests first call a shared probe helper proving rename() actually fails onto a non-empty directory on this host, skipping with a named reason otherwise.\n\n### Verification Summary\n- Tests run: composer test (full Tier 1 suite), php vendor/bin/phpunit --testsuite Integration --filter TestLocalPackageClone, composer test-integration (full Tier 2 suite)\n- Static analysis run: composer analyze (PHPStan)\n- Result: PASS — 124 Tier 1 tests green, 64 Tier 2 tests green (up from 62), zero PHPStan errors\n\n### Code Insights\n#### Implementation Decisions\n- [low] tests/TestClasses/LocalPackageClone.php: cloneInto() visibility change follows the WP's explicit rejection of a stubbed promotePartial() wrapper (could encode OS-impossible outcomes) and a constructor-injected renamer Closure (widens the constructor for a test-only concern) — the protected seam is the narrowest change that makes the branch reachable.\n\n#### Follow-Up Items\nNone beyond the decision above — no additional code smells, debt, or convention issues surfaced in the touched files.",
+          "loc": "tests/TestClasses/LocalPackageClone.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:31:41Z",
+      "completed_at": "2026-10-01T09:34:41Z",
+      "duration_ms": 180000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build: composer test (Tier 1, 124/124, 530 assertions) and composer analyze (PHPStan, 0 errors) both clean. AC verification: both ACs confirmed. LocalPackageClone::cloneInto() is protected with the documented test-seam docblock, running exactly where described (after the stale-partial purge and is_dir() short-circuit, before the untouched inlined @rename()). test_concurrentWinnerValidDirectoryIsAdopted and test_concurrentWinnerInvalidDirectoryFailsClone (php vendor/bin/phpunit --testsuite Integration --filter TestLocalPackageClone, 4/4 pass, neither skipped on this host) exercise both outcomes of a real, unstubbed rename() losing the race via an anonymous subclass overriding the seam, and both call a shared skipUnlessRenameOntoNonEmptyDirectoryFails() probe first, matching the AC's explicit skip-with-named-reason requirement. Regression: composer test-integration (Tier 2) passes 64/64, 346 assertions, no regressions. Edge-case review: the concurrent-winner test seam is deterministic by construction (winner directory is only materialized after the real parent clone succeeds), so it is not a flaky, timing-dependent test despite simulating a race condition."
+      ],
+      "metrics": {
+        "tests_passed": 124,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:34:41Z",
+          "note": "No observations beyond what is already captured in prior observation entries for this WP -- the cloneInto() test seam and its two new tests are clean, deterministic, and precisely scoped to the AC."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:37:40Z",
+      "completed_at": "2026-10-01T09:38:05Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Reviewed tests/TestClasses/LocalPackageClone.php (cloneInto() visibility change + docblock) and tests/IntegrationSuites/TestLocalPackageClone.php (two new concurrent-winner tests plus the host-capability probe and anonymous-subclass builder). 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. The protected test seam is narrowly scoped and well-documented, the inlined @rename() call is untouched, and both new tests exercise a real, unstubbed rename() race deterministically (no flakiness) with a host-capability probe that skips with a named reason when the assumption does not hold. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/TestClasses/LocalPackageClone.php",
+          "tests/IntegrationSuites/TestLocalPackageClone.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:38:05Z",
+          "note": "No blocking findings. Confirmed cloneInto()'s visibility change is the only behavioral surface change (private -> protected), the inlined @rename() call in ensureAvailable() is untouched, and both new tests' skip-with-named-reason probe matches AC#2's explicit requirement."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:40:52Z",
+      "completed_at": "2026-10-01T09:41:07Z",
+      "duration_ms": 15000,
+      "summary": [
+        "No documentation changes required. This WP only touches a test-harness class (tests/TestClasses/LocalPackageClone.php) and its Tier 2 suite — no src/ or public API surface changed. Verified file-tree.md (already updated by the implementer) accurately documents the new protected cloneInto() test seam and the concurrent-winner tests; api-surface.md correctly excludes test harness classes per established project convention; README.md has nothing to update since this is not user-facing behavior."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:41:07Z",
+          "note": "No documentation observations — test-harness-only WP, manifest docs already accurate.",
+          "loc": "tests/TestClasses/LocalPackageClone.php"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-01T09:41:07Z",
+  "last_updated": "2026-10-01T09:41:07Z"
+}

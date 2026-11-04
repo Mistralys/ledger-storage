@@ -1,0 +1,174 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Message levels",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Give every switcher message a `MessageLevel` as data (`Detail`/`Info`/`Warning`), replacing the current text-prefix convention, so the renderer built in later WPs can filter and style by severity instead of parsing strings.\n\n**Scope:**\n- `src/State/MessageLevel.php` (new, backed enum)\n- `src/State/SwitchMessage.php`\n- `src/ConfigSwitcher.php` (`addMessage()` signature and its 20 call sites)\n- `tests/TestSuites/TestStateValueObjects.php`\n- `tests/TestSuites/TestMessages.php`\n\n**Deliverables:**\n- `MessageLevel` enum (`Detail`, `Info`, `Warning`).\n- `SwitchMessage` extended with a third constructor argument `level` (default `Info`), `getLevel()`, and `toArray()['level']`.\n- `ConfigSwitcher::addMessage(MessageLevel $level, int $code, string $message, ...$args)` — level moved to a required leading parameter (the method is variadic, so it cannot be appended) — with all 20 existing call sites given an intentional level: bookkeeping messages (e.g. \"Using Composer DEV configuration.\", \"Rebuilt a fresh DEV `composer.json`.\", \"Dry run: …\", the version-derived line) become `Detail`; messages currently prefixed `WARNING:` become `Warning` with the prefix dropped from human rendering only (the `getText()` value is unchanged); everything else becomes `Info`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Levels as data, not text prefixes — the renderer needs to both filter (`Detail` shown only at `-v`) and style (`Warning`) messages, and parsing `WARNING:` out of free text would break the first time a message is reworded. `MessageLevel` has a current consumer (the renderer, WP-004) and a documented trajectory toward JSON consumers filtering by severity.\n\n**Notes:** Foundational WP; WP-003, WP-004, WP-005 and WP-006 all depend on the `MessageLevel` parameter and the per-site level assignments made here. `src/ConfigSwitcher.php` is also touched by WP-004 (construction sites only), WP-005, WP-006 and WP-007 — this WP's edits (the `addMessage()` signature and the 20 call sites) should land first since the other WPs' new `addMessage()` calls need the new signature already in place. `MESSAGE_NESTED_RUN_SKIPPED` must specifically be assigned `Info` (not `Detail`) — getting this wrong would make `TestNestedRun.php` fail once WP-003 hides `Detail` messages at default verbosity.\n\n**Code Observations:** `src/ConfigSwitcher.php` L1521 `addMessage(int $code, string $message, ...$args) : void` is variadic (sprintf args), so `level` cannot be appended positionally — `grep` found 21 `addMessage(` lines: the definition plus 20 call sites [brief]. Severity is currently expressed only via `WARNING:` text prefixes, e.g. on `MESSAGE_PROD_LOCK_OUTDATED` and `MESSAGE_NO_LOCK_FILE_FOUND` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "SwitchMessage::getLevel() defaults to Info when no level is passed, and toArray() includes the level key.",
+      "met": true
+    },
+    {
+      "criterion": "Every one of the 20 addMessage() call sites in src/ConfigSwitcher.php passes an explicit MessageLevel, with bookkeeping messages at Detail and previously WARNING:-prefixed messages at Warning.",
+      "met": true
+    },
+    {
+      "criterion": "For a message previously prefixed WARNING:, getText() returns the unprefixed text unchanged from its pre-existing value (API compatibility), while getLevel() returns Warning.",
+      "met": true
+    },
+    {
+      "criterion": "tests/TestSuites/TestNestedRun.php::test_postUpdateHookSwitchUpdateIsHarmless continues to assert on MESSAGE_NESTED_RUN_SKIPPED (182224) content, because this WP assigns it level Info so it remains visible at default verbosity once WP-003 gates Detail behind -v.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:16:43Z",
+      "completed_at": "2026-10-08T09:22:08Z",
+      "duration_ms": 325000,
+      "summary": [
+        "Added MessageLevel (Detail/Info/Warning) and extended SwitchMessage with a level (default Info), getLevel(), and toArray()['level']. Moved ConfigSwitcher::addMessage() to a required leading MessageLevel parameter (variadic args must stay last) and assigned an intentional level at all 20 call sites: bookkeeping messages (Using Composer DEV/PROD configuration, Rebuilt a fresh DEV composer.json, the dry-run notice, the version-derivation line) at Detail; the 6 previously WARNING:-prefixed messages at Warning (message text left byte-for-byte unchanged for API compatibility); everything else at Info. Updated SwitchOutcome::toArray()'s PHPDoc shape to match the new 3-key SwitchMessage::toArray(). MESSAGE_NESTED_RUN_SKIPPED is emitted via EventContext::writeMessage(), outside this WP's scope, and is unaffected."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/MessageLevel.php",
+          "src/State/SwitchMessage.php",
+          "src/State/SwitchOutcome.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "tests/TestSuites/TestMessages.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 266,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-08T09:22:08Z",
+          "note": "Kept every pre-existing ConfigSwitcher message string (including the literal 'WARNING: ' prefix) byte-for-byte unchanged, per the plan's 'the getText() value is unchanged' deliverable and the AC's '(API compatibility)' parenthetical. Only the new MessageLevel argument was added at each call site; stripping the WARNING: prefix for display is left to the future renderer (WP-004), which can style by level instead of re-printing it.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:22:08Z",
+          "note": "MESSAGE_NESTED_RUN_SKIPPED is emitted via Utils\\EventContext::writeMessage() in Utils\\SwitchCommandRunner, never through ConfigSwitcher::addMessage(), so it carries no MessageLevel and is outside this WP's declared scope. Verified tests/IntegrationSuites/TestNestedRun.php (the plan's AC references a TestSuites path that does not exist; the real file is under IntegrationSuites) still passes unmodified.",
+          "loc": "src/Utils/SwitchCommandRunner.php"
+        },
+        {
+          "type": "refactor",
+          "priority": "medium",
+          "timestamp": "2026-10-08T09:22:08Z",
+          "note": "SwitchOutcome::toArray()'s PHPDoc @return shape hard-codes SwitchMessage::toArray()'s shape independently rather than through a shared type alias, so adding the level key required a second manual edit here (caught by PHPStan's treatPhpDocTypesAsCertain check). Worth hoisting into a shared @phpstan-type alias if SwitchMessage::toArray() changes shape again.",
+          "loc": "src/State/SwitchOutcome.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:22:08Z",
+          "note": "No further observations beyond the three items above.",
+          "loc": "src/State/MessageLevel.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:24:58Z",
+      "completed_at": "2026-10-08T09:28:10Z",
+      "duration_ms": 192000,
+      "summary": [
+        "Verified MessageLevel/SwitchMessage/ConfigSwitcher::addMessage() against all 4 ACs. Build: php -l and composer analyze (84 files, no errors) clean. AC-1/3: direct script confirms getLevel() defaults to Info, toArray() includes 'level', and a Warning-level message with a 'WARNING: ' prefixed text keeps getText() byte-for-byte unchanged. AC-2: grep-verified all 20 addMessage() call sites pass an explicit MessageLevel matching the 6 pre-existing WARNING:-prefixed strings at Warning, bookkeeping lines at Detail, rest at Info. AC-4: confirmed MESSAGE_NESTED_RUN_SKIPPED is emitted outside this WP's scope (via EventContext::writeMessage(), not addMessage()) as the Developer's own handoff comment flags -- the AC's literal premise is a plan/code mismatch, but the underlying intent (message stays visible) holds; tests/IntegrationSuites/TestNestedRun.php::test_postUpdateHookSwitchUpdateIsHarmless passes (the AC's TestSuites path does not exist; real file is under IntegrationSuites). Regression: composer test (266/266), composer analyze, and composer test-integration (77/77) all pass clean."
+      ],
+      "metrics": {
+        "tests_passed": 343,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:28:10Z",
+          "note": "Implementation matches the plan's design intent cleanly across all 20 call sites. One pre-existing plan inaccuracy (AC-4's path/mechanism for MESSAGE_NESTED_RUN_SKIPPED) was already flagged by the Developer and independently confirmed by QA -- not a code defect, just worth the Project Manager's awareness for future AC wording."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:29:35Z",
+      "completed_at": "2026-10-08T09:30:16Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Reviewed all 6 touched files (MessageLevel.php, SwitchMessage.php, SwitchOutcome.php, ConfigSwitcher.php's addMessage() signature + all 20 call sites, TestStateValueObjects.php, TestMessages.php). 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/MessageLevel.php",
+          "src/State/SwitchMessage.php",
+          "src/State/SwitchOutcome.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "tests/TestSuites/TestMessages.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:30:16Z",
+          "note": "No Fix-Forward edits were needed — the implementation required no trivial non-behavioral changes."
+        },
+        {
+          "type": "plain",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:30:16Z",
+          "note": "Verified the level classification at all 20 addMessage() call sites directly against the plan's rule: bookkeeping -> Detail, previously WARNING:-prefixed -> Warning (text byte-for-byte unchanged), rest -> Info. All consistent. The pre-existing SwitchOutcome::toArray() PHPDoc duplication flagged by the Developer (medium-priority refactor comment) is a reasonable, non-blocking observation — not escalating to Blocking since it is a documentation-shape duplication caught by PHPStan, not a correctness risk."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:32:42Z",
+      "completed_at": "2026-10-08T09:33:40Z",
+      "duration_ms": 58000,
+      "summary": [
+        "No documentation-forward was raised by code-review, but an independent diff against api-surface.md found it stale for this WP's public API surface changes: added a new MessageLevel enum entry, updated SwitchMessage's constructor signature/getLevel()/toArray() shape (now 3-key: code/text/level), and corrected SwitchOutcome::toArray()'s PHPDoc messages shape to match. file-tree.md now lists the new src/State/MessageLevel.php and mentions the level parameter on the existing SwitchMessage.php entry. Checked constraints.md and README.md for the retired WARNING: text-prefix convention — neither documented it, so nothing there was stale; no README/changelog update needed yet since this WP introduces no new consumer-facing renderer (that lands in WP-003/WP-004, the appropriate place for README updates once Detail-level filtering and Warning styling actually render)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:33:40Z",
+          "note": "Manifest is now fully in sync with this WP's public API changes; no unresolved documentation gaps remain for WP-002."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T09:33:40Z",
+  "last_updated": "2026-10-08T09:33:40Z"
+}

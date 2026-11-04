@@ -1,0 +1,156 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Edge primitives (EventContext, ComposerCommand)",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Extend the single duck-typing seam (`EventContext`) with verbosity detection, escaping and styled writes, gate the `[code]` prefix behind verbosity, add a human-readable form of `ComposerCommand`, and give the test double a way to record message codes without adding a test-only seam to production code.\n\n**Scope:**\n- `src/Utils/EventContext.php`\n- `src/State/ComposerCommand.php`\n- `tests/TestClasses/ScriptedEventContext.php`\n- `tests/TestSuites/TestEventContext.php`\n- `tests/TestSuites/TestStateValueObjects.php` (`ComposerCommand` display-string test)\n- `tests/IntegrationSuites/TestNestedRun.php` (code-visibility assertions only)\n\n**Deliverables:**\n- `EventContext::isVerbose()` (duck-types `$io->isVerbose()`, `false` when absent).\n- `EventContext::escape(string) : string` (escapes `<` for Composer's IO formatter when an IO is present, identity otherwise).\n- `EventContext::writeStyled(string $line)` — keeps `<info>`/`<comment>`/`<warning>` tags for Composer's IO, strips exactly those tags in the `echo` fallback.\n- `EventContext::writeMessage(int $code, string $text, MessageLevel $level = MessageLevel::Info)` — the `[code]` prefix appears only when verbose; no recording hook added to production code.\n- `ComposerCommand::toDisplayString()` — arguments space-joined, quoted only when containing whitespace or shell metacharacters; `toShellString()` unchanged.\n- `ScriptedEventContext` updated: a `verbose` constructor flag (overrides `isVerbose()`), an override of `writeMessage()` that records `(code, text, level)` and then calls `parent::writeMessage()`, plus new `hasWrittenMessageCode(int)` / `getWrittenMessages()`.\n- `TestNestedRun.php` assertions re-pointed from raw `[182224]`/`[182228]` substrings to the stable wording/`hasWrittenMessageCode()` channel that stays visible at default verbosity.\n- Updated docblocks on `EventContext` and `ComposerCommand` describing the new verbosity, escaping and styled-write behavior, with no stale \"`[<code>]` prefix\" wording (plan step 8).\n\n**Estimated Complexity:** Medium\n\n**Rejected Approaches:** Keeping `[code]` in human output — rejected because machine codes in human-readable lines were a test convenience that leaked into the UX. A protected `recordMessage()` hook added to production `EventContext` for the test double to override — rejected as a production method with no production consumer, when the double can already override the public, non-final `writeMessage()`. Asserting only on `SwitchOutcome` messages — rejected because it misses codes the runner itself writes (182224, 182231, added in WP-006).\n\n**Notes:** Depends on WP-002 (the `MessageLevel` parameter on `writeMessage()` and the per-call-site level assignments this WP's verbosity gating acts on). WP-004, WP-006 and WP-007 all consume `isVerbose()`, `escape()`, `writeStyled()` and `toDisplayString()`. The `TestNestedRun.php::test_userRunRequireWithHookRetainedIsHarmless` rewrite depends on `MESSAGE_CONFIRMATION_REQUIRED` being printed at default verbosity (an `Info`-level message per WP-002/WP-006), so confirm that level assignment holds before relying on the new assertion.\n\n**Code Observations:** `EventContext::writeMessage()` (≈L157–L160) renders `[<code>] <text>`, which is where the `[182222] Running …` noise in the transcript comes from [brief]. `EventContext::write()` falls back to `echo` when no IO is present [brief]. `ComposerCommand::toShellString()` (≈L72–L75) runs `escapeshellarg()` on every argument [brief]. `EventContext::writeMessage()` is `public` and non-`final`, and the class itself documents that it stays non-`final` so a test double can extend it [brief]; `ScriptedEventContext` already extends `EventContext` and overrides `write()` for exactly this purpose [brief]. `MESSAGE_NESTED_RUN_SKIPPED` (182224) is written by `SwitchCommandRunner` (≈L299–L300) from a *child* Composer process, so a `-v` on the outer command is not guaranteed to reach it [brief]; `MESSAGE_CONFIRMATION_REQUIRED` (182228, ≈L153–L154) reads \"ERROR: Confirmation required — re-run with `-- --yes` to apply non-interactively.\" [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "EventContext::isVerbose() reflects the duck-typed IO's isVerbose() and returns false when the collaborator lacks the method.",
+      "met": true
+    },
+    {
+      "criterion": "writeMessage() omits the [code] prefix at default verbosity and includes it when isVerbose() is true; ScriptedEventContext::hasWrittenMessageCode() and getWrittenMessages() expose (code, text, level) as data.",
+      "met": true
+    },
+    {
+      "criterion": "A dynamic value containing < (e.g. <2.0) passed through escape() renders literally through Composer's IO, and reflection confirms EventContext declares no recordMessage (or other recording) method.",
+      "met": true
+    },
+    {
+      "criterion": "ComposerCommand::toDisplayString() renders composer update vendor/pkg with no quoting for plain arguments and quotes only arguments containing whitespace or shell metacharacters; toShellString() behavior is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "TestNestedRun.php::test_postUpdateHookSwitchUpdateIsHarmless asserts on the stable COMPOSER_SWITCHER_NESTED wording via containsOutput() instead of the raw 182224 substring, and test_userRunRequireWithHookRetainedIsHarmless asserts the absence of the \"Confirmation required\" wording instead of the now-vacuous containsOutput('182228') check.",
+      "met": true
+    },
+    {
+      "criterion": "EventContext::writeStyled() keeps <info>/<comment>/<warning> tags for Composer's IO and strips exactly those tags in the echo fallback. The EventContext/ComposerCommand docblocks no longer describe the removed [<code>]-in-human-output behavior.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T09:33:57Z",
+      "completed_at": "2026-10-08T09:41:39Z",
+      "duration_ms": 462000,
+      "summary": [
+        "Extended EventContext with isVerbose() (duck-types $io-isVerbose()), escape() (escapes '<' when an IO is present, identity otherwise), writeStyled() (keeps info/comment/warning tags for the IO, strips them in the echo fallback), and writeMessage(code, text, level) whose [code] prefix is now gated behind isVerbose(). Added ComposerCommand::toDisplayString() (bare arguments, quoted only when they contain whitespace or a shell metacharacter), leaving toShellString() untouched. Updated ScriptedEventContext with a verbose constructor flag and a writeMessage() override that records (code, text, level) via hasWrittenMessageCode()/getWrittenMessages(), with no recording hook added to production EventContext. Re-pointed TestNestedRun.php's two integration assertions from raw numeric-code substrings to stable message wording via containsOutput(), and fixed two further unit tests (TestConfirmation, TestEntryPointEdge) that the verbosity gating broke by switching them to the new hasWrittenMessageCode() channel. Refreshed EventContext/ComposerCommand docblocks to describe the new behavior with no stale code-in-human-output wording."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/EventContext.php",
+          "src/State/ComposerCommand.php",
+          "tests/TestClasses/ScriptedEventContext.php",
+          "tests/TestSuites/TestEventContext.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "tests/TestSuites/TestConfirmation.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/IntegrationSuites/TestNestedRun.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T09:41:39Z",
+          "note": "Code Insights section: all observations recorded incrementally via ledger_add_observation during implementation (see this pipeline's comment history): (decision) EventContext::isVerbose() mirrors isInteractive()'s duck-typing pattern; writeMessage()'s MessageLevel param is unused by production behavior itself, only recorded by the test double. (improvement, low) EventContext::escape() escapes '<' whenever an IO is present without checking for a tag-formatter-capable method -- low risk since the escape round-trips through a plain echo too. (improvement, low) ComposerCommand::toDisplayString()'s quoting does not escape internal single quotes, acceptable since it is display-only and never fed to a shell. (improvement, low) tests/IntegrationSuites/TestNestedRun.php has no access to ScriptedEventContext, so it asserts on stable message wording via containsOutput() instead. (debt, medium) tests/TestSuites/TestConfirmation.php and TestEntryPointEdge.php were not in WP-003's declared Scope but broke from the verbosity gating; repointed both to hasWrittenMessageCode(), the same fix applied to TestNestedRun.php -- worth a follow-up grep for any other hasWrittenLineContaining('[<code>]') pattern elsewhere in the suite (none found in this session's grep)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T13:53:43Z",
+      "completed_at": "2026-10-08T13:57:09Z",
+      "duration_ms": 206000,
+      "summary": [
+        "Full Verification Stack executed against WP-003 (EventContext/ComposerCommand edge primitives). Build/runtime check: composer test 288/288 (1007 assertions), composer test-integration 78/78 (448 assertions), composer analyze (PHPStan, 84 files, no errors) all green. All 6 ACs individually verified by reading the implementation and its dedicated tests: isVerbose() duck-typing and its false-when-absent fallback, writeMessage()'s verbosity-gated [code] prefix plus ScriptedEventContext's hasWrittenMessageCode()/getWrittenMessages(), escape() round-tripping a literal '<' through a mock IO plus a reflection test confirming no recordMessage()/record* method exists on EventContext, ComposerCommand::toDisplayString()'s bare-vs-quoted argument rendering with toShellString() left untouched, TestNestedRun.php's two re-pointed assertions (stable COMPOSER_SWITCHER_NESTED wording and absence of \"Confirmation required\" wording) passing in the real integration run, and writeStyled() keeping tags for a real IO while stripping them in the echo fallback plus docblocks no longer describing the removed code-in-human-output behavior. Edge-case check: toDisplayString() on an argument with an internal single quote produces an unescaped quote — matches the Developer's own documented, acceptable limitation (display-only, not shell-fed). No regressions found."
+      ],
+      "metrics": {
+        "test_coverage": "composer test 288/288, composer test-integration 78/78, PHPStan 84 files clean",
+        "tests_passed": 366,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T13:57:09Z",
+          "note": "No new test observations beyond those already recorded incrementally during this pipeline (build/runtime check, edge-case on toDisplayString's single-quote handling, and the integration regression pass) — test infrastructure and coverage are adequate for the verified scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T13:58:52Z",
+      "completed_at": "2026-10-08T13:59:48Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Reviewed all 8 modified files (EventContext.php, ComposerCommand.php, ScriptedEventContext.php, TestEventContext.php, TestStateValueObjects.php, TestConfirmation.php, TestEntryPointEdge.php, TestNestedRun.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/EventContext.php",
+          "src/State/ComposerCommand.php",
+          "tests/TestClasses/ScriptedEventContext.php",
+          "tests/TestSuites/TestEventContext.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "tests/TestSuites/TestConfirmation.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/IntegrationSuites/TestNestedRun.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T13:59:48Z",
+          "note": "No blocking issues found. EventContext's new isVerbose()/escape()/writeStyled()/writeMessage() consistently follow the existing duck-typing/null-IO-fallback pattern established by isInteractive()/confirm(); docblocks are thorough and accurately describe the new verbosity gating and tag-stripping behavior, with no stale '[<code>]'-in-human-output wording remaining. ComposerCommand::toDisplayString() is a clean, well-bounded addition that leaves toShellString() untouched, confirmed by a dedicated co-existence test. The two out-of-scope test fixes (TestConfirmation.php, TestEntryPointEdge.php) are minimal one-line changes that correctly migrate from the now-verbosity-gated raw '[code]' substring checks to the stable hasWrittenMessageCode() channel, consistent with the same fix applied in TestNestedRun.php."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:01:07Z",
+      "completed_at": "2026-10-08T14:02:22Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Updated docs/agents/project-manifest/api-surface.md to match WP-003's implementation: the EventContext method-signature block now lists isVerbose(), writeStyled(), escape(), and writeMessage()'s new MessageLevel parameter, with prose describing the verbosity-gated '[<code>] ' prefix and the writeStyled()/escape() tag-handling pair; the ComposerCommand block now lists toDisplayString() alongside toShellString(), with prose distinguishing the bare-vs-quoted display rendering from the unconditional escapeshellarg() shell rendering. Also updated the ConfigSwitcher section's MESSAGE_* prose to note the prefix is verbosity-gated rather than unconditional. Checked README.md and the other project-manifest docs (constraints.md, data-flows.md, file-tree.md, switching-decision-table.md, tech-stack.md) for stale EventContext/ComposerCommand descriptions; none needed changes, as they only reference these classes at an abstraction level unaffected by this WP. Code review produced 0 documentation-forward items, so no reviewer-forwarded gaps to address."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:02:22Z",
+          "note": "No observations beyond those already recorded incrementally via ledger_add_observation during this pipeline (api-surface.md staleness fixed; README.md and the other manifest docs checked and confirmed current)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T14:02:22Z",
+  "last_updated": "2026-10-08T14:02:22Z"
+}

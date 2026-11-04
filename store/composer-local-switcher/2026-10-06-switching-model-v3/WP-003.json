@@ -1,0 +1,145 @@
+{
+  "work_package_id": "WP-003",
+  "title": "StatusFile snapshot integrity extension",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Extend the status file with the snapshot hash and applied-repositories list needed to detect a tampered snapshot and compute refresh deltas.\n\n**Scope:**\n- `src/Utils/StatusFile.php` (modify)\n- `tests/TestSuites/TestStatusFile.php` (new)\n\n**Deliverables:**\n- New keys `snapshotHash` (md5 of snapshot config plus lock contents) and `appliedRepositories`, with getters returning `null` when absent (legacy tolerance).\n- `saveState()` accepts the two new values as parameters.\n\n**Estimated Complexity:** Low\n\n**Notes:** Must keep the existing no-caching convention. Consumed by WP-008 (tamper detection, refresh deltas) and WP-009 (legacy status handling in `describe()`), which fall back to \"skip tamper check, use current list\" on a `null` legacy read.\n\n**Code Observations:** [brief] Existing `StatusFile` keys (`mode`, `date`, `mainFile`, `prodFile`, `devFile`) and the no-caching convention — research brief, Area \"Status, flag files and git hook\".",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Saving and reading round-trips snapshotHash and appliedRepositories correctly.",
+      "met": true
+    },
+    {
+      "criterion": "A legacy status file written without the new keys returns null for both getters rather than throwing.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:32:54Z",
+      "completed_at": "2026-10-06T15:34:30Z",
+      "duration_ms": 96000,
+      "summary": [
+        "Extended StatusFile with two new optional saveState() parameters/keys: snapshotHash (string|null) and appliedRepositories (plain serializable array|null), each with a dedicated getter that returns null on absence, non-string/non-array content, or a legacy status file written before these keys existed.",
+        "saveState() omits either key from the written JSON entirely when its argument is null, rather than writing an explicit null, so the existing single call site in ConfigSwitcher::switchTo() keeps working unchanged without being touched in this WP.",
+        "Added tests/TestSuites/TestStatusFile.php (Tier 1, fixture-driven via ComposerSwitcherTestCase) covering round-tripping, omitted-value nulls, and a hand-written legacy status payload."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/StatusFile.php",
+          "tests/TestSuites/TestStatusFile.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 146,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:34:30Z",
+          "note": "### Implementation Summary\nExtended `StatusFile` (src/Utils/) with the two keys the lock/planning layer needs: `snapshotHash` (an MD5 of a switch's snapshot config plus lock contents, for later tamper detection) and `appliedRepositories` (the local repositories a switch applied, for later refresh-delta computation). Both are new, optional `saveState()` parameters, defaulting to `null`, and are simply omitted from the written JSON when `null` rather than written as an explicit `null` — this is what keeps the one existing call site (`ConfigSwitcher::switchTo()` L706) compiling and behaving identically, since this WP's scope explicitly excludes touching `ConfigSwitcher.php`. Wiring real values through that call site, and acting on them (tamper detection, refresh deltas, legacy-status handling in `describe()`), is WP-008/WP-009's job.\n\nThe existing no-caching convention (`loadState()` re-reading via `getData()` on every call) is preserved untouched — both new getters simply read from the same freshly-loaded array.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, includes the new TestStatusFile)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (146 tests), PHPStan clean\n\n### Code Insights\nObservation recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) src/Utils/StatusFile.php: the two new `saveState()` parameters are optional and their keys are omitted (not written as JSON `null`) when absent, so the existing call site needs no change in this WP; `appliedRepositories` is typed as plain serializable array data (e.g. `LocalRepository::toArray()` output) rather than `LocalRepository[]`, keeping this persistence class decoupled from that specific value object."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:41:41Z",
+      "completed_at": "2026-10-06T15:42:17Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Both acceptance criteria verified. Reviewed src/Utils/StatusFile.php: saveState() correctly omits the new keys entirely (rather than writing null) when not supplied, preserving the no-caching convention and legacy-vs-omitted indistinguishability by design. Ran TestStatusFile.php (3/3 pass, covering round-trip, omitted-value, and hand-written legacy payload), full composer test (161/161, no regressions), and composer analyze (0 PHPStan errors). Stress-tested 2 edge cases beyond the automated suite: malformed on-disk types for both new keys (int/string instead of string/array) correctly degrade to null via type guards rather than crashing, and a legitimately empty appliedRepositories array ([]) correctly round-trips as [] rather than being conflated with an absent/null value."
+      ],
+      "metrics": {
+        "tests_passed": 161,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:42:17Z",
+          "note": "saveState() omits new keys rather than writing explicit null, and both getters use is_string()/is_array() type guards so malformed on-disk data degrades gracefully. Verified with TestStatusFile.php plus full regression and static analysis - all green.",
+          "loc": "src/Utils/StatusFile.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:42:17Z",
+          "note": "Stress-tested malformed on-disk key types and a legitimately empty appliedRepositories array beyond the automated suite - both behave correctly.",
+          "loc": "src/Utils/StatusFile.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:45:47Z",
+      "completed_at": "2026-10-06T15:46:08Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Reviewed 2 files (StatusFile.php, TestStatusFile.php). 0 Blocking, 0 Fix-Forward needed, 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/StatusFile.php",
+          "tests/TestSuites/TestStatusFile.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:46:08Z",
+          "note": "[documentation-forward] StatusFile's two new keys (KEY_SNAPSHOT_HASH / KEY_APPLIED_REPOSITORIES) and the getSnapshotHash()/getAppliedRepositories() methods are not yet reflected in docs/agents/project-manifest/api-surface.md. Add them alongside the existing StatusFile key documentation, noting the legacy-tolerant null-return contract."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:46:08Z",
+          "note": "StatusFile.php extension is minimal, well-scoped, and preserves the existing no-caching convention and the single existing call site without modification. The omit-rather-than-null-write technique correctly makes legacy and value-omitted reads indistinguishable by design, matching the WP's stated intent exactly. No architectural or maintainability concerns."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:49:49Z",
+      "completed_at": "2026-10-06T15:50:12Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Addressed the code-review's documentation-forward item: added the two new StatusFile constants, the updated saveState() signature, and getSnapshotHash()/getAppliedRepositories() to api-surface.md, including the legacy-tolerant null-return contract. No other documentation gaps found — this WP's scope (StatusFile only) has no consumer-facing behavior yet, since wiring real values through ConfigSwitcher::switchTo() is WP-008/WP-009's job."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:50:12Z",
+          "note": "No other documentation observations surfaced during this pass."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T15:50:12Z",
+  "last_updated": "2026-10-06T15:50:12Z"
+}

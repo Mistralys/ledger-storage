@@ -1,0 +1,162 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Installed-state inspection & ComposerCommand value object",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Add the reader that tells the planner whether local packages are actually installed from path, and the immutable value object describing a planned Composer invocation.\n\n**Scope:**\n- `src/Utils/InstalledPackages.php` (new)\n- `src/State/InstalledState.php` (new)\n- `src/State/ComposerCommand.php` (new)\n- `tests/TestSuites/TestInstalledPackages.php` (new)\n\n**Deliverables:**\n- `InstalledPackages` reads `<vendor-dir>/composer/installed.json` through `FileSystem`, with the vendor dir from `config.vendor-dir` (default `vendor`); exposes `exists()` and `isInstalledFromPath(string $name): ?bool`.\n- `InstalledState` enum: `Matches | Pending | Unknown` (DEV: `Matches` when every local package is path-installed; PROD: `Matches` when none is).\n- `ComposerCommand` value object: an argument list without the binary, a `reason` text, `toArray()` and `toShellString()`.\n\n**Estimated Complexity:** Low\n\n**Notes:** Has no dependency on WP-001 through WP-005; can be built in parallel with them. Consumed by WP-007 (`SwitchOutcome::getComposerCommand()`) and WP-008 (the planner).\n\n**Code Observations:** [brief] `vendor/composer/installed.json` structure (`packages`, `dev`, `dev-package-names`, per-package `version`/`dist.type`/`install-path`), verified against `mailforge/vendor/composer/installed.json`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "isInstalledFromPath() correctly detects path-type packages from a synthetic installed.json.",
+      "met": true
+    },
+    {
+      "criterion": "A missing or malformed installed.json yields InstalledState::Unknown rather than throwing.",
+      "met": true
+    },
+    {
+      "criterion": "A custom vendor-dir (config.vendor-dir) is honoured.",
+      "met": true
+    },
+    {
+      "criterion": "ComposerCommand::toArray() and toShellString() round-trip an argument list and reason correctly.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:34:40Z",
+      "completed_at": "2026-10-06T15:38:07Z",
+      "duration_ms": 207000,
+      "summary": [
+        "Added src/Utils/InstalledPackages.php (extends BaseFile), which reads <vendor-dir>/composer/installed.json through the shared FileSystem facade. The vendor dir is resolved from config.vendor-dir (default vendor). isInstalledFromPath(string $name): ?bool returns true/false when known and null only when the file itself is missing, unreadable, or not valid JSON.",
+        "Added src/State/InstalledState.php, a Matches|Pending|Unknown enum with a static fromInstalledPackages() that compares a set of local package names against an InstalledPackages reader for a given mode (DEV: Matches when every package is path-installed; PROD: Matches when none is; any per-package null escalates straight to Unknown).",
+        "Added src/State/ComposerCommand.php: an immutable value object holding an argument list (no binary) plus a reason, with toArray()/fromArray() and toShellString() (each argument independently escapeshellarg()-escaped).",
+        "Added tests/TestSuites/TestInstalledPackages.php (Tier 1, real synthetic installed.json files under a throwaway temp project root, following TestFileSystem.php's established convention) covering InstalledPackages and InstalledState together.",
+        "Added ComposerCommand test coverage to the existing dependency-free tests/TestSuites/TestStateValueObjects.php."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/InstalledPackages.php",
+          "src/State/InstalledState.php",
+          "src/State/ComposerCommand.php",
+          "tests/TestSuites/TestInstalledPackages.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 161,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-10-06T15:38:07Z",
+          "note": "### Implementation Summary\nAdded the installed-state inspection reader and the Composer-invocation value object WP-007/WP-008 will consume. `InstalledPackages` (src/Utils/, extends `BaseFile` for the shared `FileSystem` choke-point) reads `<vendor-dir>/composer/installed.json`, resolving the vendor dir from `config.vendor-dir` with a `vendor` default. `isInstalledFromPath()` never throws: a missing/unreadable/malformed file reports `null`, while a package simply absent from the list reports the definitively-known `false`. `InstalledState` (src/State/) layers the DEV/PROD matching rule on top: DEV matches when every local package is path-installed, PROD matches when none is, and any per-package `null` escalates the whole computation to `Unknown` without ever throwing. `ComposerCommand` (src/State/) is a small immutable value object (argument list plus reason) with `toArray()`/`fromArray()` and an `escapeshellarg()`-per-argument `toShellString()`.\n\nThis WP had no dependency on WP-001–WP-003 and none of its new code touches `ConfigSwitcher.php` or any existing file — purely additive.\n\n### Verification Summary\n- Tests run: `composer test` (Tier 1 suite, includes the new TestInstalledPackages and the ComposerCommand region added to TestStateValueObjects)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — full Tier 1 suite green (161 tests), PHPStan clean\n\n### Code Insights\nObservation recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) src/Utils/InstalledPackages.php: `isInstalledFromPath()` returns `false` (not `null`) for a package absent from `installed.json`'s `packages` list, reserving `null` strictly for a wholly missing/unreadable/malformed file — a not-found package is a definitively known fact, not an indeterminate one. `InstalledState::fromInstalledPackages()` depends on this distinction to know when to escalate to `Unknown` versus treat a package as simply not path-installed."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:42:26Z",
+      "completed_at": "2026-10-06T15:43:22Z",
+      "duration_ms": 56000,
+      "summary": [
+        "All 4 acceptance criteria verified. TestInstalledPackages.php (14/14) thoroughly covers path-type detection, the important false (known-absent) vs null (unknown/malformed) distinction, malformed JSON tolerance, and both custom and default vendor-dir resolution. ComposerCommand's region in TestStateValueObjects.php covers toArray()/fromArray() round-trip and toShellString() escaping including the empty-arguments edge case. Ran full composer test (161/161, no regressions) and composer analyze (0 PHPStan errors). Stress-tested 4 additional edge cases: package entries missing the dist key or with an empty dist object (both resolve to false, not a crash), vendor-dir values with leading/trailing slashes (normalized correctly), and an empty-string vendor-dir (falls back to the \"vendor\" default) — all behaved correctly."
+      ],
+      "metrics": {
+        "tests_passed": 161,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:43:22Z",
+          "note": "All 4 ACs cross-checked against TestInstalledPackages.php and the ComposerCommand region of TestStateValueObjects.php; full regression and static analysis green.",
+          "loc": "src/Utils/InstalledPackages.php, src/State/InstalledState.php, src/State/ComposerCommand.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:43:22Z",
+          "note": "Stress-tested missing/empty dist entries and vendor-dir path normalization edge cases beyond the automated suite - all handled gracefully.",
+          "loc": "src/Utils/InstalledPackages.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:46:13Z",
+      "completed_at": "2026-10-06T15:46:43Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Reviewed 4 files (InstalledPackages.php, InstalledState.php, ComposerCommand.php, TestInstalledPackages.php). 0 Blocking, 0 Fix-Forward needed, 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/InstalledPackages.php",
+          "src/State/InstalledState.php",
+          "src/State/ComposerCommand.php",
+          "tests/TestSuites/TestInstalledPackages.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:46:43Z",
+          "note": "[documentation-forward] New classes Mistralys\\ComposerSwitcher\\Utils\\InstalledPackages, Mistralys\\ComposerSwitcher\\State\\InstalledState, and Mistralys\\ComposerSwitcher\\State\\ComposerCommand are not yet reflected in docs/agents/project-manifest/api-surface.md or file-tree.md, per AGENTS.md's manifest maintenance rule. Add their public methods (isInstalledFromPath, fromInstalledPackages, toArray/toShellString, etc.) and file paths."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:46:43Z",
+          "note": "All four files are clean, purely-additive, dependency-free where appropriate (ComposerCommand), and correctly model the known-true/known-false/unknown distinction needed for safe planning logic downstream. No architectural or maintainability concerns."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T15:50:20Z",
+      "completed_at": "2026-10-06T15:51:07Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Addressed the code-review's documentation-forward item in full: added ComposerCommand, InstalledState, and InstalledPackages sections to api-surface.md, and their file-tree.md entries (src/State/InstalledState.php, src/State/ComposerCommand.php, src/Utils/InstalledPackages.php, tests/TestSuites/TestInstalledPackages.php). These are purely additive, dependency-free primitives not yet wired into ConfigSwitcher, so no other documentation surface needs updating for this WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T15:51:07Z",
+          "note": "No other documentation observations surfaced during this pass."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T15:51:07Z",
+  "last_updated": "2026-10-06T15:51:07Z"
+}

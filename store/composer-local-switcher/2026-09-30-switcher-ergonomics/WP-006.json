@@ -1,0 +1,227 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Unified Reconciliation",
+  "description": "**Plan Context:** This plan makes the composer-local-switcher's switching mechanism observable and programmatically consumable by replacing prose-only reporting with typed value objects, a single write choke-point, unified reconciliation, a state-description call, and structured exception context, shipped as v3.0.0.\n\n**Description:** Replace the two disagreeing drift-detection mechanisms with a single `reconcile()` — content decides whether to act, modification time decides direction — and reduce `switch_case_PROD_PROD()` to a delegating call.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — new `RECONCILE_TO_MAIN`/`RECONCILE_TO_PROD` constants, new `reconcile()`, rewritten `switch_case_PROD_PROD()`.\n\n**Deliverables:**\n- `reconcile(?string $direction = null, bool $dryRun = false): SwitchOutcome` implementing: clear messages, set the facade's dry-run flag, clear its operation log; add `MESSAGE_DRY_RUN_ACTIVE` when previewing; validate an explicit direction against the two constants (invalid → throw with `ERROR_INVALID_RECONCILE_DIRECTION`); in DEV mode, add `MESSAGE_DEV_MODE_NOT_RECONCILABLE` and return with no operations; run `verify()`, and if in sync add `MESSAGE_ALREADY_IN_SYNC` and return with no operations; otherwise resolve direction from the explicit argument or from `getModifiedDate()` comparison, with an equal-mtime case adding `MESSAGE_RECONCILE_AMBIGUOUS` and performing no write; apply the resolved direction by copying the winning config plus its lock file via `tryCopyTo()`, adding `MESSAGE_BACKED_UP_MAIN_TO_PROD` or `MESSAGE_RESTORED_PROD_TO_MAIN`; restore the facade's previous dry-run flag and return the outcome.\n- `switch_case_PROD_PROD()` reduced to the console line, `MESSAGE_USING_PROD_CONFIG`, and a delegating call into the reconciliation core, with no `filemtime` comparison of its own.\n- `tests/TestSuites/TestReconcile.php` with the eight tests below.\n\n**Estimated Complexity:** High — justified: `reconcile()` is a single method with five distinct outcomes (in-sync no-op, ambiguous no-op, DEV no-op, two directional applies) plus explicit-direction override and dry-run interaction, and splitting the branches across WPs would leave `switch_case_PROD_PROD()` calling a partially built method.\n\n**Rationale:** Reconciliation is made content-first because content is the question a caller actually has (\"do these two files agree?\"), while mtime only answers \"which was touched last\". Keeping mtime as the direction heuristic preserves existing behavior that works, while the new ambiguous outcome surfaces the case the old code silently swallowed.\n\n**Rejected Approaches:**\n- Keep mtime-only (status quo) — rejected because it copies identical files and ignores real drift when mtimes happen to match.\n- Content-only with no automatic direction — rejected because it cannot pick a direction unattended, which breaks `switch-update`.\n- Always prefer prod → main — rejected because it would silently destroy a direct `composer.json` edit the current code preserves.\n\n**Notes:** Depends on WP-001 (`SwitchOutcome`), WP-002 (`FileSystem` for the operation log and dry-run flag), WP-003 (coded messages, including `clearMessages()`, which this WP's `reconcile()` calls as its own first step — see WP-003's Notes), and WP-004 (`verify()`/`VerificationResult`). Must land before WP-006, whose `switchTo()` control-flow change assumes `switch_case_PROD_PROD()` already delegates to `reconcile()`. Note: in this ledger, the draft's WP-003 (Structured Messages) is WP-004, and the draft's WP-004 (verify() returns VerificationResult) is WP-005.\n\n**Code Observations:** `switch_case_PROD_PROD()` (L420–L440) reconciles by `filemtime()` comparison only, copying even when content is identical and doing nothing when mtimes are equal but content differs `[brief]`. `verify()` (L196–L230) is the independent, read-only content-comparison mechanism these two must unify around `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "reconcile() performs no file operation when verify() reports the configs in sync, even when their modification times differ (test_noOperationsWhenInSync).",
+      "met": true
+    },
+    {
+      "criterion": "reconcile() copies prod → main when prod is newer and content differs, and main → prod when main is newer and content differs, with the corresponding lock file following in each direction (test_restoresProdToMainWhenProdNewer, test_backsUpMainToProdWhenMainNewer).",
+      "met": true
+    },
+    {
+      "criterion": "reconcile() performs no write and emits MESSAGE_RECONCILE_AMBIGUOUS when content differs but modification times are equal; supplying an explicit direction resolves the same case with a write (test_ambiguousWhenTimestampsEqual, test_explicitDirectionResolvesAmbiguity).",
+      "met": true
+    },
+    {
+      "criterion": "An unknown direction throws ComposerSwitcherException with code 182111 and a context containing the offending value (test_invalidDirectionThrows).",
+      "met": true
+    },
+    {
+      "criterion": "reconcile() in DEV mode performs no write and emits MESSAGE_DEV_MODE_NOT_RECONCILABLE (test_devModeIsNotReconcilable).",
+      "met": true
+    },
+    {
+      "criterion": "switch_case_PROD_PROD() contains no filemtime comparison of its own, and a PROD→PROD switch produces file effects identical to a direct reconcile() call from the same starting state (test_prodToProdSwitchMatchesReconcile).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:10:30Z",
+      "completed_at": "2026-09-30T14:16:51Z",
+      "duration_ms": 381000,
+      "summary": [
+        "Replaced the two disagreeing drift-detection mechanisms (verify()'s content diff and switch_case_PROD_PROD()'s filemtime comparison) with a single content-first reconcile() core (reconcileCore()), and reduced switch_case_PROD_PROD() to a delegating call into that same core. Added ERROR_INVALID_RECONCILE_DIRECTION plus a minimal exception context mechanism needed by this WP's own throw site."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "src/ComposerSwitcherException.php",
+          "tests/TestSuites/TestReconcile.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 82,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:16:51Z",
+          "note": "Added a minimal setContext()/getContext()/getContextValue() + $context property to ComposerSwitcherException now, ahead of WP-008, because WP-006's own acceptance criterion (test_invalidDirectionThrows) requires the ERROR_INVALID_RECONCILE_DIRECTION throw to carry a context with the offending value. Only the KEY_DIRECTION constant needed for this throw site was added; the fuller KEY_* set and wiring at other throw sites is left to WP-008.",
+          "loc": "src/ComposerSwitcherException.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:16:51Z",
+          "note": "reconcile() calls clearMessages() then delegates to a private reconcileCore() that does not clear messages itself. switch_case_PROD_PROD() calls reconcileCore() directly so the just-added MESSAGE_USING_PROD_CONFIG survives, while sharing all branching/write logic with reconcile() -- this is what makes test_prodToProdSwitchMatchesReconcile's identical-file-effects requirement hold structurally.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "convention",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:16:51Z",
+          "note": "tests/TestSuites/TestSwitching.php::test_tryCopyToCreatesMissingTarget relied on the old mtime-only switch_case_PROD_PROD() behavior (touch() alone triggered a copy even with identical content). Updated it to also change composer.json content before touching, matching the new content-first reconcile() semantics.",
+          "loc": "tests/TestSuites/TestSwitching.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:16:51Z",
+          "note": "reconcile()/reconcileCore() use getStatus()->getMode() ?? MODE_PROD as the SwitchOutcome's mode field. WP-007's SwitchOutcome-returning switchTo() should confirm this convention (falling back to MODE_PROD when status is INITIAL) reads naturally alongside its own outcome construction.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:17:24Z",
+      "completed_at": "2026-09-30T14:22:07Z",
+      "duration_ms": 283000,
+      "summary": [
+        "All 6 acceptance criteria verified against the 8 tests in tests/TestSuites/TestReconcile.php (8/8 pass). Full regression clean: composer test 82/82 (305 assertions), composer test-integration 55/55 (292 assertions), composer analyze (PHPStan) no errors, php -l clean. Manually verified dry-run and missing-file edge cases beyond the coded test suite; both behave correctly (no write during dry-run; typed exception on missing prod file) though untested by the suite itself."
+      ],
+      "metrics": {
+        "tests_passed": 145,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:22:07Z",
+          "note": "No AC-blocking issues found. Build, AC verification, regression, and edge-case layers all clean or note-only (see incremental observations)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:23:00Z",
+      "completed_at": "2026-09-30T14:24:11Z",
+      "duration_ms": 71000,
+      "summary": [
+        "Reviewed the unified reconciliation implementation: reconcile()/reconcileCore()/resolveReconcileDirection()/requireValidReconcileDirection()/finishReconcile() in src/ConfigSwitcher.php, the minimal exception-context mechanism added to src/ComposerSwitcherException.php, and the two touched test files (new tests/TestSuites/TestReconcile.php with 8 tests, and TestSwitching.php's updated test_tryCopyToCreatesMissingTarget). 0 Blocking, 0 Fix-Forward needed, 0 Documentation-Forward. composer analyze: 0 errors. composer test: 82/82 passing (1 pre-existing unrelated warning). Confirmed via grep that no filemtime() calls remain anywhere in ConfigSwitcher.php. The reconcileCore()/reconcile()/switch_case_PROD_PROD() split is an elegant, well-reasoned solution to guaranteeing behavioral parity between the two call paths, verified structurally by test_prodToProdSwitchMatchesReconcile's two-independent-switchers comparison. All six ACs verified against verbatim criteria text. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "src/ComposerSwitcherException.php",
+          "tests/TestSuites/TestReconcile.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:24:11Z",
+          "note": "Agreeing with the carried-forward, non-blocking observations from Developer/QA: (1) a dedicated dry-run test in TestReconcile.php would close a real coverage gap, and (2) reconcile()'s uncoded exception path on a missing prod config file is a good candidate for WP-008's exception-context work to pick up, since it is not currently listed in that WP's throw-site inventory."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:24:29Z",
+      "completed_at": "2026-09-30T14:28:06Z",
+      "duration_ms": 217000,
+      "summary": [
+        "Updated all documentation surfaces to reflect the unified content-first reconcile() workflow: api-surface.md now documents reconcile(), the RECONCILE_TO_MAIN/RECONCILE_TO_PROD constants, ERROR_INVALID_RECONCILE_DIRECTION, the new exception context mechanism (setContext/getContext/getContextValue/KEY_DIRECTION), and full SwitchOutcome/FileOperation class entries (now publicly reachable via reconcile()'s return type). data-flows.md's PROD-to-PROD reconciliation flow was rewritten to describe the content-decides-whether/mtime-decides-direction logic including the in-sync, DEV-mode, ambiguous, and dry-run branches, replacing the stale mtime-only description of the old mechanism this WP removed. constraints.md's error-code range note and exception-context line were corrected. README.md's \"Update current configuration\" section was reworded away from its mtime-only framing, and a new \"Reconciling PROD configuration drift\" section documents reconcile() for programmatic use, mirroring the existing verify() precedent."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-30T14:28:06Z",
+          "note": "api-surface.md was missing reconcile(), RECONCILE_TO_MAIN/RECONCILE_TO_PROD, ERROR_INVALID_RECONCILE_DIRECTION, the exception context mechanism, and full SwitchOutcome/FileOperation entries. Fixed.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-09-30T14:28:06Z",
+          "note": "data-flows.md section 4 described the exact stale filemtime-only mechanism this WP removed. Rewritten to match reconcileCore().",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:28:06Z",
+          "note": "constraints.md's error-code range note was stale (182111 and 182210-182213 now implemented). Corrected and documented the new exception context accessors.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "high",
+          "timestamp": "2026-09-30T14:28:06Z",
+          "note": "README.md had no programmatic documentation of reconcile() despite verify() having a precedent \"programmatic use\" section. Added.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T14:28:06Z",
+  "last_updated": "2026-09-30T14:28:06Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-09-30T14:16:51Z",
+      "notes": [
+        "reconcile()/reconcileCore() only add the KEY_DIRECTION context constant and a minimal setContext()/getContext()/getContextValue() to ComposerSwitcherException — WP-008 (Exception Context Payload) still needs to add the remaining KEY_* constants (KEY_FILE_PATH, KEY_TARGET_PATH, KEY_MODE, KEY_EXPECTED, KEY_ACTUAL, KEY_PACKAGE_NAME) and wire context into the other throw sites listed in its spec. switch_case_PROD_PROD() now delegates to a private reconcileCore() (shared with public reconcile()) that does not clear messages, preserving MESSAGE_USING_PROD_CONFIG. Updated tests/TestSuites/TestSwitching.php::test_tryCopyToCreatesMissingTarget, which previously relied on the old mtime-only behavior and would have failed under the new content-first semantics."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-30T14:22:07Z",
+      "notes": [
+        "\"reconcile() is content-first (verify()) and mtime-direction as spec'd; switch_case_PROD_PROD() delegates into the shared reconcileCore(). Two note-worthy but non-blocking gaps for future WPs: (1) no dedicated dry-run test exists in TestReconcile.php despite dry-run behaving correctly — consider adding one; (2) reconcile() throws an uncoded ComposerSwitcherException when the prod config file is missing (via requireModifiedDate()) — WP-008 (Exception Context Payload) may want to fold this throw site into its KEY_* context work since it isn't currently listed.\""
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-30T14:24:11Z",
+      "notes": [
+        "All six ACs verified against verbatim criteria text and confirmed met, including a direct grep confirming zero remaining filemtime() calls in ConfigSwitcher.php. No blocking issues, no fix-forward edits needed, no documentation-forward items. Flag for WP-008: the missing-prod-file throw site inside resolveReconcileDirection() (via requireModifiedDate()) is uncoded and worth including in that WP's exception-context sweep even though it isn't explicitly named in WP-008's current spec."
+      ]
+    }
+  ]
+}

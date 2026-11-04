@@ -1,0 +1,160 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Guard 2 scoped to repositories",
+  "description": "**Plan Context:** This rework closes every actionable item from the switcher-ergonomics v3.0.0 synthesis and the carried-forward deferrals that fit a rework, so `composer-local-switcher`'s reconcile path, I/O facade, test runner, pre-commit hook and test harness all stop throwing, warning or leaving coverage gaps where they used to.\n\n**Description:** Scope the pre-commit hook's Guard 2 to the staged `composer.json`'s `repositories` key via a fail-safe PHP JSON parse, matching what the hook's own header comment and the README already claim, with a grep fallback that never fails open.\n\n**Scope:**\n- `resources/git-hooks/pre-commit`\n- `tests/IntegrationSuites/TestGitHooks.php`\n\n**Deliverables:**\n- Guard 2 rewritten to pipe the staged `composer.json` into `php -r`, which decodes the JSON, iterates `repositories` in list or keyed-object form, skips non-array entries (e.g. `\"packagist.org\": false`), and exits with one of three dedicated statuses (none colliding with `0`, `1`, `2`, `127` or `255`) — \"path repository found\", \"none found\", \"undecodable input\" — defined as named variables at the top of the hook; every outcome other than \"none found\" falls back to the existing file-wide grep, and the header comment and blocking message are updated to describe the scoped check and its fallback.\n- `tests/IntegrationSuites/TestGitHooks.php::createPhpOnlyPathDirectory()` generalised into `createRestrictedPathDirectory(string ...$binaries)`, with `test_skipsWhenGitUnavailable()` updated to call it with `'php'`.\n- `test_guard2MatchesTypePathOutsideRepositories()` renamed to `test_guard2IgnoresTypePathOutsideRepositories()` with its assertion inverted to exit code `0`, plus new tests for object-form path repositories, non-array-entry skipping, invalid-JSON fallback, PHP-unavailable fallback, and PHP-crash fallback.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The hook's own header comment and `README.md` already promise repositories-key scoping, and the mismatch is user-facing — a legitimate `\"type\": \"path\"` under `extra` currently blocks a commit it should not. The fix is scoped to one guard rather than the guard-registry reshape a prior insight suggested, because that reshape is a Node.js cross-platform pattern with no named consumer in a two-guard bash hook.\n\n**Rejected Approaches:** (a) A pure-bash/`sed` structural parse — cannot parse JSON reliably. (b) Require `jq` — adds a dependency consumer machines often lack. (c) A full guard-registry reshape (insight `2cd87f16-…`) — speculative for two guards; its cross-platform motivation targets Node.js hooks, not this bash hook.\n\n**Notes:** The plan's Constraints section requires a `security-audit` stage for this WP: the hook runs PHP over staged repository content, and failing open would let local path repositories be committed — flag this explicitly for the Pipeline Configurator. `test_guard2FallsBackWhenPhpCheckCrashes` and the restricted-`PATH` tests are expected to skip with a named reason, not fail, when `bash`/`git`/`grep` cannot be resolved on the host; this skip is tolerated by WP-009's gate.\n\n**Code Observations:** `resources/git-hooks/pre-commit` L41–L58 — Guard 2 runs a file-wide `grep -qE '\"type\"\\s*:\\s*\"path\"'` against the whole staged `composer.json`, contradicting its own header comment (L3–L6) and `README.md` L606–L610, both of which claim repositories-key scoping [brief]. External fact verified by the Planner: PHP exits `255` on a fatal/parse error, and a missing binary under `env`/`command` gives `127`, so Guard 2's dedicated codes must avoid `0`, `1`, `127` and `255` [brief]. `tests/IntegrationSuites/TestGitHooks.php` L160–L188 pins the current file-wide match as a characterisation test naming the expected change point; L205–L240/L284 `createPhpOnlyPathDirectory()` hard-codes one binary, hence the generalisation [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Guard 2 passes a staged composer.json whose only \"type\": \"path\" sits outside repositories, blocks one with a path repository in list or keyed-object form, and evaluates a repositories object containing a non-array entry without a PHP error — passing when no other entry is a path repository, blocking when one is.",
+      "met": true
+    },
+    {
+      "criterion": "Guard 2 uses dedicated PHP exit codes outside 0, 1, 2, 127 and 255, passes only on the \"none found\" code, and falls back to the grep check (blocking) when the staged file is not valid JSON or when php is not on PATH.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:05:54Z",
+      "completed_at": "2026-10-01T09:12:41Z",
+      "duration_ms": 407000,
+      "summary": [
+        "Rewrote Guard 2 in resources/git-hooks/pre-commit to scope its path-repository check to the staged composer.json's repositories key via a fail-safe php -r JSON parse: it handles list and keyed-object repositories forms, skips non-array entries (e.g. \"packagist.org\": false) without erroring, and exits with one of three dedicated codes (3=found, 4=none found, 5=undecodable) passed into the PHP snippet via env vars read back with getenv() rather than duplicated literals. Every outcome other than \"none found\" (confirmed found, undecodable JSON, missing php [exit 127], or a php crash [exit 255]) falls back to the pre-existing file-wide grep, which never fails open. Generalized TestGitHooks.php's createPhpOnlyPathDirectory() into createRestrictedPathDirectory(string ...$binaries), renamed and inverted test_guard2MatchesTypePathOutsideRepositories() into test_guard2IgnoresTypePathOutsideRepositories(), and added five new tests covering keyed-object-form blocking, non-array-entry skipping (both with and without a co-located path repository), invalid-JSON fallback, php-unavailable fallback, and php-crash fallback. Updated the hook's header comment, blocking message, README.md, and manifest docs (file-tree.md) to describe the scoped check and its fallback."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "resources/git-hooks/pre-commit",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "README.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 186,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:12:41Z",
+          "note": "### Implementation Summary\nGuard 2 was rewritten from a file-wide grep match into a scoped check: the staged composer.json is piped into `php -r`, which json_decode()s it, looks only inside the `repositories` key (list or keyed-object form), skips non-array entries without erroring, and exits with one of three dedicated codes communicated back to bash via getenv()-read environment variables rather than duplicated magic numbers. Only a confident \"none found\" result passes directly; every other outcome (found, undecodable JSON, missing php, or a php crash) falls back to the original file-wide grep, which still blocks fail-safe. The header comment, blocking message, README, and file-tree.md were updated to match.\n\n### Verification Summary\n- Tests run: composer test (full Tier 1 suite), composer test-integration (full Tier 2 suite, includes the rewritten TestGitHooks.php), php vendor/bin/phpunit --filter TestGitHooks, plus manual end-to-end verification of the hook script directly in a scratch git repo for all six Guard 2 branches (list-form block, extra-only pass, no-repositories pass, invalid-JSON fallback-block, php-unavailable fallback-block, php-crash fallback-block)\n- Static analysis run: composer analyze (PHPStan) — only applies to PHP; the hook itself is bash with an embedded PHP snippet, verified via `bash -n` and the manual runs above\n- Result: PASS — 124 Tier 1 tests green, 62 Tier 2 tests green, zero PHPStan errors\n\n### Code Insights\n#### Implementation Decisions\n- [medium] resources/git-hooks/pre-commit: the three GUARD2_STATUS_* exit codes are passed into the php -r invocation as per-command environment variables and read back via getenv(), rather than hard-coding the same literal integers a second time inside the embedded PHP source — keeps the bash constants as the single source of truth.\n\n#### Follow-Up Items\nNone beyond the decision above — no additional code smells, debt, or convention issues surfaced in the touched files.",
+          "loc": "resources/git-hooks/pre-commit"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:28:09Z",
+      "completed_at": "2026-10-01T09:31:35Z",
+      "duration_ms": 206000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build: composer test (Tier 1, 124/124, 530 assertions), composer analyze (PHPStan, 0 errors), and `bash -n` on resources/git-hooks/pre-commit all clean. AC verification: both ACs confirmed against the rewritten Guard 2 (php -r JSON parse scoped to the repositories key, three dedicated exit codes 3/4/5 outside 0/1/2/127/255, fallback to the file-wide grep on anything other than the confident NONE_FOUND result). Targeted test suite TestGitHooks.php (13/13) directly exercises every AC-specified scenario: type:path outside repositories passes, list-form and keyed-object-form path repositories block, a non-array repositories entry is skipped without error (both with and without a co-located path repository), and invalid JSON / missing php / a crashing php all fall back to grep and block. Regression: composer test-integration (Tier 2, real git+composer binaries) passes 64/64, 346 assertions, no regressions. Edge-case stress test via a manual disposable scratch git repo (not part of the permanent suite): confirmed a scalar `repositories` value is treated as none-found, an empty composer.json falls back to grep safely with no match, and malformed JSON (trailing commas) that still contains a real path-repository string correctly falls back to grep and blocks — the fail-safe guarantee holds beyond the single fixture already in the permanent suite. Given the security-sensitive nature of this WP (a pre-commit hook guarding against committing local path repositories), I specifically probed for any fail-open condition and found none: every non-confident outcome blocks via the grep fallback."
+      ],
+      "metrics": {
+        "tests_passed": 124,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:31:35Z",
+          "note": "No observations beyond what is already captured in prior observation entries for this WP -- the Guard 2 rewrite is correct, fail-safe, and well-tested. Flagging for the Security Auditor's attention per this WP's active security-audit stage: the fail-open probes I ran (scalar repositories value, empty file, malformed-but-matching JSON) all resolved safely, but a dedicated security review of the php -r invocation (e.g. whether staged file content could ever influence the php process beyond stdin/json_decode) would still be valuable given this hook executes PHP over untrusted staged content."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:59:12Z",
+      "completed_at": "2026-10-01T10:00:12Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Audited 2 files (resources/git-hooks/pre-commit, tests/IntegrationSuites/TestGitHooks.php) across all 14 audit areas. The rewritten Guard 2 pipes staged composer.json content to `php -r` exclusively via STDIN/json_decode — never interpolated into the PHP source string or any shell command — closing off code/command injection (A03, A08). The design is confirmed fail-safe: every non-confident outcome (path found, undecodable JSON, missing php [127], php crash [255]) falls back to the pre-existing file-wide grep, which still blocks; only the single confident NONE_FOUND code (4) passes directly (A04). No hardcoded secrets, no new dependencies, no auth/authz surface, no SSRF, no PII handling in scope. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "resources/git-hooks/pre-commit",
+          "tests/IntegrationSuites/TestGitHooks.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T10:00:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (OWASP A01–A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns); no Critical, High, or Medium issues identified. Two Low non-blocking observations recorded via ledger_add_observation: (1) posture confirmation that staged JSON reaches php -r only via STDIN, never string-interpolated — no injection path; (2) hardening note that stderr is suppressed on the php -r crash path, reducing operator diagnosability of fallback triggers without weakening the fail-safe guarantee."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-01T10:00:27Z",
+      "completed_at": "2026-10-01T10:01:27Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Reviewed 2 files (resources/git-hooks/pre-commit, tests/IntegrationSuites/TestGitHooks.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Guard 2's php -r JSON-parse rewrite correctly scopes the path-repository check to the staged composer.json's repositories key (list and keyed-object form), skips non-array entries without erroring, uses three dedicated exit codes (3/4/5) outside the reserved set (0/1/2/127/255) passed via env vars and read back with getenv() rather than duplicated literals, and falls back to the pre-existing file-wide grep (which still blocks) on every outcome other than a confident NONE_FOUND. Verified the bash control flow directly: GUARD2_PHP_EXIT correctly captures the php -r pipeline's exit status (last stage of the pipe), stderr is suppressed only on the php invocation (not on the grep fallback), and GUARD2_SHOULD_BLOCK's branching matches the documented contract. The test suite generalises createPhpOnlyPathDirectory() into createRestrictedPathDirectory(string ...$binaries), correctly inverts test_guard2MatchesTypePathOutsideRepositories() into test_guard2IgnoresTypePathOutsideRepositories(), and adds the full set of required new coverage (keyed-object blocking, non-array-entry skip with/without a co-located path repository, invalid-JSON fallback, php-unavailable fallback, php-crash fallback). README.md and file-tree.md were updated consistently with the new scoped-check behavior. No discrepancies between code, tests, and documentation were found."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "resources/git-hooks/pre-commit",
+          "tests/IntegrationSuites/TestGitHooks.php",
+          "README.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T10:01:27Z",
+          "note": "No Blocking or Fix-Forward findings — the hook's bash control flow (pipeline exit-code capture via the trailing echo $? pattern, env-var-mediated exit codes, fail-safe fallback branching) was traced line-by-line and matches the documented contract exactly. No documentation gaps found: README.md and file-tree.md already accurately describe the repositories-key scoping and fallback behavior."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-01T10:03:14Z",
+      "completed_at": "2026-10-01T10:03:57Z",
+      "duration_ms": 43000,
+      "summary": [
+        "No documentation changes needed. Independently verified README.md's Git hooks section, docs/agents/project-manifest/file-tree.md, and the pre-commit hook's own header comment against the rewritten Guard 2 implementation (repositories-key scoping, list/keyed-object form, non-array-entry skipping, dedicated exit codes 3/4/5, grep fallback that never fails open). All were already updated correctly by the implementation pass and confirmed by code review with zero documentation-forward items. Also verified the test file's renamed test (test_guard2IgnoresTypePathOutsideRepositories) and generalized helper (createRestrictedPathDirectory) match the documented behavior. No gaps found."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T10:03:57Z",
+          "note": "No documentation observations — README.md, file-tree.md, the hook header comment, and TestGitHooks.php were all independently cross-checked against the rewritten Guard 2 implementation and found accurate and current."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-01T10:03:57Z",
+  "last_updated": "2026-10-01T10:03:57Z"
+}

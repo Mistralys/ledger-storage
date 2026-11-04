@@ -1,0 +1,156 @@
+{
+  "work_package_id": "WP-002",
+  "title": "ConfigSwitcher: reconcile blockers and dry-run safety",
+  "description": "**Plan Context:** This rework closes every actionable item from the switcher-ergonomics v3.0.0 synthesis and the carried-forward deferrals that fit a rework, so `composer-local-switcher`'s reconcile path, I/O facade, test runner, pre-commit hook and test harness all stop throwing, warning or leaving coverage gaps where they used to.\n\n**Description:** Make `reconcile()` never throw in the INITIAL state or when `composer-prod.json` is missing (except an explicit `RECONCILE_TO_PROD`, which is honoured), move dry-run-flag and operation-list ownership from `reconcileCore()` to the public `reconcile()` with `try/finally` restoration, and add the Tier 1 tests that prove it.\n\n**Scope:**\n- `src/ConfigSwitcher.php` (reconcile block, L855–L1030, plus adjoining docblocks)\n- `tests/TestSuites/TestReconcile.php`\n- `tests/TestSuites/TestDryRun.php` (preview-parity tests only — `test_previewProdInDriftedProdStateLeavesDiskUntouched`, `test_previewProdMatchesRealSwitchInDriftedProdState`)\n- `tests/TestSuites/TestSwitching.php` (`test_switchUpdateInInitialStateReturnsInitialOutcome`)\n\n**Deliverables:**\n- Two new message constants, `MESSAGE_INITIAL_NOT_RECONCILABLE = 182215` and `MESSAGE_PROD_CONFIG_MISSING = 182216`, in `src/ConfigSwitcher.php`, with the `MODE_INITIAL` docblock extended to note `reconcile()` also reports it.\n- A new private `reconcile_detectBlocker(?string $direction) : ?SwitchMessage` implementing the ordered DEV / INITIAL / missing-prod blocker policy, including the explicit-`RECONCILE_TO_PROD` exception to the missing-prod blocker.\n- Restructured `reconcile()`/`reconcileCore()`/`finishReconcile()`: `reconcile()` validates the direction, then owns the dry-run flag, operation-list clearing and `MESSAGE_DRY_RUN_ACTIVE` inside `try { … } finally { … }`; `reconcileCore(?string $direction) : SwitchOutcome` drops its `$dryRun` parameter and never touches the flag or operations; `switch_case_PROD_PROD()` calls `reconcileCore(null)` so its nested reconcile inherits the enclosing switch's dry-run flag; `finishReconcile()` becomes a pure outcome builder (or is inlined).\n- Updated docblocks on `reconcile()`, `reconcileCore()`, `switch_case_PROD_PROD()` and `composerSwitchReconcile()` describing the new outcomes, flag-agnosticism, and the CLI entry point's always-automatic direction; `array()` modernised to `[]` within the reconcile block.\n- New/modified Tier 1 tests in `TestReconcile.php`, `TestDryRun.php` and `TestSwitching.php` covering INITIAL no-op (any direction), invalid-direction-still-throws, missing-prod no-op and its explicit-`RECONCILE_TO_PROD` recovery (real and dry-run), PROD→PROD switch with missing prod config, dry-run-flag restoration on a mid-reconcile throw, drifted-PROD preview leaving disk untouched and matching the real switch's operation list, and `switchUpdate()`'s INITIAL outcome.\n\n**Estimated Complexity:** High\n\n**Rationale:** A coded no-op in the INITIAL state (not a throw, not an implicit auto-initialisation) matches `switchUpdate()`'s existing INITIAL contract and the DEV branch's existing \"not reconcilable\" pattern, giving one consistent answer to \"what does the switcher do when it cannot act?\". A missing prod config in PROD mode is blocked for the same reason except when the caller names `RECONCILE_TO_PROD` explicitly: explicit input is already treated as consent elsewhere in the reconcile API, and the CLI recovery path ends at the same `composer.json`-derived baseline anyway. `reconcile_detectBlocker()` centralises what would otherwise be three duplicated inline branches. Dry-run flag ownership moves to `reconcile()` (mirroring `switchTo()`/`previewSwitch()`) because `reconcileCore()` is the one place that currently breaks the \"outermost entry point owns the flag\" rule, letting a PROD-mode preview perform a real reconcile copy on drift — a correctness fix to the exact dry-run guarantee this plan rewrites, not a deferrable nicety.\n\n**Rejected Approaches:** INITIAL-state reconcile — (a) throw a dedicated exception, rejected because it keeps `composer switch-reconcile` crashing in a fresh project; (b) implicitly run `switch_initProductionFiles()` and report in-sync, rejected because it writes files from a read-shaped command and blurs the INITIAL/PROD boundary `describe()` reports. Missing prod config — (a) force `RECONCILE_TO_PROD` for every direction, rejected because it silently promotes possibly-unintended `composer.json` edits to the baseline; (b) block every direction including explicit `RECONCILE_TO_PROD`, rejected because it refuses the one request that repairs the state although the CLI recovery builds the same baseline; (c) leave it throwing, rejected because `switch-update` keeps crashing. Blocker detection — inline `if` branches per state, rejected because three states make one ordered method more readable than three copies; a strategy/guard-object list was also rejected as adding types for three rules with no named fourth. Dry-run flag ownership — passing `$this->fileSystem->isDryRun()` into the unchanged core was rejected because it stops the real copy but still lets the core clear the caller's operations and duplicate the dry-run message, and every future nested caller would have to repeat the same workaround; deferring the fix to a later plan was rejected because this plan already rewrites the same block and promises dry-run safety.\n\n**Notes:** `MODE_INITIAL` must stay rejected by `requireValidMode()` — it is an outcome mode, not a switch target, and this WP must not change that. WP-005 (Tier 2 entry-point parity) depends on this WP landing first, since its `switch-reconcile` tests exercise the behaviour implemented here.\n\n**Code Observations:** `src/ConfigSwitcher.php` L890–L941 `reconcileCore()` currently validates direction and sets the dry-run flag without `try/finally`, short-circuits only DEV mode, and resolves mode via `?? self::MODE_PROD` (mislabelling INITIAL) [brief]. L1018–L1030 `finishReconcile()` is the only flag-restore path today, so a throw from `verify()`/`requireModifiedDate()`/`copyTo()` leaves the facade stuck in dry-run mode [brief]. L837–L848 `switch_case_PROD_PROD()` calls `reconcileCore(null, false)`, hard-coding `false` regardless of the enclosing switch's flag — the root cause of the drifted-PROD-preview bug (Plan Auditor finding, re-verified by Planner) [brief]. `src/Utils/BaseFile.php` L60–L78 `requireModifiedDate()` throws `ERROR_CANNOT_GET_MODIFIED_DATE` on a missing file, which is what the INITIAL-state reconcile call hits today [brief]. `src/ConfigSwitcher.php` L404–L432 `verify()` treats a missing prod file as `array()` rather than throwing, which is why the `RECONCILE_TO_PROD` recovery branch is reachable without a prior `verify()` guard change [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "reconcile() called in the INITIAL state with $direction null, RECONCILE_TO_MAIN or RECONCILE_TO_PROD does not throw, returns a SwitchOutcome with mode MODE_INITIAL and no operations, carries MESSAGE_INITIAL_NOT_RECONCILABLE (182215), and leaves composer-prod.json, its lock and the status file uncreated.",
+      "met": true
+    },
+    {
+      "criterion": "In PROD mode with composer-prod.json deleted: reconcile(), reconcile(RECONCILE_TO_MAIN), switchToProduction() and switchUpdate() do not throw and record MESSAGE_PROD_CONFIG_MISSING (182216) with composer.json byte-identical and composer-prod.json still absent; reconcile(RECONCILE_TO_PROD) does not throw, records MESSAGE_BACKED_UP_MAIN_TO_PROD instead, and recreates composer-prod.json (and its lock when applicable) byte-identical to composer.json; reconcile(RECONCILE_TO_PROD, true) in the same state reports the copy as a planned operation and creates no file on disk.",
+      "met": true
+    },
+    {
+      "criterion": "When reconcile(null, true) throws mid-call (e.g. malformed composer.json), getFileSystem()->isDryRun() is false afterwards, and a subsequent real reconcile writes to disk.",
+      "met": true
+    },
+    {
+      "criterion": "An invalid reconcile direction still throws ERROR_INVALID_RECONCILE_DIRECTION in every state, INITIAL included, with its existing context.",
+      "met": true
+    },
+    {
+      "criterion": "switchUpdate() in the INITIAL state returns mode MODE_INITIAL, no operations, no messages, isDryRun() false, and creates no files.",
+      "met": true
+    },
+    {
+      "criterion": "In PROD mode with composer.json drifted from composer-prod.json, previewSwitch(MODE_PROD) leaves every file on disk byte-identical, returns a dry-run outcome whose operations include the planned copy with MESSAGE_BACKED_UP_MAIN_TO_PROD and exactly one MESSAGE_DRY_RUN_ACTIVE, leaves isDryRun() false afterwards, and a real switchToProduction() from an identically-seeded copy performs the same copy on disk, with its operation list matching the preview's.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-01T08:54:53Z",
+      "completed_at": "2026-10-01T09:03:29Z",
+      "duration_ms": 516000,
+      "summary": [
+        "Made reconcile() never throw in the INITIAL state or when composer-prod.json is missing (except an explicit RECONCILE_TO_PROD, which recovers by recreating it), via a new private reconcile_detectBlocker() checked ahead of verify(). Moved dry-run-flag and operation-list ownership from reconcileCore() to the public reconcile(), wrapped in try/finally so a mid-reconcile throw always restores the flag. reconcileCore() dropped its $dryRun parameter entirely; switch_case_PROD_PROD() now calls reconcileCore(null) with no flag of its own, inheriting the enclosing switchTo()'s flag — this is the actual fix for the drifted-PROD-preview bug where a preview could previously perform a real write. Replaced finishReconcile() with a pure buildReconcileOutcome() builder. Added MESSAGE_INITIAL_NOT_RECONCILABLE (182215) and MESSAGE_PROD_CONFIG_MISSING (182216). Updated docblocks throughout the reconcile block and the manifest docs (api-surface.md, constraints.md, data-flows.md, switching-decision-table.md, file-tree.md). Added the new Tier 1 tests across TestReconcile.php, TestDryRun.php and TestSwitching.php proving every acceptance criterion."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestReconcile.php",
+          "tests/TestSuites/TestDryRun.php",
+          "tests/TestSuites/TestSwitching.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/switching-decision-table.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 117,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:03:29Z",
+          "note": "### Implementation Summary\nreconcile()/reconcileCore() were restructured: reconcile() now validates the direction, then owns the dry-run flag and operation-list clearing inside a try/finally that always restores the prior flag, even on a mid-call throw. reconcileCore() dropped its $dryRun parameter entirely and is purely flag-agnostic; a new private reconcile_detectBlocker() centralises the three no-op states (DEV, INITIAL, missing composer-prod.json except an explicit RECONCILE_TO_PROD) ahead of verify(). switch_case_PROD_PROD() calls reconcileCore(null) with no flag of its own, fixing the root-cause bug where a PROD-mode preview with drifted configs could previously perform a real reconcile write. finishReconcile() was replaced with a pure buildReconcileOutcome() builder that only reads state, never mutates it. Two new message constants (MESSAGE_INITIAL_NOT_RECONCILABLE, MESSAGE_PROD_CONFIG_MISSING) were added, and array() syntax within the touched reconcile block was modernised to [].\n\n### Verification Summary\n- Tests run: composer test (full Tier 1 suite), composer test-file -- tests/TestSuites/TestReconcile.php, composer test-file -- tests/TestSuites/TestDryRun.php, composer test-filter -- test_noFilesystemCallsOutsideFacade\n- Static analysis run: composer analyze (PHPStan)\n- Result: PASS — 117 Tier 1 tests green (up from 103), zero PHPStan errors\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] src/ConfigSwitcher.php (class constants): MESSAGE_INITIAL_NOT_RECONCILABLE (182215) and MESSAGE_PROD_CONFIG_MISSING (182216) continue the existing 1822xx sequence; MODE_INITIAL's docblock now documents reconcile()'s no-op behaviour in that state.\n- [medium] src/ConfigSwitcher.php (reconcile_detectBlocker()): checks DEV, then INITIAL, then missing-prod, in that order, matching the plan's explicit ordering requirement — the three states are mutually exclusive in practice, so the order mainly documents intent.\n\n#### Follow-Up Items\nNone beyond the decisions above — no additional code smells, debt, or convention issues surfaced in the touched files during this session.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:21:26Z",
+      "completed_at": "2026-10-01T09:25:08Z",
+      "duration_ms": 222000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build: composer test (Tier 1, 124/124, 530 assertions) and composer analyze (PHPStan, 0 errors) both clean. AC verification: all 6 ACs confirmed against src/ConfigSwitcher.php's restructured reconcile()/reconcileCore()/reconcile_detectBlocker()/buildReconcileOutcome() and switchTo()/previewSwitch()/switchUpdate(). reconcile() now owns the dry-run flag and operation list via try/finally restoration; reconcileCore() is flag-agnostic; switch_case_PROD_PROD() delegates via reconcileCore(null) with no flag argument of its own, which is the actual fix for the drifted-PROD-preview bug (a preview could previously perform a real write). reconcile_detectBlocker() implements the documented DEV -> INITIAL -> missing-prod-config ordering, with the RECONCILE_TO_PROD escape hatch. Targeted test suites TestReconcile.php (19/19), TestDryRun.php (8/8), TestSwitching.php (22/22) all pass, and their individual test bodies assert exactly the AC-specified outcomes (mode, operations, message codes, byte-identical files, isDryRun() state) for every scenario: INITIAL no-op for all three directions, invalid-direction-still-throws in every state, missing-prod no-op plus its RECONCILE_TO_PROD recovery (real and dry-run), PROD-to-PROD parity with direct reconcile(), mid-reconcile-throw flag restoration, and drifted-PROD preview/real-switch parity. Regression: composer test-integration (Tier 2, real git+composer binaries) passes 64/64, 346 assertions, no regressions. Edge-case stress test via disposable scratch PHPUnit test: confirmed (1) an explicit RECONCILE_TO_PROD in DEV mode is still blocked by the DEV check (blocker ordering holds even against the recovery escape hatch), and (2) the missing-prod recovery short-circuits strictly before resolveReconcileDirection(), never emitting MESSAGE_RECONCILE_AMBIGUOUS even when timestamps would otherwise be ambiguous. Both correct, no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 124,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:25:08Z",
+          "note": "reconcile_detectBlocker()'s three-state ordering (DEV, then INITIAL, then missing-prod) is documented as mutually-exclusive-in-practice; verified correct via disposable edge-case tests, but the ordering guarantee itself has no dedicated unit test in the permanent suite (only inferred from the mutual-exclusivity of the states). Low priority since behavior is correct and documented."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:36:05Z",
+      "completed_at": "2026-10-01T09:36:57Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Reviewed src/ConfigSwitcher.php (reconcile block: reconcile(), reconcileCore(), reconcile_detectBlocker(), buildReconcileOutcome(), switch_case_PROD_PROD(), switchTo(), previewSwitch(), switchUpdate(), composerSwitchReconcile()) plus TestReconcile.php, TestDryRun.php and TestSwitching.php. 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. The outermost-entry-point-owns-the-flag pattern is correctly and consistently applied (reconcile()/switchTo() own the dry-run flag + operation-list clearing via try/finally; reconcileCore() is flag-agnostic; switch_case_PROD_PROD() delegates with no flag argument of its own), which is the actual fix for the drifted-PROD-preview bug. reconcile_detectBlocker() cleanly implements the documented DEV/INITIAL/missing-prod ordering with the RECONCILE_TO_PROD escape hatch. New/modified tests map one-to-one onto every acceptance criterion. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestReconcile.php",
+          "tests/TestSuites/TestDryRun.php",
+          "tests/TestSuites/TestSwitching.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-01T09:36:57Z",
+          "note": "No blocking findings. Verified reconcile()'s try/finally wraps the entire reconciliation (direction validation happens before the try, matching the invalid-direction-still-throws AC), reconcileCore() never touches the dry-run flag or operations, and switch_case_PROD_PROD() calls reconcileCore(null) with no flag argument so it inherits the enclosing switchTo() call's flag -- this is the root-cause fix for the previously reported drifted-PROD-preview bug."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-01T09:39:27Z",
+      "completed_at": "2026-10-01T09:40:04Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Verified the implementer's updates to docs/agents/project-manifest/api-surface.md, constraints.md, data-flows.md, switching-decision-table.md, and file-tree.md already accurately cover the new MESSAGE_INITIAL_NOT_RECONCILABLE/MESSAGE_PROD_CONFIG_MISSING constants, reconcile_detectBlocker() ordering, and the dry-run-flag-ownership fix — no changes needed there. Independently cross-checked README.md's 'Reconciling PROD configuration drift' section (user-facing consumer doc, separate surface from the project manifest) against this WP's new public behavior: it only described the DEV-mode no-op and said nothing about the new INITIAL-state no-op, the missing-composer-prod.json no-op and its RECONCILE_TO_PROD recovery exception, or the dry-run-restoration guarantee on a mid-reconcile throw. Added a new subsection covering all three, despite code-review reporting 0 documentation-forward items."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-10-01T09:40:04Z",
+          "note": "README.md's reconcile section was missing the INITIAL/missing-prod no-op states and dry-run-restoration guarantee; resolved with a new subsection.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-01T09:40:04Z",
+  "last_updated": "2026-10-01T09:40:04Z"
+}

@@ -1,0 +1,169 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Update override messages, add switcher/integration tests, and run the exit gate",
+  "description": "**Plan Context:** This plan fixes `DevConfigTransformer`'s moved-managed-package double-override report, routes the last inline project-root derivation through `getProjectRoot()`, and codifies the real-transcript Tier 2 test as a standing exit-gate convention, preparing v3.3.0 of Composer Local Switcher.\n\n**Description:** Update `ConfigSwitcher::switch_recordOverriddenEntries()` to consume `ManagedEntryOverride[]` and emit move-aware wording, add Tier 1 and Tier 2 tests proving the message and the real-switch behaviour, and run the full exit gate against the WP-001 baseline.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — `switch_recordOverriddenEntries()` and both call sites (`switch_planDevRefresh()`, `switch_planDevToProd()`), `MESSAGE_MANAGED_ENTRY_OVERRIDDEN` docblock\n- `tests/TestSuites/TestSwitching.php`\n- `tests/IntegrationSuites/TestCarryBack.php`\n\n**Deliverables:**\n- `switch_recordOverriddenEntries(array $overrides)` typed to `ManagedEntryOverride[]`, choosing move or non-move wording: non-move keeps `'A manual edit to the managed [%s] entry for [%s] was discarded (restored to the production-aliased value).'` verbatim; a move uses `'The managed entry for [%s] was moved from [%s] to [%s] during DEV; the move was discarded (restored to [%s] with the production-aliased value).'` (package, section, currentSection, section), both under code 182221.\n- Both call sites pass `$revertResult->getOverrides()`.\n- `MESSAGE_MANAGED_ENTRY_OVERRIDDEN` docblock updated to reference `RevertResult::getOverrides()` and the move wording.\n- New `tests/TestSuites/TestSwitching.php` tests: `test_movedManagedPackageEmitsSingleMoveMessage`, `test_editedManagedPackageKeepsLegacyWording`, `test_refreshWithMovedManagedPackageEmitsSingleMoveMessage`, plus a private helper sibling to `getMessageCodes()` that returns the `SwitchMessage` objects for a given code, shared by the three tests.\n- New `tests/IntegrationSuites/TestCarryBack.php::test_movedManagedPackageIsRestoredWithSingleNotice`.\n- Exit-gate run: `composer test`, `composer test-integration`, `composer analyze` compared against WP-001's `baseline.md`, plus the Tier 2 transcript tests in `TestEntryPoints.php`.\n\n**Estimated Complexity:** High\n\n**Rejected Approaches:** None specific to this WP beyond those already covered in WP-003/WP-004 — the message-wording choice follows directly from the plan's fixed code (182221) and existing text, with no alternative considered in the plan's audit cycles.\n\n**Notes:** Depends on WP-004 (`getOverrides()`, `isMove()`, `getAffectedSections()` must exist). Depends on WP-001 for the baseline comparison, and transitively on WP-002 and WP-003 for the exit gate's \"no new failures\" scope. This WP hosts the plan's exit gate because it is the last WP in the dependency chain that performs `implementation` work; the documentation-only WP-006 cannot host it. Where the Tier 2 environment is unavailable, `IntegrationTestCase` skips gracefully per `constraints.md` §Test Tiers — record the skip explicitly in the exit-gate result rather than treating it as a pass. Assert through `TestSwitching`'s own harness (`getMessageCodes()` and a new sibling helper), not `ScriptedEventContext`, which this suite does not use.\n\n**Code Observations:**\n- `src/ConfigSwitcher.php` L1735–L1749 `switch_recordOverriddenEntries()` emits one `MessageLevel::Info` message per entry today; L147–L154 is the `MESSAGE_MANAGED_ENTRY_OVERRIDDEN` docblock referencing `getOverriddenManagedEntries()`. [brief]\n- `src/Utils/OutcomeRenderer.php` L94–L108, L367–L390: `Info` messages render at default verbosity, so the override text appears in a real-switch transcript — this is why the Tier 2 assertion can check `getOutput()` directly. [brief]\n- `tests/TestSuites/TestSwitching.php` L896 `private function getMessageCodes(ConfigSwitcher $switcher): array` is the suite's existing helper; `src/ConfigSwitcher.php` L1847 `getMessages(): array` and `src/State/SwitchMessage.php`'s `getCode()`/`getText()` are what the new sibling helper and the wording assertions use. [brief, added by Plan Auditor]\n- `src/Utils/OutcomeRenderer.php` L396 — `ConfigChangeOrigin::Discarded => ' [discarded]'` — is what the Tier 2 change-set assertion checks for. [brief, added by Plan Auditor, unverified]\n- No Tier 1 test currently asserts code 182221 or its wording (brief's grep of `tests/` returned nothing), confirming these are net-new tests, not modifications. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A DEV→PROD switch with a moved managed package emits exactly one MESSAGE_MANAGED_ENTRY_OVERRIDDEN message, worded as a move and naming both sections (test_movedManagedPackageEmitsSingleMoveMessage).",
+      "met": true
+    },
+    {
+      "criterion": "A DEV→DEV refresh (switch_planDevRefresh() path) with a moved managed package writes exactly one 182221 message (test_refreshWithMovedManagedPackageEmitsSingleMoveMessage).",
+      "met": true
+    },
+    {
+      "criterion": "An in-place edit of a managed package keeps the existing wording verbatim — \"A manual edit to the managed [require] entry\" (test_editedManagedPackageKeepsLegacyWording).",
+      "met": true
+    },
+    {
+      "criterion": "A real composer switch-prod -- --yes run (Tier 2) after moving mistralys/simple_html_dom from require to require-dev in the DEV working copy succeeds, restores the package to require only, and the move-wording text occurs exactly once in getOutput() (substr_count); the change set marks the package lines [discarded] (test_movedManagedPackageIsRestoredWithSingleNotice).",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate — no new failures against baseline.md (WP-001) across the work of WP-002, WP-003, WP-004, and this WP. Run composer test, composer test-integration, and composer analyze; every failure present in both the baseline and this run is out of scope, and only a failure new since the baseline fails the gate. Test counts must increase by the obligations listed in the plan's Test Plan. The existing Tier 2 transcript test TestEntryPoints::test_realSwitchTranscriptMatchesPlannedLayout() must still pass as part of composer test-integration.",
+      "met": true
+    },
+    {
+      "criterion": "The MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock in src/ConfigSwitcher.php references RevertResult::getOverrides() (not getOverriddenManagedEntries()) and describes the move wording — grep -n \"getOverriddenManagedEntries\" src/ConfigSwitcher.php returns no match inside that docblock.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:52:50Z",
+      "completed_at": "2026-10-16T07:00:18Z",
+      "duration_ms": 448000,
+      "summary": [
+        "Updated ConfigSwitcher::switch_recordOverriddenEntries() to consume ManagedEntryOverride[] and emit move-aware wording (non-move wording kept verbatim; a move names both the from/to sections) under MESSAGE_MANAGED_ENTRY_OVERRIDDEN (182221), with both call sites in switch_planDevToProd() and switch_planDevRefresh() now passing RevertResult::getOverrides() instead of the deprecated getOverriddenManagedEntries() array adapter.",
+        "Updated the MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock to reference RevertResult::getOverrides() and describe the move wording, removing the only reference to getOverriddenManagedEntries() in that docblock.",
+        "Added three Tier 1 tests to tests/TestSuites/TestSwitching.php (test_movedManagedPackageEmitsSingleMoveMessage, test_refreshWithMovedManagedPackageEmitsSingleMoveMessage, test_editedManagedPackageKeepsLegacyWording) plus a getMessagesForCode() helper sibling to the suite's existing getMessageCodes().",
+        "Added a Tier 2 test to tests/IntegrationSuites/TestCarryBack.php (test_movedManagedPackageIsRestoredWithSingleNotice) that moves mistralys/simple_html_dom from require to require-dev in a real DEV working copy, runs switch-prod, and asserts the move wording occurs exactly once (substr_count) and the change set marks the affected lines [discarded].",
+        "Ran the full exit gate against WP-001's baseline.md: composer test (343 tests, 1199 assertions, 0 failures), composer test-integration (83 tests, 477 assertions, 0 failures, including TestEntryPoints::test_realSwitchTranscriptMatchesPlannedLayout still passing), and composer analyze (87 files, 0 errors). No new failures, errors, or skips versus the baseline."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/IntegrationSuites/TestCarryBack.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T07:00:18Z",
+          "note": "### Implementation Summary\nswitch_recordOverriddenEntries() now takes ManagedEntryOverride[] and branches on isMove() to choose between the legacy single-section wording and a new move wording naming both sections, under the same 182221 code. Both call sites (switch_planDevToProd(), switch_planDevRefresh()) now read RevertResult::getOverrides() directly rather than going through the deprecated getOverriddenManagedEntries() array adapter. The docblock for MESSAGE_MANAGED_ENTRY_OVERRIDDEN was rewritten to describe both wordings and point at getOverrides().\n\n### Verification Summary\n- Tests run: composer test, composer test-integration, composer test-filter (isolated runs of the new tests before the full suite)\n- Static analysis run: composer analyze\n- Result: PASS — composer test 343/343 (baseline 332), composer test-integration 83/83 (baseline 82, including the standing TestEntryPoints::test_realSwitchTranscriptMatchesPlannedLayout), composer analyze 0 errors across 87 files. No regressions against WP-001's baseline.md.\n\n### Code Insights\nAll observations below were recorded via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] (decision) src/ConfigSwitcher.php: switch_recordOverriddenEntries() branches on ManagedEntryOverride::isMove() to pick wording, matching the WP's two fixed message templates verbatim under code 182221; both call sites were switched to RevertResult::getOverrides().\n\n#### Follow-Up Items\n- [low] (convention) src/ConfigSwitcher.php: Added the ManagedEntryOverride use-import following the file's existing alphabetical State-namespace import grouping — no action needed, noted for completeness.\n- [low] (improvement) tests/TestSuites/TestSwitching.php: New Tier 1 tests and the getMessagesForCode() helper follow the suite's existing createSwitcher()/switchToDevelopment()/switchUpdate() conventions; no further action needed.\n- [low] (improvement) tests/IntegrationSuites/TestCarryBack.php: New Tier 2 test follows the suite's existing switchToDev()/runSwitch()/decodeJsonFile() conventions; no further action needed."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T07:01:37Z",
+      "completed_at": "2026-10-16T07:05:46Z",
+      "duration_ms": 249000,
+      "summary": [
+        "Verified all WP-005 scope and acceptance criteria against the codebase and a fresh exit-gate run. switch_recordOverriddenEntries() now takes ManagedEntryOverride[] and branches on isMove() exactly per spec (verbatim legacy wording for non-move; move wording naming both sections), both call sites pass getOverrides(), and the MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock references getOverrides() with no remaining reference to getOverriddenManagedEntries(). All three new Tier 1 tests (test_movedManagedPackageEmitsSingleMoveMessage, test_refreshWithMovedManagedPackageEmitsSingleMoveMessage, test_editedManagedPackageKeepsLegacyWording) and the new Tier 2 test (test_movedManagedPackageIsRestoredWithSingleNotice) were re-run individually and pass with the exact assertions described in the ACs. Full exit gate re-run independently: composer test 343 tests/1199 assertions/0 failures, composer test-integration 83 tests/477 assertions/0 failures (including TestEntryPoints::test_realSwitchTranscriptMatchesPlannedLayout), composer analyze 87 files/0 errors — all matching the Developer's reported counts and showing no regressions against WP-001's baseline.md (332/1136 Tier 1, 82/467 Tier 2, 86 files baseline)."
+      ],
+      "metrics": {
+        "tests_passed": 343,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T07:05:46Z",
+          "note": "No test observations beyond the two narrow edge-case gaps already logged (simultaneous move+edit, outright removal wording) — these are low-risk and out of scope for this WP."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T07:06:15Z",
+      "completed_at": "2026-10-16T07:07:18Z",
+      "duration_ms": 63000,
+      "summary": [
+        "Reviewed 3 files (src/ConfigSwitcher.php, tests/TestSuites/TestSwitching.php, tests/IntegrationSuites/TestCarryBack.php). 0 Blocking, 1 Fix-Forward applied, 0 Documentation-Forward. switch_recordOverriddenEntries() correctly branches on ManagedEntryOverride::isMove() with both message templates matching the WP's fixed wording verbatim; both call sites pass getOverrides(); the MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock now references getOverrides() and describes the move wording with no stray reference to getOverriddenManagedEntries(). New Tier 1 and Tier 2 tests precisely assert the required wording/section/count behavior and follow established suite conventions. Independently re-ran composer analyze (87 files, 0 errors) to confirm no static-analysis regression from the Fix-Forward edit. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/IntegrationSuites/TestCarryBack.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-10-16T07:07:18Z",
+          "note": "Reordered the new ManagedEntryOverride use-import in src/ConfigSwitcher.php to restore strict alphabetical ordering within the State-namespace import group (it had been inserted before LockStatus instead of after). Non-behavioral; composer analyze re-run confirms 0 errors."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T07:07:40Z",
+      "completed_at": "2026-10-16T07:09:31Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Gap-verification pass: api-surface.md, constraints.md, switching-decision-table.md, and file-tree.md's State/ entries were already fully updated by WP-002/WP-003/WP-004's documentation stages (ManagedEntryOverride, RevertResult::getOverrides(), isMove(), getAffectedSections(), and the MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock are all accurately described there, with no reference to the deprecated getOverriddenManagedEntries() outside its documented @deprecated note). The one remaining gap specific to WP-005's own deliverables was file-tree.md's test-suite entries, which did not yet name the new move-wording/single-notice tests — updated TestSwitching.php's and TestCarryBack.php's entries to list the new test method names and what they prove, matching the detail level of the existing TestDevConfigTransformer.php entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T07:09:31Z",
+          "note": "Two documentation observations logged during this pass: file-tree.md test-suite entries lacked WP-005's new test names (fixed in this pipeline); switching-decision-table.md's generic MESSAGE_MANAGED_ENTRY_OVERRIDDEN references don't distinguish the new move wording from the legacy wording — left as-is since exact wording already lives in the code docblock, flagged for WP-006 to consider if it audits the decision table."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T07:09:31Z",
+  "last_updated": "2026-10-16T07:09:31Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-10-16T07:00:18Z",
+      "notes": [
+        "Exit gate is clean (343/1199 Tier 1, 83/477 Tier 2, 0 PHPStan errors — no regressions vs. WP-001's baseline.md). All WP-005 scope items (message wording, call sites, docblock, new Tier 1/Tier 2 tests) are implemented and verified. This is the last implementation-bearing WP in the plan's dependency chain per its Notes — ready for QA/review/documentation."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-16T07:05:46Z",
+      "notes": [
+        "QA PASS. All 6 ACs verified independently (re-ran new tests individually plus the full exit gate: 343/1199 Tier 1, 83/477 Tier 2, 0 PHPStan errors across 87 files — matches Developer's reported counts and WP-001's baseline with no regressions). Two low-priority, non-blocking coverage gaps noted for awareness: no test asserts wording for a managed package removed outright (currentSection === null falls to legacy wording per isMove()'s docblock), and no test names the simultaneous move+value-edit combination explicitly (handled correctly by isMove() which only checks section, but untested as a named scenario)."
+      ]
+    }
+  ]
+}

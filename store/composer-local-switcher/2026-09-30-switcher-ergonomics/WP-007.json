@@ -1,0 +1,210 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Missing-Lock Handling and SwitchOutcome-Returning switchTo()",
+  "description": "**Plan Context:** This plan makes the composer-local-switcher's switching mechanism observable and programmatically consumable by replacing prose-only reporting with typed value objects, a single write choke-point, unified reconciliation, a state-description call, and structured exception context, shipped as v3.0.0.\n\n**Description:** Stop the missing-lock-file case from silently aborting the entire switch, guard the equivalent unconditional lock copy in the DEV→PROD case, and change `switchTo()` and its callers to return `SwitchOutcome`.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — `switch_case_DEV_PROD()`, the missing-lock early return in `switchTo()`, `switchTo()`/`switchToDevelopment()`/`switchToProduction()`/`switchUpdate()` return types.\n- `tests/TestSuites/TestSwitching.php` — two new tests plus updates so existing assertions on files/status/flags still pass with the new return values.\n- `tests/IntegrationSuites/TestVersionOverride.php` — one new Tier 2 recovery test and a docblock rewrite.\n\n**Deliverables:**\n- `switch_case_DEV_PROD()` (L442–L459): copy the PROD lock to main only when it exists; otherwise delete the main lock file (if any) and add `MESSAGE_PROD_LOCK_MISSING`.\n- The early `return` at L318–L327 removed: keep the `MESSAGE_NO_LOCK_FILE_FOUND` warning, then continue into `switch_copyLockFiles()`, `saveState()` and `writeFlagFiles()`.\n- `switchTo()` returns `SwitchOutcome`; `switchToDevelopment()`, `switchToProduction()` and `switchUpdate()` propagate it. `switchUpdate()` in the INITIAL state returns an outcome with mode `initial` and no operations, replacing today's silent no-op.\n- `test_switchWithoutLockFileCompletes` (new) and `test_prodSwitchWithoutProdLockDeletesMainLock` (new) in `TestSwitching.php`.\n- `test_switchProdRecoversAfterRejectedVersion` (new, Tier 2) in `TestVersionOverride.php`, and the `test_malformedVersionFailsComposerUpdate()` docblock rewritten to name this test instead of the plan path.\n\n**Estimated Complexity:** Medium\n\n**Rejected Approaches:** Keeping the early return, or replacing it with a thrown exception — both rejected: the early return contradicts the message it prints (\"run `composer update` after switching\") and leaves a freshly cloned project unable to switch at all, while throwing would turn a recoverable situation (a clone with no lock file yet) into a hard failure.\n\n**Notes:** Depends on WP-006 (Unified Reconciliation — `switch_case_PROD_PROD()` must already delegate to `reconcile()` before this WP's control-flow change), WP-002 (`FileSystem`) and WP-004 (coded messages). `test_switchProdRecoversAfterRejectedVersion` is a Tier 2 test that exercises the full switch pipeline end to end, so it can only be run meaningfully once value objects, the facade, messages, verify() and reconciliation have also landed — the Dependency Sequencer should order this WP's QA stage after those, even though its *scope* is this fix specifically. Removing the early return exposes an unguarded `copyTo()` at L456 that this WP's own `switch_case_DEV_PROD()` guard (deliverable above) must land in the same pass, not after. (In this ledger, the draft's WP-002/003/005 map to ledger WP-002/WP-004/WP-006 respectively.)\n\n**Code Observations:** The missing-lock early return (L318–L327) aborts the entire switch — no config rewrite, no status file, no flag file — while the message it prints says the switch happened `[brief]`. `switch_case_DEV_PROD()` (L456) calls `copyTo()` unconditionally today, which throws `ERROR_CANNOT_COPY_FILE` when the source is missing — this is exactly what the early return currently guards against `[brief]`. A PROD→DEV switch with no DEV lock deletes `composer.lock` (L480–L488), and a failed `composer update` writes none, so the next `switch-prod` hits the missing-lock early return and aborts, leaving the user stuck in DEV `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-004",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Switching with no composer.lock present completes the switch — status file written, flag file written, main config rewritten — and emits MESSAGE_NO_LOCK_FILE_FOUND, instead of aborting (test_switchWithoutLockFileCompletes).",
+      "met": true
+    },
+    {
+      "criterion": "A DEV→PROD switch with no composer-prod.lock removes composer.lock and emits MESSAGE_PROD_LOCK_MISSING instead of throwing (test_prodSwitchWithoutProdLockDeletesMainLock).",
+      "met": true
+    },
+    {
+      "criterion": "After a malformed local-repositories version makes composer update fail in DEV, switch-prod completes and restores the PROD composer.json and composer.lock (test_switchProdRecoversAfterRejectedVersion), and the test_malformedVersionFailsComposerUpdate() docblock names the recovery test rather than a plan document.",
+      "met": true
+    },
+    {
+      "criterion": "switchTo(), switchToDevelopment(), switchToProduction() and switchUpdate() all return SwitchOutcome, and existing file/status/flag assertions in TestSwitching.php still pass unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:28:40Z",
+      "completed_at": "2026-09-30T14:38:12Z",
+      "duration_ms": 572000,
+      "summary": [
+        "Removed the missing-lock-file early return in ConfigSwitcher::switchTo(), guarded the equivalent unconditional PROD-lock copy in switch_case_DEV_PROD(), and changed switchTo()/switchToDevelopment()/switchToProduction()/switchUpdate() to return SwitchOutcome (including an explicit MODE_INITIAL outcome for switchUpdate()'s previously-silent INITIAL-state no-op). Added the two new TestSwitching.php unit tests and the new Tier 2 TestVersionOverride.php recovery test called for by the WP, and updated the project manifest docs to reflect the new return types and the no-longer-reserved MESSAGE_PROD_LOCK_MISSING/MODE_INITIAL constants."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestMessages.php",
+          "tests/IntegrationSuites/TestVersionOverride.php",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 140
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "Added ConfigSwitcher::MODE_INITIAL = 'initial' instead of hardcoding the string in switchUpdate()'s INITIAL-state SwitchOutcome, for consistency with MODE_DEV/MODE_PROD.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "switchTo() now calls fileSystem->clearOperations() at the start of every switch (mirroring reconcileCore()), so the returned SwitchOutcome reports only operations from that specific call, not ones accumulated from a prior switchTo()/reconcile() call on the same instance.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "switch_case_DEV_PROD() and switch_case_PROD_DEV() now guard their respective missing-lock cases symmetrically (delete + warning message instead of an unconditional copyTo() throw) — no further follow-up needed.",
+          "loc": "src/ConfigSwitcher.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "Updated TestMessages::test_missingLockFileMessageCarriesCode() (not in the WP-007 scope table) because it directly encoded the old abort-after-one-message behavior removed by this WP's core deliverable; changed assertCount(1, ...) to assertNotEmpty(...) plus an explicit first-message code check.",
+          "loc": "tests/TestSuites/TestMessages.php"
+        },
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "test_switchProdRecoversAfterRejectedVersion() drives the recovery (switch-prod) step through ConfigSwitcher::switchToProduction() directly rather than a real 'composer switch-prod' shell invocation, because the malformed version override is written verbatim into composer.json's require section and Composer's own root-package loader eagerly parses every require entry as a version constraint before running ANY command or script — verified independently with a minimal reproduction outside this repo. This is a property of the Composer CLI itself, not a defect in this library; the preceding 'composer update' failure in the same test is still driven through a real CLI invocation, preserving the Tier 2 character of the precondition.",
+          "loc": "tests/IntegrationSuites/TestVersionOverride.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:38:12Z",
+          "note": "No further observations beyond the decisions above — the touched files were otherwise clean and consistent with existing conventions.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:46:33Z",
+      "completed_at": "2026-09-30T14:52:39Z",
+      "duration_ms": 366000,
+      "summary": [
+        "All 4 acceptance criteria verified: (1) switching with no composer.lock completes fully and emits MESSAGE_NO_LOCK_FILE_FOUND — confirmed by test_switchWithoutLockFileCompletes; (2) DEV→PROD with no composer-prod.lock deletes composer.lock and emits MESSAGE_PROD_LOCK_MISSING instead of throwing — confirmed by test_prodSwitchWithoutProdLockDeletesMainLock; (3) recovery after a rejected version override restores PROD composer.json/composer.lock and the docblock now names the recovery test — confirmed by the Tier 2 test_switchProdRecoversAfterRejectedVersion, run standalone and as part of the full Tier 2 suite; (4) switchTo()/switchToDevelopment()/switchToProduction()/switchUpdate() all return SwitchOutcome, verified by source review and full regression pass. Full Tier 1 (composer test: 89/89, 338 assertions) and Tier 2 (composer test-integration: 56/56, 303 assertions) suites pass with no regressions. No build/lint issues (php -l clean)."
+      ],
+      "metrics": {
+        "tests_passed": 145,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:52:39Z",
+          "note": "switchUpdate()'s INITIAL-state SwitchOutcome (mode='initial', empty operations) is only exercised indirectly via the CLI-level test_switchUpdateIsNoOpInInitialState in TestEntryPoints.php; no unit test asserts the returned object's mode/operations directly. Manually verified correct via a disposable scratch test. Non-blocking.",
+          "loc": "src/ConfigSwitcher.php:switchUpdate()"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:52:39Z",
+          "note": "No defects found. Implementation matches the WP's rejected-approaches rationale (no early return, no exception) and symmetrically guards both switch_case_DEV_PROD() and switch_case_PROD_DEV() missing-lock cases.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:56:57Z",
+      "completed_at": "2026-09-30T14:57:55Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Reviewed the missing-lock handling fixes and SwitchOutcome-returning switchTo()/switchToDevelopment()/switchToProduction()/switchUpdate() in src/ConfigSwitcher.php, plus the two new TestSwitching.php tests and the new Tier 2 recovery test in TestVersionOverride.php. 0 Blocking, 0 Fix-Forward needed, 0 Documentation-Forward. composer analyze: 0 errors. composer test: 89/89 passing (3 warnings, all pre-existing/expected from intentional read-failure tests introduced by WP-008, not this WP). switch_case_DEV_PROD()'s new guard is symmetric with switch_case_PROD_DEV()'s pattern, and switchUpdate()'s new MODE_INITIAL constant/explicit outcome replaces a prior silent no-op cleanly. The Tier 2 recovery test's docblock is exemplary in documenting why it deviates from the project's real-CLI convention. All four ACs verified against verbatim criteria text. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestSwitching.php",
+          "tests/TestSuites/TestMessages.php",
+          "tests/IntegrationSuites/TestVersionOverride.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-09-30T14:57:55Z",
+          "note": "Agreeing with QA's carried-forward, non-blocking coverage-gap observation: switchUpdate()'s INITIAL-state SwitchOutcome is only exercised via a CLI-level test, not a direct unit assertion. Safe to defer."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-09-30T14:59:23Z",
+      "completed_at": "2026-09-30T15:01:20Z",
+      "duration_ms": 117000,
+      "summary": [
+        "No code-review documentation-forward items existed, but gap analysis found README.md lacked user-facing coverage of the WP's core deliverable (SwitchOutcome now returned by switchTo()/switchToDevelopment()/switchToProduction()/switchUpdate()) and of the new missing-lock resilience behavior, even though the project-manifest docs (api-surface.md, constraints.md, data-flows.md, already updated during implementation) fully covered both. Updated README.md with a new \"Inspecting a switch outcome\" subsection mirroring the existing reconcile() outcome documentation, and a NOTE under \"Update current configuration\" describing the MESSAGE_NO_LOCK_FILE_FOUND and MESSAGE_PROD_LOCK_MISSING resilience behaviors. Reviewed file-tree.md and tech-stack.md; no updates needed there."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-09-30T15:01:20Z",
+          "note": "README.md was missing user-facing documentation of the SwitchOutcome return values and missing-lock resilience behavior; fixed with a new subsection and a NOTE callout.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-09-30T15:01:20Z",
+  "last_updated": "2026-09-30T15:01:20Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-09-30T14:52:39Z",
+      "notes": [
+        "All 4 AC verified and pass. One low-priority coverage gap noted (switchUpdate() INITIAL-state SwitchOutcome not unit-tested directly) — non-blocking, safe to defer or pick up in a later WP."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-09-30T14:57:55Z",
+      "notes": [
+        "All four ACs verified against verbatim criteria text and confirmed met. No blocking issues, no fix-forward edits needed, no documentation-forward items."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,187 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Change formatter and output renderer reshape",
+  "description": "**Plan Context:** This plan gives `composer switch-dev`/`switch-prod`/`switch-update` readable console output and a pre-write guard against a `version` override that cannot satisfy the package's root constraint, which is the root cause of a transcript where a stale `1.0.4` pin silently overrode the derived `3.0.0` and `composer update` failed mid-switch.\n\n**Description:** Add a dedicated, shape-aware change formatter and reshape `OutcomeRenderer` into stateless, parameter-driven lifecycle moments (header, change sets, warnings, footer) that read cleanly at default verbosity and show detail only at `-v`, updating every construction site the constructor-signature change touches.\n\n**Scope:**\n- `src/Utils/ConfigChangeFormatter.php` (new)\n- `src/Utils/OutcomeRenderer.php`\n- `src/Utils/OutputFrame.php` (new, conditional — only if the reshaped renderer exceeds its ~400-line budget)\n- `src/ConfigSwitcher.php` (`buildRunner()` L282, `composerSwitchDescribe()` L308 — construction sites only)\n- `tests/TestSuites/TestConfigChangeFormatter.php` (new)\n- `tests/TestSuites/TestOutcomeRenderer.php`\n- `tests/TestSuites/TestEntryPointEdge.php` (L318 — construction site only)\n- `tests/TestSuites/TestConfirmation.php` (L344 — construction site only)\n\n**Deliverables:**\n- `ConfigChangeFormatter`, built with the project root, with private shape-specific describers (path-repository, VCS/other repository, `require`/`require-dev` constraint change, scalar, generic JSON fallback truncated at `MAX_VALUE_LENGTH`), plus `displayPath(string $path) : string`.\n- `OutcomeRenderer` reshaped into `renderPlan()`, `renderBlocked()`, `renderCommandStart()`, `renderDone()`, `renderFailure()` and `renderDescription()`, each parameter-driven with no stored run state, sharing one private header constant/writer; `render()` kept as a thin wrapper over `renderPlan($outcome, $outcome->isDryRun())`; `formatOperation()` kept but routed through `displayPath()`.\n- `OutcomeRenderer` constructor changed to `__construct(EventContext $context, ConfigChangeFormatter $formatter)`, both required, class stays `final`; the 2 production and 7 test construction sites updated to match, each test site's formatter rooted at its own fixture directory.\n- `src/Utils/OutputFrame.php`, only if the reshaped renderer exceeds roughly 400 lines, hosting the frame moments (`renderCommandStart()`, `renderDone()`, `renderFailure()`, the shared header writer) that the renderer then delegates to.\n- Updated docblock on `OutcomeRenderer` describing the new header/section/footer layout, with no stale wording (plan step 8).\n\n**Estimated Complexity:** High\n\n**Rationale:** A dedicated `ConfigChangeFormatter` keeps change descriptions — the part of the output users must read before confirming — isolated from layout, with describers staying private methods of one class rather than a pluggable interface, since there is no second consumer to justify an extension point. Lifecycle moments live in the renderer to keep the \"Composer Local Switcher —\" framing consistent (AC-05), but each moment takes its inputs as parameters and the renderer stores no run state, with a ~400-line budget that triggers extraction to `OutputFrame` if crossed, so the renderer does not grow into a monolith. Compact-by-default with `-v` for detail avoids duplicating a flag users already know.\n\n**Rejected Approaches:** A new `--verbose`/`--details` script flag — rejected as duplicating Composer's own `-v`. Always printing everything, just formatted better — rejected because it still buries the change set under internal bookkeeping. The runner writing its own frame lines via `writeStyled()` — rejected as splitting the frame wording across two classes and risking header-format drift (AC-05). A separate `OutputFrame` class from the start — rejected as over-splitting at the renderer's pre-change size (238 lines before formatter extraction); the line-count budget makes the split a measured decision instead of a guess.\n\n**Notes:** Depends on WP-002 (`MessageLevel` for filtering `Detail`) and WP-003 (`isVerbose()`, `escape()`, `writeStyled()`, `toDisplayString()`). WP-006 and WP-007 depend on this WP's new renderer moments. This WP is the plan's single architectural choke point (formatter extraction + renderer reshape + 9 construction-site updates in one pass); the plan itself gives it an explicit size-budget escape hatch (`OutputFrame` extraction) rather than splitting it further, which this WP preserves. `tests/TestSuites/TestEntryPointEdge.php` is also touched by WP-006 (recovery/command-display/done-footer tests) and WP-007 (entry-point return-value tests); `TestConfirmation.php` is also touched by WP-006 (runner/display-setting tests) and WP-008 (pinning docblock) — only the named construction-site lines in each file belong to this WP.\n\n**Code Observations:** `OutcomeRenderer::render()` (L47–L69) writes, in order, the change set, the planned command, every file operation as an absolute-path line, then every message text, with no header or grouping [brief]. `formatChange()` (L196–L222) and `formatValue()` use `json_encode()` without `JSON_UNESCAPED_SLASHES`, which is the source of the escaped `\\/Users\\/…` blob in the transcript [brief]. `OutcomeRenderer` is `final` today, constructor takes only `private readonly EventContext $context` (L36–L40), constructed at `src/ConfigSwitcher.php` L282 and L308, and at `TestOutcomeRenderer.php` L42/62/68/76/98, `TestEntryPointEdge.php` L318 and `TestConfirmation.php` L344 [brief]. `src/ConfigSwitcher.php` L1451 derives the project root as `dirname($this->mainFile->getPath())` [brief]. `OutcomeRenderer` is currently 238 lines [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "renderPlan()'s and renderDescription()'s first line names \"Composer Local Switcher\" and the transition (or \"preview\", stating nothing will change for a preview).",
+      "met": true
+    },
+    {
+      "criterion": "At default verbosity, rendered output contains no [1822xx] codes, no file-operation lines, no Detail message text, no slash-escaped JSON, and no absolute paths for files inside or adjacent to the project root; at -v, file operations and coded Detail messages appear.",
+      "met": true
+    },
+    {
+      "criterion": "A path-repository ConfigChange is described in words (package, relative path, symlink, alias version and its source) rather than as a raw JSON object; a dynamic value containing < (e.g. <2.0) is escaped when an IO is present.",
+      "met": true
+    },
+    {
+      "criterion": "renderBlocked(), renderCommandStart(), renderDone() and renderFailure() each write a first line starting with the same \"Composer Local Switcher —\" prefix, using only the values passed as parameters.",
+      "met": true
+    },
+    {
+      "criterion": "OutcomeRenderer (or OutcomeRenderer plus OutputFrame if extracted) holds no run state and the renderer file stays at or below roughly 400 lines; code review confirms the budget.",
+      "met": true
+    },
+    {
+      "criterion": "All 2 production and 7 test construction sites compile against the new two-argument constructor, each with a ConfigChangeFormatter rooted at the correct project/fixture directory.",
+      "met": true
+    },
+    {
+      "criterion": "OutcomeRenderer's docblock accurately describes the new layout and no longer references the removed [<code>]-prefix-in-output behavior.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:04:49Z",
+      "completed_at": "2026-10-08T14:18:48Z",
+      "duration_ms": 839000,
+      "summary": [
+        "Added src/Utils/ConfigChangeFormatter.php: a project-root-aware formatter turning a ConfigChange into one human-readable line via shape-specific private describers (path repository, VCS/other repository, require/require-dev constraint, scalar, generic JSON fallback truncated at MAX_VALUE_LENGTH), plus displayPath() for project-relative/sibling-relative path display.",
+        "Reshaped src/Utils/OutcomeRenderer.php into stateless, parameter-driven lifecycle moments (renderPlan, renderBlocked, renderCommandStart, renderDone, renderFailure, renderDescription) sharing one header constant/writer ('Composer Local Switcher — ...'), with render() kept as a compatibility wrapper over renderPlan(). Message rendering now filters MessageLevel::Detail (hidden unless verbose, coded when verbose) and marks Warning with a leading '!'; file operations and change-set entries are routed through the formatter's displayPath()/describe(), eliminating the raw-JSON and absolute-path output the transcript showed. The reshaped file stays under the plan's ~400-line budget, so no OutputFrame extraction was needed.",
+        "Updated OutcomeRenderer's constructor to require a ConfigChangeFormatter alongside EventContext, and updated every construction site to match: the two production sites in src/ConfigSwitcher.php (buildRunner(), composerSwitchDescribe()), and the test sites in tests/TestSuites/TestEntryPointEdge.php and tests/TestSuites/TestConfirmation.php, each rooted at its fixture's testTarget.",
+        "Rewrote tests/TestSuites/TestOutcomeRenderer.php for the new constructor and behavior (header convention, marker folding, verbosity-gated file operations/Detail messages), and added tests/TestSuites/TestConfigChangeFormatter.php covering every describer shape and displayPath()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/ConfigChangeFormatter.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestConfigChangeFormatter.php",
+          "tests/TestSuites/TestOutcomeRenderer.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/TestSuites/TestConfirmation.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-10-08T14:18:48Z",
+          "note": "### Implementation Summary\nAdded ConfigChangeFormatter (shape-aware describers + displayPath()) and reshaped OutcomeRenderer into stateless, parameter-driven lifecycle moments sharing a single header convention. Updated all 9 construction sites (2 production, 7 test) to the new two-argument constructor.\n\n### Verification Summary\n- Tests run: composer test (full Tier 1 suite), composer test-file for TestConfigChangeFormatter.php and TestOutcomeRenderer.php individually, composer test-integration (Tier 2)\n- Static analysis run: composer analyze (PHPStan)\n- Result: all pass, zero errors\n\n### Code Insights\nRecorded incrementally via ledger_add_observation during implementation; summarized here.\n\n#### Implementation Decisions\n- [medium] (decision) src/Utils/ConfigChangeFormatter.php: Path-repository alias \"source\" is rendered as the literal JSON key `options.versions`, not DevTransformResult::SOURCE_OVERRIDE/LOCKED/NONE — that provenance isn't written into the repository entry itself and plumbing it through was out of this WP's scope (DevConfigTransformer/DevTransformResult untouched).\n- [low] (decision) src/Utils/OutcomeRenderer.php: renderPlan()/renderBlocked() headers read \"switch to <MODE>\" rather than a \"<FROM> → <TO>\" transition, since SwitchOutcome (out of scope here) only carries the target mode. renderDescription()'s header reads \"Composer Local Switcher — status\" since describe() is a snapshot, not a transition.\n\n#### Follow-Up Items\n- [low] (improvement) src/ConfigSwitcher.php: buildRunner() and composerSwitchDescribe() each independently derive the project root via dirname($switcher->getMainFile()->getPath()); a small ConfigSwitcher::getProjectRoot() helper would remove the duplication — left as-is since the scope here is construction sites only.\n- [medium] (debt) tests/TestClasses/ScriptedEventContext.php: overrides write()/writeMessage() but not writeStyled(), which falls back to a bare echo (bypassing capture) whenever io is null — always true for this double. OutcomeRenderer::writeHeader() was deliberately written against plain write() to avoid this, but any future writeStyled() caller against this double will hit the same silent-capture gap. Recommend adding a writeStyled() override next time this file is touched.\n- [low] (convention) tests/TestSuites/TestConfirmation.php: two pre-existing assertions on the literal line 'composer.json changes:' were updated to the stable prefix 'composer.json changes (' since the renderer now includes a change count, per the plan's spec."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:20:11Z",
+      "completed_at": "2026-10-08T14:21:54Z",
+      "duration_ms": 103000,
+      "summary": [
+        "Verified the ConfigChangeFormatter/OutcomeRenderer reshape. Full build and regression check: composer test (301 tests/1050 assertions) and composer analyze (PHPStan, 0 errors) both pass clean. All 7 ACs individually verified by reading source and running targeted test files (TestConfigChangeFormatter 8/8, TestOutcomeRenderer 9/9): header convention on all 6 lifecycle moments, default-verbosity suppression of file ops/Detail codes/absolute paths/slash-escaped JSON with -v revealing them, path-repository word description (package/relative path/symlink/alias/options.versions key), stateless renderer at 366 lines (within ~400 budget), all 9 construction sites (2 production in ConfigSwitcher.php, 7 test — consolidated to single-call-site helpers in several files) compiling against the new two-arg constructor, and an accurate docblock with no stale [<code>]-in-output wording. Manually stress-tested two edge cases (missing/empty path-repository options, Detail message with code=0) — both handled cleanly with no exceptions or stray markers."
+      ],
+      "metrics": {
+        "tests_passed": 301,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:21:54Z",
+          "note": "No explicit test covers a path-repository entry with missing/empty 'options.versions' or a verbose Detail message with code=0; both were manually verified to behave correctly but are not regression-protected."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:22:32Z",
+      "completed_at": "2026-10-08T14:23:40Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Reviewed all 7 files in scope (ConfigChangeFormatter.php new, OutcomeRenderer.php reshape, 2 production construction sites in ConfigSwitcher.php, TestConfigChangeFormatter.php new, TestOutcomeRenderer.php, and the construction-site lines in TestEntryPointEdge.php/TestConfirmation.php). 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/ConfigChangeFormatter.php",
+          "src/Utils/OutcomeRenderer.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestConfigChangeFormatter.php",
+          "tests/TestSuites/TestOutcomeRenderer.php",
+          "tests/TestSuites/TestEntryPointEdge.php",
+          "tests/TestSuites/TestConfirmation.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:23:40Z",
+          "note": "Confirmed OutcomeRenderer.php is 366 lines, within the ~400-line budget; no OutputFrame extraction needed, consistent with the implementation's own assessment."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:23:40Z",
+          "note": "Verified the two production construction sites in ConfigSwitcher.php (buildRunner() L296, composerSwitchDescribe() L322) both call new OutcomeRenderer($context, new ConfigChangeFormatter(dirname($switcher->getMainFile()->getPath()))) — the duplicated dirname(...) root-derivation expression is already flagged as a low-priority follow-up in the implementation pipeline's own comments; no new finding needed here, concur it is out of this WP's scope (construction sites only)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:23:40Z",
+          "note": "Verified all 7 test construction sites (TestOutcomeRenderer.php L194, TestConfirmation.php L345, TestEntryPointEdge.php L319 — each consolidated to a single call site) compile against the new two-argument constructor, each ConfigChangeFormatter rooted at the correct fixture/project directory (self::PROJECT_ROOT or $this->testTarget)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-08T14:23:59Z",
+      "completed_at": "2026-10-08T14:27:49Z",
+      "duration_ms": 230000,
+      "summary": [
+        "Code review reported 0 documentation-forward items for WP-005, so this pass was a gap analysis against the actual new ConfigChangeFormatter/OutcomeRenderer behavior rather than a forwarded-item sweep.",
+        "Rewrote docs/agents/project-manifest/api-surface.md's OutcomeRenderer section (new two-arg constructor, all 6 lifecycle moments, header convention, verbosity gating, marker rules) and added a new ConfigChangeFormatter section.",
+        "Updated docs/agents/project-manifest/file-tree.md: added the new ConfigChangeFormatter.php and TestConfigChangeFormatter.php entries, refreshed the OutcomeRenderer.php/TestOutcomeRenderer.php descriptions.",
+        "Rewrote the stale confirmation-prompt and preview-output examples in docs/usage.md and README.md, which used ASCII arrows, quoted values, a removed [version] marker, no header line, and (in README's Quick Start) Detail-level message text that is no longer printed at default verbosity."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "docs/usage.md",
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:27:49Z",
+          "note": "SwitchCommandRunner's hasPermanentOrDiscardedChanges() docblock still references 'OutcomeRenderer::formatChange()', a method that no longer exists (renamed/moved into OutcomeRenderer::describeChange() and ConfigChangeFormatter::describe() by this WP). This file's construction site is in scope, but its docblock prose is not listed in this WP's scope, and code review passed it with 0 findings — flagging for a future touch of that file rather than editing out-of-scope source here.",
+          "loc": "src/Utils/SwitchCommandRunner.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-08T14:27:49Z",
+          "note": "buildRunner()/composerSwitchDescribe() each independently derive the project root via dirname($switcher->getMainFile()->getPath()); already flagged by implementation/review as a low-priority duplication. No doc impact, noted only for completeness.",
+          "loc": "src/ConfigSwitcher.php"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-08T14:27:49Z",
+  "last_updated": "2026-10-08T14:27:49Z"
+}

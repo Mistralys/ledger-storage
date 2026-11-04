@@ -1,0 +1,178 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Fix the moved-package double-override report in `DevConfigTransformer`",
+  "description": "**Plan Context:** This plan fixes `DevConfigTransformer`'s moved-managed-package double-override report, routes the last inline project-root derivation through `getProjectRoot()`, and codifies the real-transcript Tier 2 test as a standing exit-gate convention, preparing v3.3.0 of Composer Local Switcher.\n\n**Description:** Separate override detection from section merging in `DevConfigTransformer::revert()` so that a managed package moved between `require` and `require-dev` during DEV is reported exactly once (as a move), instead of twice. Extend `RevertResult` to carry typed `ManagedEntryOverride` objects, and update `makeOriginClassifier()` to keep both sides of a move classified `Discarded`.\n\n**Scope:**\n- `src/Utils/DevConfigTransformer.php` — `revertSection()`, `revert()`, `makeOriginClassifier()`\n- `src/State/RevertResult.php` — constructor, `getOverrides()`, `getOverriddenManagedEntries()`, `hasOverriddenManagedEntries()`\n- `tests/TestSuites/TestDevConfigTransformer.php`\n- `tests/TestSuites/TestStateValueObjects.php` (`RevertResult` adapter test)\n\n**Deliverables:**\n- `revertSection()` stripped down to a pure per-section merge, returning `array<string,mixed>` only (no override recording).\n- New private static `detectManagedOverrides(array $current, array $base, array $snapshot, string[] $managedInBase): ManagedEntryOverride[]` that runs once per managed package across both sections.\n- `revert()` calls `detectManagedOverrides()` once after the section loop and constructs `RevertResult` with `ManagedEntryOverride[]`.\n- `RevertResult`'s constructor narrowed to `(array $effectiveConfig, array<int,ManagedEntryOverride> $overrides)`; new `getOverrides(): ManagedEntryOverride[]`; `getOverriddenManagedEntries()` kept, marked `@deprecated 3.3.0 Use getOverrides()`, deriving the legacy four-key arrays from the value objects; `hasOverriddenManagedEntries()` counts the value objects.\n- `makeOriginClassifier()` builds `$overriddenKeys` from `getOverrides()`, adding one key per `getAffectedSections()` entry.\n- Rewritten test `test_movedPackageOnRevertIsReportedOnceAsMove` (replacing `test_movedPackageOnRevertIsReportedInBothSections`), plus `test_movedAndEditedPackageIsReportedOnce`, `test_removedManagedPackageIsReportedOnce`, `test_movedPackageBothPathsClassifiedDiscarded`, `test_legacyOverriddenManagedEntriesAdapter`; modified `test_revertRestoresManagedEntriesAndReportsOverrides`, `test_revertResultCarriesEffectiveConfigAndOverridesOnly` (both updated to read `getOverrides()`); unchanged `test_movedPackageNotDuplicatedOnRevert` and the round-trip data provider must still pass.\n- New `tests/TestSuites/TestStateValueObjects.php::test_revertResult_exposesValueObjectsAndLegacyShape`.\n\n**Estimated Complexity:** High\n\n**Rationale:** The double report is not a de-duplication problem but an abstraction conflating two concepts: `revertSection()` both merges values and detects overrides per section, so one per-package fact (a move) is evaluated twice. Moving detection to a per-package pass removes the cause and leaves `revertSection()` a pure, easier-to-reason-about merge function. Consumers *read* a `RevertResult`; they never construct one outside `revert()`, so the deprecate-and-redirect precedent (`OutcomeRenderer::render()`) is applied only to the read side — `getOverriddenManagedEntries()` stays, deprecated, while the constructor is narrowed to the typed shape.\n\n**Rejected Approaches:**\n- Post-processing `revert()`'s merged override list, pairing entries with `currentValue: null` / `snapshotValue: null` for the same package — rejected because it keeps detection inside the per-section loop and relies on null-pattern heuristics that also match legitimate add/remove edits.\n- Passing a \"seen\" set into `revertSection()` to suppress the second report — rejected because it makes the second section's result depend on call order.\n- Reporting nothing for a pure move (value unchanged) — rejected because it hides that the user's edit was discarded, with no explanation for the confirmation prompt defaulting to \"no\".\n- Carrying a moved section back into PROD — rejected as a policy change (managed entries always take the snapshot value); out of scope for this plan.\n- Accepting both value objects and legacy arrays in `RevertResult`'s constructor via a legacy `fromArray()` normaliser — rejected because reconstructing a move from the legacy four-key shape needs a lossy heuristic (\"non-null `currentValue` implies same section\") and would require new validation and an exception code to protect a constructor no in-repo code or test calls.\n- Keeping the old constructor shape and adding an optional second argument for the value objects — rejected because it leaves two parallel sources of truth in one object.\n\n**Notes:** Depends on WP-003 (`ManagedEntryOverride` must exist first). Precedes WP-005, whose message wording consumes `getOverrides()`. Shares `tests/TestSuites/TestStateValueObjects.php` with WP-003: this WP adds only `test_revertResult_exposesValueObjectsAndLegacyShape` (a separate test region from WP-003's `ManagedEntryOverride` tests) and must land after WP-003. This WP is intentionally large relative to its siblings: the plan's own rationale treats `revertSection()`, `detectManagedOverrides()`, `RevertResult`, and `makeOriginClassifier()` as one inseparable fix — splitting it further would re-introduce the conflation the fix removes (a half-finished `RevertResult` with no classifier update, or vice versa, leaves the codebase in a broken intermediate state). Policy constraint carried from the research brief: managed entries always take the snapshot value (`constraints.md` L28) — a DEV-time section move is discarded, not carried back. `MESSAGE_MANAGED_ENTRY_OVERRIDDEN = 182221` stays the code. A `Discarded` change makes the confirmation prompt default to \"no\" (`SwitchCommandRunner.php` L228, L374–L388) — both sides of a move must stay `Discarded` or the default silently flips to \"yes\". Base-has-package-in-both-sections (malformed but possible input): the detector resolves `require` first, then `require-dev`, matching `sectionOf()` lookups — document this in `detectManagedOverrides()`'s docblock.\n\n**Code Observations:**\n- `src/Utils/DevConfigTransformer.php` L161–L259 `revert()`: computes `$base`, carries back non-dependency keys, builds `$managedInBase` (L222–L229, reused as-is by the new detector), loops sections, `array_merge`s overrides, returns `new RevertResult($effectiveConfig, $overridden)` at L258. [brief]\n- `src/Utils/DevConfigTransformer.php` L478–L527 `revertSection()` returns `array{0: merged section, 1: overrides}` today; for a managed package it records an override whenever `current[$pkg] !== base[$pkg]` within that section — root cause of the double report for a pure move (one entry with `currentValue: null`, one with `snapshotValue: null`). [brief]\n- `src/Utils/DevConfigTransformer.php` L262–L326 `makeOriginClassifier()` builds `$overriddenKeys[\"{section}|{package}\"]` from `getOverriddenManagedEntries()`; a move's `ConfigDiff` touches both sections, so both keys must remain `Discarded` after de-duplication. [brief]\n- `src/Utils/DevConfigTransformer.php` L645–L672 helpers `sectionOf()`, `unionKeys()`, `valuesEqual()` (strict `===`) are reused by the new detector. [brief]\n- `src/State/RevertResult.php` L22–L57: current constructor shape, consumers at `ConfigSwitcher.php` L1279, L1426, `DevConfigTransformer.php` L293, and tests at `TestDevConfigTransformer.php` L449–L472, L553; only constructed at `DevConfigTransformer.php` L258 — no test constructs it directly, which is why the constructor can be narrowed without a legacy-array path. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "DevConfigTransformer::revert() reports exactly one override for a managed package moved between require and require-dev during DEV, with isMove() === true, getSection() equal to the snapshot section, and getCurrentSection() equal to the section it was moved to; effectiveConfig still restores it once, in its snapshot section (test_movedPackageOnRevertIsReportedOnceAsMove, test_movedPackageNotDuplicatedOnRevert).",
+      "met": true
+    },
+    {
+      "criterion": "A move combined with a value change is reported as one override carrying both the moved section and the new value (test_movedAndEditedPackageIsReportedOnce).",
+      "met": true
+    },
+    {
+      "criterion": "An in-place edit of a managed package and a DEV-time removal of a managed package each report exactly one override with isMove() === false; an unedited DEV config reports none (test_removedManagedPackageIsReportedOnce, modified test_revertRestoresManagedEntriesAndReportsOverrides, test_revertResultCarriesEffectiveConfigAndOverridesOnly).",
+      "met": true
+    },
+    {
+      "criterion": "makeOriginClassifier() classifies both diff paths of a moved managed package (require › pkg and require-dev › pkg) as ConfigChangeOrigin::Discarded (test_movedPackageBothPathsClassifiedDiscarded).",
+      "met": true
+    },
+    {
+      "criterion": "RevertResult's constructor takes ManagedEntryOverride[] only; getOverrides() returns those exact instances; getOverriddenManagedEntries() is @deprecated and still returns the legacy four-key arrays, one entry per override even for a move (test_legacyOverriddenManagedEntriesAdapter, test_revertResult_exposesValueObjectsAndLegacyShape).",
+      "met": true
+    },
+    {
+      "criterion": "The existing round-trip invariant (revert(apply(P), P, repos, lock)->getEffectiveConfig() == P) continues to hold unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "No new 1822xx message code or 1821xx exception code is introduced.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:40:12Z",
+      "completed_at": "2026-10-16T06:45:37Z",
+      "duration_ms": 325000,
+      "summary": [
+        "Separated override detection from section merging in DevConfigTransformer::revert(): revertSection() is now a pure per-section merge, and a new detectManagedOverrides() runs once per managed package across both require/require-dev sections, so a package moved between sections during DEV is reported as a single ManagedEntryOverride with isMove() true instead of two entries. RevertResult's constructor is narrowed to ManagedEntryOverride[], with a new getOverrides() and a deprecated getOverriddenManagedEntries() adapter deriving the legacy four-key shape. makeOriginClassifier() now builds its overridden-keys map from getOverrides()/getAffectedSections() so both diff paths of a move stay Discarded."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/RevertResult.php",
+          "tests/TestSuites/TestDevConfigTransformer.php",
+          "tests/TestSuites/TestStateValueObjects.php",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:45:37Z",
+          "note": "### Implementation Summary\nSeparated override detection from section merging in DevConfigTransformer: revertSection() is now a pure per-section merge (array<string,mixed>, no override list), and a new private detectManagedOverrides() runs once per managed package across both require/require-dev sections via a shared locateSection() helper. revert() calls it once after the section loop. RevertResult's constructor is narrowed to ManagedEntryOverride[]; getOverrides() exposes the typed list; getOverriddenManagedEntries() is now a deprecated array_map adapter over getOverrides(). makeOriginClassifier() builds its overridden-keys map from getOverrides()/getAffectedSections(), adding a key per affected section so both sides of a move stay Discarded.\n\n### Verification Summary\n- Tests run: composer test (full suite)\n- Static analysis run: composer analyze (PHPStan)\n- Result: PASS — 340 tests / 1186 assertions green, 0 PHPStan errors\n\n### Code Insights\nAll observations below were recorded live via ledger_add_observation during implementation.\n\n#### Implementation Decisions\n- [low] src/State/RevertResult.php: narrowed constructor to ManagedEntryOverride[] only; getOverriddenManagedEntries() reimplemented as a pure array_map adapter over getOverrides() so the legacy shape can never drift from the typed one.\n- [medium] src/Utils/DevConfigTransformer.php: detectManagedOverrides() resolves each managed package's base/current section via a shared locateSection() helper (require checked before require-dev), matching sectionOf()'s own lookup order; documented as covering the malformed-both-sections edge case called out in the WP notes.\n\n#### Follow-Up Items\n- [low] (debt) src/ConfigSwitcher.php: MESSAGE_MANAGED_ENTRY_OVERRIDDEN's docblock (L152) and its two call sites (L1279, L1426) still reference/call the now-@deprecated RevertResult::getOverriddenManagedEntries(). Left untouched since the WP notes assign WP-005 to consume getOverrides() for message wording — WP-005 should switch these call sites and the @see target to getOverrides() too."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:46:54Z",
+      "completed_at": "2026-10-16T06:49:17Z",
+      "duration_ms": 143000,
+      "summary": [
+        "All 7 acceptance criteria verified. Full build/regression suite green (composer test: 340/340 tests, 1186 assertions; composer analyze: 0 PHPStan errors). Verified detectManagedOverrides() correctly reports a moved managed package once with isMove()===true and correct getSection()/getCurrentSection(); a move+edit as one override carrying both; in-place edits and removals each as one non-move override; unedited configs report none; makeOriginClassifier() keeps both diff paths of a move Discarded; RevertResult's constructor narrowed to ManagedEntryOverride[] with getOverrides() returning exact instances and the deprecated getOverriddenManagedEntries() legacy adapter deriving correct four-key arrays. Round-trip invariant intact. No new 182xx codes introduced (only unrelated ConfigSwitcher.php one-line getProjectRoot() routing change present, out of this WP's scope). Ran an ad-hoc (uncommitted, reverted) probe of the malformed both-sections edge case named in the WP notes — confirmed no crash, found a narrow low-priority data-loss gap only reachable via an already-malformed base, logged as an observation, not blocking."
+      ],
+      "metrics": {
+        "tests_passed": 340,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:48:50Z",
+          "note": "Verified via an ad-hoc temporary test (not committed) that detectManagedOverrides() handles the malformed-both-sections edge case documented in its docblock without crashing, but with a narrow data-loss gap: when base already declares the managed package in BOTH require and require-dev (only reachable via an already-malformed snapshot/base, never via apply()'s own output), an edit made only to the require-dev duplicate's value is silently dropped — current section resolves to 'require' (same as base), the require value is unchanged, so isEditedInPlace is false and no override is reported, even though the require-dev duplicate's edited value is discarded with no trace. Not a regression and not reachable through normal apply()-generated base configs, so does not block this WP, but worth a coverage-gap test if this edge case is ever considered in-scope.",
+          "loc": "src/Utils/DevConfigTransformer.php:detectManagedOverrides()"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:48:50Z",
+          "note": "All 7 acceptance criteria verified directly against named tests (test_movedPackageOnRevertIsReportedOnceAsMove, test_movedAndEditedPackageIsReportedOnce, test_removedManagedPackageIsReportedOnce, test_revertRestoresManagedEntriesAndReportsOverrides, test_revertResultCarriesEffectiveConfigAndOverridesOnly, test_movedPackageBothPathsClassifiedDiscarded, test_legacyOverriddenManagedEntriesAdapter, test_revertResult_exposesValueObjectsAndLegacyShape, test_movedPackageNotDuplicatedOnRevert) — all present, all assert the exact behavior described in the AC text (isMove(), getSection()/getCurrentSection(), ConfigChangeOrigin::Discarded on both diff paths, deprecated legacy adapter shape). Full suite (composer test: 340/340, composer analyze: 0 errors) green both before and after an ad-hoc edge-case probe that was reverted cleanly.",
+          "loc": "src/Utils/DevConfigTransformer.php, src/State/RevertResult.php, tests/TestSuites/TestDevConfigTransformer.php, tests/TestSuites/TestStateValueObjects.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:49:32Z",
+      "completed_at": "2026-10-16T06:50:42Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Reviewed 4 files (DevConfigTransformer.php, RevertResult.php, TestDevConfigTransformer.php, TestStateValueObjects.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. The fix correctly separates fact detection (detectManagedOverrides, once per managed package across both sections) from value merging (revertSection, now a pure per-section function), eliminating the double-report root cause without heuristics. RevertResult's constructor is safely narrowed since no code outside revert() constructs it, and getOverriddenManagedEntries() is a pure derived adapter that can't drift from getOverrides(). makeOriginClassifier() correctly uses getAffectedSections() to keep both sides of a move Discarded. Full suite green (composer test: 340/340, 1186 assertions; composer analyze: 0 PHPStan errors) confirmed independently."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Utils/DevConfigTransformer.php",
+          "src/State/RevertResult.php",
+          "tests/TestSuites/TestDevConfigTransformer.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:50:42Z",
+          "note": "detectManagedOverrides()'s baseSection fallback (?? 'require') is defensive-only and unreachable in practice — $packageName is only ever iterated from $managedInBase, which by construction is already confirmed present in base's require or require-dev. Not a bug, just noting for future maintainers reading the fallback."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-16T06:51:00Z",
+      "completed_at": "2026-10-16T06:52:32Z",
+      "duration_ms": 92000,
+      "summary": [
+        "Gap analysis found that the implementation's own doc update to docs/agents/project-manifest/api-surface.md (RevertResult, new ManagedEntryOverride section, DevConfigTransformer::revert()/makeOriginClassifier() prose) was already thorough and accurate — no further edits needed there. The remaining gap was in file-tree.md, which had not been touched by WP-003's or WP-004's implementation stages: it was missing a ManagedEntryOverride.php row entirely, and its TestDevConfigTransformer.php row still described the pre-fix double-report characterization test as current, undecided behavior. Fixed both. Checked data-flows.md, README.md, docs/api.md, and docs/usage.md for RevertResult/override/DevConfigTransformer mentions — all either already accurate (data-flows.md's revert() description covers effectiveConfig merge semantics, which were never the buggy part) or do not document this internal-only type (RevertResult/ManagedEntryOverride are not part of the public docs/api.md surface)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-16T06:52:32Z",
+          "note": "No observations beyond the file-tree.md gap already logged live via ledger_add_observation. api-surface.md, data-flows.md, README.md, docs/api.md, docs/usage.md are all current and consistent with this WP's changes."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-16T06:52:32Z",
+  "last_updated": "2026-10-16T06:52:32Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-10-16T06:49:17Z",
+      "notes": [
+        "WP-004 PASSES QA. Note for WP-005: ConfigSwitcher.php's MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock (L152) and call sites (L1279, L1426) still reference the now-deprecated getOverriddenManagedEntries() — Developer's own follow-up item flags this for WP-005 to switch to getOverrides(). Also flagged a low-priority edge-case gap in detectManagedOverrides() for the malformed both-sections-in-base scenario (not reachable via normal apply() output) — see QA observations."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-10-16T06:50:42Z",
+      "notes": [
+        "WP-004 PASSES code-review with 0 blocking issues. Confirmed the QA-flagged follow-up for WP-005 (ConfigSwitcher.php's MESSAGE_MANAGED_ENTRY_OVERRIDDEN docblock L152 and call sites L1279/L1426 still reference the deprecated getOverriddenManagedEntries() and should move to getOverrides()) remains open and in scope for WP-005, not WP-004."
+      ]
+    }
+  ]
+}

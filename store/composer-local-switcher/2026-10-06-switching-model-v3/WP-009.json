@@ -1,0 +1,192 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Reshape describe() / SwitchDescription",
+  "description": "**Plan Context:** This plan reshapes the composer-local-switcher switching model so that it can't lose data, can't drift, and finishes in one command.\n\n**Description:** Replace `SwitchDescription`'s `verification` field with `lockStatus`, `installedState` and `pendingProdChanges` (DEV only), add `derivedVersion` to local-repository entries, and compute pending carry-back through the transformer and `ConfigDiff` — while `describe()` continues to never throw.\n\n**Scope:**\n- `src/ConfigSwitcher.php` — `describe()` (the model portion only, not the describe statics)\n- `src/State/SwitchDescription.php` (modify)\n\n**Deliverables:**\n- `SwitchDescription`: `verification` field removed; `lockStatus: LockStatus`, `installedState: InstalledState` and `pendingProdChanges: ?ConfigChangeSet` (DEV only, `prodConfig` section filled) added.\n- `localRepositories` entries gain `derivedVersion: ?string`.\n- `describe()`'s call to `$this->verify()` removed, replaced by the new fields; `pendingProdChanges` computed via `DevConfigTransformer::revert()`, diffed with `ConfigDiff`, degraded to `null` plus a warning on any error.\n- Legacy-file warnings added to the description.\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-004 (`DevConfigTransformer::revert()`), WP-007 (`ConfigDiff`/`ConfigChangeSet`), WP-008 (the reshaped core `describe()` reports against). **Must land before WP-010**: `describe()` currently passes `$this->verify()` into `SwitchDescription` (L487), so removing `verify()`/`VerificationResult` (WP-010) before this WP lands would leave the tree uncompilable. The describe statics (`composerSwitchDescribe()`, `composerSwitchDescribeJson()`) are rendered through `OutcomeRenderer`/`EventContext` in WP-011, not here.\n\n**Code Observations:** [brief] `describe()` (L469-L493) currently passes `$this->verify()` into `SwitchDescription` at L487 — confirmed by the Plan Auditor and the Planner as the reason step 9 must precede the reconciliation removal.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "describe() reports lockStatus, installedState and pendingProdChanges correctly for PROD, DEV and INITIAL states, and never throws even when the snapshot or installed.json is broken.",
+      "met": true
+    },
+    {
+      "criterion": "localRepositories entries expose the correct derivedVersion per package.",
+      "met": true
+    },
+    {
+      "criterion": "pendingProdChanges uses the same ConfigChangeSet structure as a real switch outcome (no separate production-change type).",
+      "met": true
+    },
+    {
+      "criterion": "Legacy artefacts surface as warnings in the description rather than exceptions.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:12:01Z",
+      "completed_at": "2026-10-06T17:16:54Z",
+      "duration_ms": 293000,
+      "summary": [
+        "SwitchDescription: removed the verification/VerificationResult field; added lockStatus: LockStatus, installedState: InstalledState and pendingProdChanges: ?ConfigChangeSet (with hasPendingProdChanges()), plus derivedVersion on each localRepositories entry. toArray()/toJSON() updated to the new shape (lockStatus/installedState as their enum ->value, pendingProdChanges as ->toArray() or null).",
+        "ConfigSwitcher::describe() no longer calls verify() or constructs a VerificationResult. It now computes lockStatus from the main lock's own getLockStatus(), installedState via InstalledState::fromInstalledPackages() against the current local-repositories package names (mode-aware: DEV vs PROD/INITIAL), and derivedVersion per local repository (versionOverride ?? the reference lock's getLockedVersion(), using the prod snapshot's lock in DEV or the main lock otherwise).",
+        "Added describe_computePendingProdChanges(): DEV-only, runs the same revert()+ConfigDiff pipeline switch_planDevToProd() uses (prodConfig section only, via DevConfigTransformer::makeOriginClassifier()), degrading to null plus a warning (never a throw) when the snapshot is missing, modified (reusing switch_isSnapshotModified()), or unreadable.",
+        "Added describe_legacyArtifactWarnings(): read-only reporting (describe() never mutates state) of the same v2-era artifacts switch_cleanLegacyArtifacts() cleans up on a real switch (a leftover local-repositories.lock, or a committed-style composer-prod.json found outside an active DEV session).",
+        "describe_readLocalRepositories() now returns LocalRepository[] directly (not the pre-flattened array), since describe() needs each entry's versionOverride to compute derivedVersion.",
+        "Made the minimal compiling update to the composerSwitchDescribe() static entry point's rendering (interim only -- full OutcomeRenderer wiring is WP-011's job) since SwitchDescription's shape changed.",
+        "Updated tests/TestSuites/TestDescribe.php and the SwitchDescription region of TestStateValueObjects.php to the new constructor/shape, and added targeted new coverage: derivedVersion per package, legacy-artifact warning surfacing, pendingProdChanges degrading on a modified snapshot, and pendingProdChanges reflecting a real non-managed carried-back edit."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/SwitchDescription.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 229,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:16:54Z",
+          "note": "### Implementation Summary\n`SwitchDescription` no longer carries a `VerificationResult` — that concept (comparing two committed config copies) is replaced by `lockStatus`/`installedState`/`pendingProdChanges`, which read the single source of truth `composer.json` and the transient DEV snapshot the same way a real switch does. `describe()` computes `pendingProdChanges` through the exact `revert()` + `ConfigDiff` pipeline `switch_planDevToProd()` uses (sharing `DevConfigTransformer::makeOriginClassifier()`), so a user inspecting `describe()` sees precisely what a DEV→PROD switch would carry back, never a second, hand-maintained diff that could disagree.\n\n`verify()`/`VerificationResult` themselves are untouched (per this WP's explicit scope note — their removal is WP-010's job, which this WP exists specifically to unblock by removing `describe()`'s own dependency on them first).\n\nEvery new field degrades gracefully rather than throwing: a missing/modified snapshot or an unreadable `installed.json`/DEV config all resolve to `null`/`Unknown` plus an explanatory warning, preserving `describe()`'s original \"never throws\" guarantee. Legacy v2 artifacts are now also surfaced as warnings (read-only — `describe()` never cleans them up itself, that stays `switchTo()`'s job).\n\n### Verification Summary\n- Tests run: `composer test` (full Tier 1 suite, includes substantially extended TestDescribe.php coverage and the updated SwitchDescription region in TestStateValueObjects.php)\n- Static analysis run: `composer analyze` (PHPStan)\n- Result: PASS — 229 tests green, PHPStan clean\n\n### Code Insights\nAll observations below were recorded via `ledger_add_observation` during implementation.\n\n#### Implementation Decisions\n- [medium] (decision) src/ConfigSwitcher.php: `composerSwitchDescribe()`'s static rendering got the minimal compiling update needed for the new `SwitchDescription` shape — not the full `OutcomeRenderer` treatment, which is explicitly WP-011's job.\n- [medium] (decision) src/ConfigSwitcher.php: `describe()`'s `installedState` computation has no exists()-only fast path (unlike `switch_planProdToProd()`), since it's purely informational — never used to plan a command."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:17:09Z",
+      "completed_at": "2026-10-06T17:19:31Z",
+      "duration_ms": 142000,
+      "summary": [
+        "All 4 AC verified. Build/regression: composer test 229/229 green, composer analyze (PHPStan) clean. describe() correctly reports lockStatus, installedState and pendingProdChanges across INITIAL/DEV/PROD states (verified via existing TestDescribe.php suite plus manual scripts), derivedVersion is correct per package (override vs locked fallback), pendingProdChanges reuses the exact ConfigChangeSet structure a real DEV->PROD switch produces (confirmed composerJson section empty, prodConfig section filled with matching path/before/after/kind/origin shape), and legacy artifacts (leftover local-repositories.lock, and composer-prod.json found outside an active DEV session) both surface as warnings rather than exceptions. Stress-tested malformed local-repositories.json and a non-JSON installed.json: both degrade gracefully (empty list+warning, Unknown state) without throwing."
+      ],
+      "metrics": {
+        "tests_passed": 229,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:19:31Z",
+          "note": "TestDescribe.php covers the leftover local-repositories.lock legacy-warning branch but not the composer-prod.json-outside-DEV-session branch of describe_legacyArtifactWarnings(). Verified manually (standalone script) that it works correctly -- recommend adding a dedicated regression test for this branch, e.g. test_describeSurfacesLeftoverProdSnapshotOutsideDevAsWarning().",
+          "loc": "src/ConfigSwitcher.php:657, tests/TestSuites/TestDescribe.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:19:31Z",
+          "note": "No bugs found. Implementation faithfully reuses the real switch's revert()+ConfigDiff+makeOriginClassifier() pipeline for pendingProdChanges, and every new field degrades to null/Unknown plus a warning rather than throwing, matching describe()'s long-standing never-throws contract."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:20:17Z",
+      "completed_at": "2026-10-06T17:22:25Z",
+      "duration_ms": 128000,
+      "summary": [
+        "Reviewed 4 files (src/State/SwitchDescription.php, src/ConfigSwitcher.php, tests/TestSuites/TestDescribe.php, tests/TestSuites/TestStateValueObjects.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. SwitchDescription cleanly replaces verification with lockStatus/installedState/pendingProdChanges/derivedVersion, stays a pure data holder, and describe() reuses the real switch's revert()+ConfigDiff pipeline rather than a parallel hand-rolled diff. Traced every new code path (LockFile::getLockStatus(), InstalledState::fromInstalledPackages(), InstalledPackages::isInstalledFromPath(), describe_computePendingProdChanges(), describe_legacyArtifactWarnings()) and confirmed each degrades to null/Unknown plus a warning rather than throwing, matching the AC and class docblock's never-throws guarantee."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/State/SwitchDescription.php",
+          "src/ConfigSwitcher.php",
+          "tests/TestSuites/TestDescribe.php",
+          "tests/TestSuites/TestStateValueObjects.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:22:25Z",
+          "note": "One unguarded edge case found but judged non-blocking and pre-existing: describe()'s installedState path (via switch_installedPackages() -> mainFile->getData()) can still throw ComposerSwitcherException if composer.json itself is malformed JSON, mirroring the untouched verify() method's identical gap. The AC and class docblock only promise never-throws for the snapshot (composer-prod.json) and installed.json, not composer.json, so this is out of this WP's explicit scope -- recorded as a maintainability observation for a future hardening pass, not a bounce."
+        },
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:22:25Z",
+          "note": "Endorsing QA's coverage-gap observation (composer-prod.json-outside-DEV-session legacy-warning branch lacks a dedicated regression test) as worth picking up in a later WP; not blocking since it was manually verified and the branch is only a few lines of straightforward boolean logic."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-10-06T17:23:01Z",
+      "completed_at": "2026-10-06T17:26:24Z",
+      "duration_ms": 203000,
+      "summary": [
+        "Updated every documentation surface that described the retired SwitchDescription `verification` field / `getVerification()` to reflect the new `lockStatus`/`installedState`/`pendingProdChanges`/`derivedVersion` shape and describe()'s legacy-artifact warnings. No code-review documentation-forward items existed to address (0 forwarded). verify()/VerificationResult themselves are correctly left untouched/documented as-is in all files, since their removal is WP-010's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/switching-decision-table.md",
+          "docs/api.md",
+          "docs/usage.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:26:24Z",
+          "note": "api-surface.md's SwitchDescription constructor/getters, describe() prose, and toArray() shape doc all updated to lockStatus/installedState/pendingProdChanges/derivedVersion; getVerification()/verification references removed from this WP's surface area only."
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:26:24Z",
+          "note": "data-flows.md §5a rewritten with the new describe() computation steps (installedState, pendingProdChanges via revert()+ConfigDiff, legacy-artifact warnings); §5c (verify()) deliberately left untouched pending WP-010."
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-10-06T17:26:24Z",
+          "note": "switching-decision-table.md's Describe-state row messages column updated away from getVerification()."
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-10-06T17:26:24Z",
+          "note": "docs/api.md and docs/usage.md (user-facing consumer docs) updated: method list and example JSON payload now show lockStatus/installedState/pendingProdChanges/derivedVersion instead of the verification object."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-10-06T17:26:24Z",
+          "note": "changelog.md's v3.0.0 entry (covering the SwitchDescription reshape among other breaking changes) is explicitly deferred to WP-015 per plan.md's Documentation Updates checklist, since several of its other bullets (reconcile/verify removal) haven't landed yet."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-10-06T17:26:24Z",
+  "last_updated": "2026-10-06T17:26:24Z"
+}
