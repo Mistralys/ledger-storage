@@ -1,0 +1,172 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Parser: tree nodes, lenient/strict groups, block statements",
+  "description": "**Plan Context:** Add a `<? ... ?>` preprocessor language (variables, `$var` interpolation, input variables) to the Dynamic Prompt Text node by replacing the v1 character scanner with a tokenizer, parser, tree and evaluator package, while every prompt without `$` or `<?` still resolves byte-for-byte as in v1 (release 2.0.0).\n\n**Description:** Implement the tree node types and the recursive-descent parser that turns lexer tokens into a `Template`, including lenient group fallback in body text, strict groups in values, option trimming and assignment statements.\n\n**Scope:**\n- `dynamic_prompt/parser.py` (new)\n- `tests/test_parser.py` (new)\n\n**Deliverables:**\n- Frozen slotted nodes `Text`, `Variable`, `Group`, `Assignment`, `Template`.\n- `Parser(tokens, source)` with a shared container method `_parse_template(tokens, start, stop_kinds, strict)` and named methods `_parse_block` and `_parse_statement` (the Phase 2 extension points).\n- Lenient `BODY` groups (unclosed `{` becomes `Text(\"\\\\{\")` and parsing resumes after the brace; stray top-level `|` and `}` become text), strict groups elsewhere, merging of adjacent `Text`, option trimming with `trim_layout` on first and last `Text`.\n- Block parsing: statements split on `SEPARATOR`, empty statements skipped, `VARIABLE ASSIGN (STRING | value group)` only, per-name occurrence numbering, error paths for invalid statements, reserved keywords and input-variable targets.\n- Parser unit tests.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A tree separates what the prompt says from how it is resolved; that is the seam Phase 2 needs (a `Conditional` node and expression nodes). One container loop serves body, options and strings, and the named block and statement methods let Phase 2 extend them instead of rewriting the loop. The input-name check is static so it fires even inside an option that is not chosen. Reserved keywords now means Phase 2 adds meaning to text that is currently an error, which is never a breaking change.\n\n**Rejected Approaches:** A textual macro pass that substitutes `$vars` before choice resolution: re-parses values (a value containing `{` would become a choice) and cannot express eager per-variable seeding or conditionals. Bare `$other` and bare words as values: kept to the agreed design; bare `$other` was reconsidered for input renaming and rejected by the user. Input assignment as default or override: the user decided a connected input must be used as given and that a static error is clearer.\n\n**Notes:** Depends on WP-002 (`errors.py`, `text_rules.py`) and WP-003 (token model). The parser unit tests are an addition for this WP's own verification; the plan's Test Plan exercises the parser mainly through the facade (WP-005). See the import-window note in WP-002.\n\n**Code Observations:** v1 `_resolve` emits raw `\\{` for an unclosed group and continues right after the brace; v1 trims each raw option with `_trim_layout` before resolving it [brief]. Option trimming is equivalent to trimming the raw option string because raw text is preserved [plan].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Parsing `{a|b}` yields a `Template` with one `Group` of two option `Template`s; adjacent text is merged into a single `Text`; each option is trimmed per v1 (a multi-line option loses leading and trailing layout, a single-line option keeps its spaces).",
+      "met": true
+    },
+    {
+      "criterion": "Unclosed `{` in body text becomes `Text(\"\\\\{\")` with parsing resumed right after the brace, so `{a {b|c}` parses to the same structure v1 resolves as `{a b` (literal brace plus a group); stray top-level `|` and `}` become `Text`.",
+      "met": true
+    },
+    {
+      "criterion": "An unclosed `{` inside a quoted or unquoted value raises `PromptSyntaxError` \"Unclosed choice group\" at the `{` with correct line and column.",
+      "met": true
+    },
+    {
+      "criterion": "`<? $a = \"x\"; $b = {p|q} ?>` yields two `Assignment` parts with the right names and values; an empty block yields no part; `occurrence` is the 1-based per-name count in source order (a second `$a =` has occurrence 2, including assignments inside group options).",
+      "met": true
+    },
+    {
+      "criterion": "Invalid statements (missing `=`, missing value, unquoted word value, `$name = $other`, trailing tokens) raise `PromptSyntaxError` \"Invalid statement\" with a hint to quote the value and correct line and column.",
+      "met": true
+    },
+    {
+      "criterion": "`if`, `elseif`, `else`, `endif`, `and`, `or`, `not` as a statement word raise `PromptSyntaxError` containing \"conditions are not supported yet\".",
+      "met": true
+    },
+    {
+      "criterion": "Assigning to `$variable_N` (for example `$variable_0 = \"x\"`) raises `PromptSyntaxError` naming the variable as a node input that cannot be assigned, pointing at the `$`, at parse time and also when the assignment sits inside a group option; `$variable_01 = \"x\"` is accepted as an ordinary name.",
+      "met": true
+    },
+    {
+      "criterion": "Parsing `a $x b` yields `Text`, `Variable(\"x\", offset)`, `Text`; a string value with `$x` inside yields a `Template` containing a `Variable`; the node classes are frozen (assigning to a field raises `dataclasses.FrozenInstanceError`) and `Parser` exposes `_parse_template`, `_parse_block` and `_parse_statement`.",
+      "met": true
+    },
+    {
+      "criterion": "`tests/test_parser.py` covers each of the above and passes.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:19:29Z",
+      "completed_at": "2026-11-17T20:22:12Z",
+      "duration_ms": 163000,
+      "summary": [
+        "Added dynamic_prompt/parser.py: frozen slotted nodes (Text, Variable, Group, Assignment, Template) and Parser(tokens, source) with _parse_template, _parse_group, _parse_block and _parse_statement.",
+        "Lenient body groups use a one-pass stack match for unclosed braces (v1 pairing, no backtracking); strict groups in strings and values raise Unclosed choice group at the brace.",
+        "Statements: VARIABLE ASSIGN (STRING | value group); per-name occurrence numbering; Invalid statement errors with a quoting hint; reserved keyword and input-variable target errors.",
+        "Added tests/test_parser.py; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/parser.py",
+          "tests/test_parser.py"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:22:12Z",
+          "note": "### Implementation Summary\nParser and tree nodes added. Lenient groups decided by a stack match, not backtracking.\n\n### Verification Summary\n- Tests run: python -m unittest discover -s tests; tests.test_parser\n- Static analysis run: none configured\n- Result: PASS\n\n### Code Insights\n#### Implementation Decisions\n- [MEDIUM] (decision) dynamic_prompt/parser.py: stack-based unmatched-brace detection avoids exponential backtracking and double occurrence counting; literal \\{ merges into adjacent Text.\n- [LOW] (decision) dynamic_prompt/parser.py: option trim uses LEADING_LAYOUT on first Text and TRAILING_LAYOUT on last Text; missing = or value errors point at the statement's $.\n\n#### Follow-Up Items\n- [LOW] (improvement) dynamic_prompt/parser.py: strict unclosed-group error position is innermost for some inputs and outermost for others; could be made consistently outermost.",
+          "loc": "dynamic_prompt/parser.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:22:20Z",
+      "completed_at": "2026-11-17T20:22:46Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Full suite passes (241 tests). Reviewed parser.py against every AC and probed 17 edge inputs manually; all behave as specified, with correct line/column on errors."
+      ],
+      "metrics": {
+        "tests_passed": 241,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:22:46Z",
+          "note": "No differential fuzz of parser vs legacy_v1_resolver on brace/pipe soup; recommend in WP-005 facade tests. Strict unclosed-group error position inconsistency (innermost vs outermost) is untested.",
+          "loc": "tests/test_parser.py"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:23:04Z",
+      "completed_at": "2026-11-17T20:23:23Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Reviewed parser.py and test_parser.py (58 tests pass). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Clean seams for Phase 2, linear-time lenient group matching, static input-variable check. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/parser.py",
+          "tests/test_parser.py"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:23:23Z",
+          "note": "[documentation-forward] parser.py: add a note on Template.parts/Group.options/Assignment.value element types and that the id()-keyed unmatched-brace cache assumes token lists outlive the Parser; also record the known strict unclosed-group error-position inconsistency (innermost vs outermost) in preprocessor-grammar.md."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:23:30Z",
+      "completed_at": "2026-11-17T20:23:53Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Added a \"Parse tree\" section to preprocessor-grammar.md covering node types and field element types, the shared container loop and extension points, lenient vs strict group handling, option trimming, the id()-keyed cache token-list lifetime assumption, and the known strict unclosed-group error-position inconsistency. This addresses the Reviewer's documentation-forward item. The parser docstrings already described the node types, so parser.py is unchanged."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/preprocessor-grammar.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:23:45Z",
+          "note": "Grammar doc section 10 and the Implementation map do not link to the new Parse tree section; consider a cross-reference once the facade (WP-005) lands. README.md and docs/Mistralys_DynamicPromptText.md are user-facing and not yet updated for the preprocessor; expected in the facade or docs WP.",
+          "loc": "docs/agents/project-manifest/preprocessor-grammar.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-17T20:23:53Z",
+  "last_updated": "2026-11-17T20:23:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-17T20:22:12Z",
+      "notes": [
+        "Parser(tokens, source) accepts a str or errors.Source; use parser.parse(tokens, source) for convenience. Callers (facade, WP-005) must apply strip_standalone_lines to BODY tokens before parsing. Lenient mode uses an id()-keyed cache per token list."
+      ]
+    }
+  ]
+}

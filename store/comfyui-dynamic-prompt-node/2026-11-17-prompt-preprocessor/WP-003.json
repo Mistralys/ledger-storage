@@ -1,0 +1,296 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Lexer: tokens, dialects, comments, standalone lines",
+  "description": "**Plan Context:** Add a `<? ... ?>` preprocessor language (variables, `$var` interpolation, input variables) to the Dynamic Prompt Text node by replacing the v1 character scanner with a tokenizer, parser, tree and evaluator package, while every prompt without `$` or `<?` still resolves byte-for-byte as in v1 (release 2.0.0).\n\n**Description:** Implement the mode-aware lexer with its `BODY`, `INPUT`, `STRING` and `VALUE_GROUP` dialects, v1-emulating comment handling, code-block tokenisation and the standalone-line pass.\n\n**Scope:**\n- `dynamic_prompt/lexer.py` (new)\n- `tests/test_lexer.py` (new)\n\n**Deliverables:**\n- `TokenKind` enum (`TEXT`, `GROUP_OPEN`, `PIPE`, `GROUP_CLOSE`, `VARIABLE`, `BLOCK`, `ASSIGN`, `SEPARATOR`, `WORD`, `STRING`), frozen slotted `Token(kind, value, offset, end, children=())`, `Dialect` enum, `lex(source, dialect=Dialect.BODY)` (only `BODY` and `INPUT` valid as entry dialects).\n- `BODY` scan in the v1-parity order: closed `/* */`, then `//` via `LINE_COMMENT.match(text, i)`, then backslash handling (skip closed block comments after the backslash, emit raw `\\<?` or the raw pair or a lone `\\`), then `<?` block, `$identifier` variable, structural tokens, text; consecutive text merged.\n- Code-block mode: separators, comments ending at the line break or before `?>`, `$name`, `=`, `WORD`, `STRING` (with `STRING`-dialect children and `\\\"` decoded), flat unquoted value-group tokens with depth tracking, and all lexer errors with offsets pointing at the offending construct.\n- `INPUT` dialect: `BODY` rules except `$` and `<?` are ordinary text; never raises.\n- `strip_standalone_lines(tokens)` implementing Language Specification section 7.\n- Lexer unit tests.\n\n**Estimated Complexity:** High\n\n**Rationale:** Blocks, strings and value groups are three nested languages with different comment and termination rules, so a single character loop cannot host them without a flag per rule. Comments live in the lexer, checked before escapes and with `//` tested against the original preceding character, to emulate v1's global pre-pass exactly while letting code comments end at `?>`. Tokens carry offsets so every error can name a line.\n\n**Rejected Approaches:** Extending the v1 scanner with flags: cannot host three dialects or line-numbered errors without becoming unreadable. Keeping the global comment regex pre-pass: cannot let `//` in code end at `?>`, would eat `//` inside strings, and shifts offsets so errors cannot name the right line. Decoding escapes in the lexer: changes v1 output for `\\\\|`, `\\\\}` and backslash-before-comment cases and breaks the parity requirement. Dropping only the newline after `?>` (PHP rule) or explicit trim markers: the PHP rule leaves indentation behind and trim markers add unrequested syntax.\n\n**Notes:** High complexity is justified: the dialects and the standalone-line pass share one scanner and one token model, and a split would force two WPs to edit `lexer.py` together. Depends on the `errors.py` and `text_rules.py` modules of WP-002. Whole-pipeline whitespace tests (`tests/test_whitespace.py`) live in WP-005 once the facade exists; the lexer tests here are token-level. See the import-window note in WP-002 about testing new submodules while `dynamic_prompt.py` still exists.\n\n**Code Observations:** v1 pairs a backslash with the next character in both `_resolve` and `_read_group`; a lone trailing backslash is a plain character [brief]. The final unescape runs over the concatenation of all parts, so boundary effects across parts are inherent [brief]. Probed v1 quirks the lexer must preserve: `\\\\|` -> `\\|`, `\\\\{a|b}` -> `\\\\a`, `\\/* c */{a|b}` -> `{a|b}`, `{x\\/**/|y}` -> `x|y`, `/*x*///y` -> `//y`, `a //x\\r\\nb` -> `a \\nb` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`lex` in `BODY` keeps escapes raw (`\\{` stays two characters), merges `TEXT` across dropped comments, and emits `GROUP_OPEN`, `PIPE`, `GROUP_CLOSE`, `VARIABLE` (`$` plus identifier) and `BLOCK` tokens with correct `offset` and `end`; `$5`, `$ ` and a trailing `$` are plain text.",
+      "met": true
+    },
+    {
+      "criterion": "v1 comment-adjacency quirks hold at token level: `\\/* c */{` lexes as the raw pair `\\{`; `/*x*///y` leaves `//y` as text (the lookbehind sees the original `/`); `a //x\\r\\nb` drops the comment but keeps `\\r`'s position as v1 does; an unclosed `/*` stays literal.",
+      "met": true
+    },
+    {
+      "criterion": "A `BLOCK` token's `children` hold code tokens: `VARIABLE`, `ASSIGN`, `SEPARATOR` (`;` and line break), `WORD`, `STRING` (with `STRING`-dialect text children, `\\\"` decoded, no comment recognition) and a flat unquoted value group; `//` in code ends at a line break or before `?>`, `/* */` in code may contain `?>`.",
+      "met": true
+    },
+    {
+      "criterion": "Lexer errors are raised as `PromptSyntaxError` with exact line and column pointing at the start of the construct: unclosed code block (at `<?`), unclosed string or `?>`/`<?` inside a string (at the opening quote), unclosed value group (at the `{`), unclosed comment in code, bare `$` in code, single quote, unexpected character.",
+      "met": true
+    },
+    {
+      "criterion": "`Dialect.INPUT` lexes `$name`, `$variable_0` and `<?` as plain `TEXT` (no `VARIABLE` or `BLOCK` token), still pairs `\\<?` as a raw escape, keeps groups, comments and escapes as in `BODY`, skips `strip_standalone_lines`, and never raises for any input.",
+      "met": true
+    },
+    {
+      "criterion": "`strip_standalone_lines` removes lines holding only blocks, comments and horizontal whitespace together with one line break (`\\n` or `\\r\\n`), handles multi-line blocks as one unit, several blocks on one line, a block at end of text without a following line break, and a block inside a multi-line group option; inline blocks leave surrounding text intact; a comment-only line keeps its line break.",
+      "met": true
+    },
+    {
+      "criterion": "`lex` rejects any entry dialect other than `BODY` and `INPUT` (`STRING`, `VALUE_GROUP`) with an error instead of lexing the text.",
+      "met": true
+    },
+    {
+      "criterion": "`tests/test_lexer.py` covers each of the above and passes.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:11:43Z",
+      "completed_at": "2026-11-17T20:16:01Z",
+      "duration_ms": 258000,
+      "summary": [
+        "Implemented dynamic_prompt/lexer.py: TokenKind, frozen slotted Token, Dialect, lex() for BODY and INPUT with one shared scanner covering the STRING and VALUE_GROUP dialects, v1-emulating comment and escape handling, code-block tokenisation with positioned PromptSyntaxError errors, and strip_standalone_lines.",
+        "Added tests/test_lexer.py. Full suite passes. A 200k-case ad-hoc differential check confirmed INPUT-dialect token text equals v1's comment-stripped text."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/lexer.py",
+          "tests/test_lexer.py"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:16:01Z",
+          "note": "dynamic_prompt/lexer.py: VARIABLE/WORD values are bare identifiers; BLOCK/STRING values are source slices; SEPARATOR per ';' or '\\n'; lex() does not call strip_standalone_lines; invalid entry dialect raises plain ValueError.",
+          "loc": "dynamic_prompt/lexer.py"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:16:01Z",
+          "note": "strip_standalone_lines gives approximate offsets to rejoined TEXT tokens that contained dropped comments; store per-piece offsets if later phases report errors at TEXT offsets.",
+          "loc": "dynamic_prompt/lexer.py"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:16:01Z",
+          "note": "Unclosed '/*' makes BLOCK_COMMENT.match scan to end of text on every attempt (quadratic with many); same as v1, fine for prompt sizes.",
+          "loc": "dynamic_prompt/lexer.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-11-17T20:16:09Z",
+      "completed_at": "2026-11-17T20:16:49Z",
+      "duration_ms": 40000,
+      "summary": [
+        "Build OK and full suite passes (182 tests, 111 in test_lexer).",
+        "Independent probes: body and code tokenisation, error positions, INPUT dialect and entry-dialect rejection all behave as specified. A 100k-case fuzz found no unexpected exceptions: INPUT never raised, and BODY raised only PromptSyntaxError.",
+        "FAIL: strip_standalone_lines deletes the BLOCK tokens of standalone lines from its output, so the assignments in them would never reach the parser or evaluator. The tests assert this behaviour, so they pass while the behaviour is wrong."
+      ],
+      "metrics": {
+        "tests_passed": 182,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-11-17T20:16:49Z",
+          "note": "strip_standalone_lines('a\\n<? $a=x ?>\\nb') returns only TEXT 'a\\nb'; the BLOCK token is lost. Only whitespace and one line break should be dropped, and BLOCK tokens must stay in the stream so the parser can execute them. Inline blocks are kept, so the behaviour is also inconsistent. Fix lexer.py (_is_standalone and the kept-line loop) and correct the expectations in StandaloneLineTests, where stripped_text renders blocks as '<B>' but the expected strings omit them. Add a test that asserts the BLOCK count is unchanged after stripping.",
+          "loc": "dynamic_prompt/lexer.py:strip_standalone_lines"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:16:49Z",
+          "note": "No test asserts that the BLOCK tokens survive strip_standalone_lines.",
+          "loc": "tests/test_lexer.py"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:16:49Z",
+          "note": "Digits as unquoted values (<? $a=1 ?>) raise 'Unexpected character' at the digit. This is consistent with the grammar, but the message could hint that values must be quoted.",
+          "loc": "dynamic_prompt/lexer.py"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:17:07Z",
+      "completed_at": "2026-11-17T20:17:42Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Rework for the QA bug: strip_standalone_lines no longer drops BLOCK tokens of standalone lines; it removes only the surrounding whitespace and one line break, so every block still reaches the parser.",
+        "Rewrote StandaloneLineTests with corrected expectations (blocks shown as <B>) and added test_blocks_are_never_lost asserting the BLOCK tokens are identical before and after stripping. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/lexer.py",
+          "tests/test_lexer.py"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-17T20:17:42Z",
+          "note": "strip_standalone_lines keeps BLOCK tokens and drops only the layout (leading/trailing horizontal whitespace and one line break). This reads the spec's 'the block disappears' as 'the block's output and layout disappear'; the block itself must still execute. Addresses QA bug and coverage-gap comments.",
+          "loc": "dynamic_prompt/lexer.py"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:17:42Z",
+          "note": "QA's low edge-case note (unquoted digit value gives 'Unexpected character' without a quoting hint) is not addressed here: the parser owns the 'quote the value' hint for invalid statements, but the lexer error for a digit at value position could be extended in a later WP.",
+          "loc": "dynamic_prompt/lexer.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:17:51Z",
+      "completed_at": "2026-11-17T20:18:03Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Rework verified: the previously failed standalone-line behaviour is fixed. BLOCK tokens now survive strip_standalone_lines, and only the surrounding layout (whitespace and one line break) is removed.",
+        "Probed 11 scenarios independently: LF and CRLF, several blocks on one line, a multi-line block, a block at end of text, a block in a multi-line group option, a comment-only line, an inline block, and a block next to a comment. The BLOCK token list was identical before and after stripping in every case.",
+        "Full suite: 183 tests pass (the new test_blocks_are_never_lost is included). The other ACs were verified in the previous QA pass, and the rework touched only strip_standalone_lines."
+      ],
+      "metrics": {
+        "tests_passed": 183,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:18:03Z",
+          "note": "Unquoted digit value (<? $a=1 ?>) still gives a bare 'Unexpected character' without a hint to quote the value; deferred to the parser WP.",
+          "loc": "dynamic_prompt/lexer.py"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:18:03Z",
+          "note": "Optionally add a test that a comment-only line between text keeps its line break while a block-only line does not, in one combined case (partly covered).",
+          "loc": "tests/test_lexer.py"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:18:20Z",
+      "completed_at": "2026-11-17T20:18:38Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed lexer.py (rework focus: strip_standalone_lines). 0 blocking, 0 fix-forward, 1 documentation-forward. The QA bug is resolved: BLOCK tokens survive and only layout is stripped. 183 tests pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 183,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:18:38Z",
+          "note": "[documentation-forward] preprocessor-grammar.md section 7 should state that standalone-line stripping keeps the BLOCK tokens (they still execute) and removes only surrounding whitespace and one line break, and that the facade applies strip_standalone_lines to BODY tokens only."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:18:38Z",
+          "note": "Unquoted digit value error lacks a quoting hint; deferred to parser WP as agreed by Developer and QA."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:18:45Z",
+      "completed_at": "2026-11-17T20:19:11Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Addressed the reviewer's documentation-forward item: grammar section 7 now states that strip_standalone_lines keeps BLOCK tokens (they still execute) and removes only surrounding whitespace and one line break, and that the facade applies it to BODY tokens only.",
+        "Added lexer.py and test_lexer.py to the file layout in the project manifest README, marked in progress like the other new package modules.",
+        "No user-facing README, node help page or changelog change: the lexer is not yet wired into the node."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/preprocessor-grammar.md",
+          "docs/agents/project-manifest/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:19:11Z",
+          "note": "Grammar section 10 (Errors) could note that an unquoted digit value currently yields a bare 'Unexpected character' error, with the quoting hint planned for the parser WP.",
+          "loc": "docs/agents/project-manifest/preprocessor-grammar.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-11-17T20:19:11Z",
+  "last_updated": "2026-11-17T20:19:11Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-17T20:16:01Z",
+      "notes": [
+        "Parser (WP-004) should rely on: VARIABLE/WORD value = bare identifier; STRING token children are STRING-dialect tokens (flat TEXT/GROUP_*/PIPE/VARIABLE, `\\\" ` already decoded); unquoted value group appears flat in BLOCK.children; the parser, not the lexer, raises unclosed-group errors inside strings; facade must call strip_standalone_lines on BODY tokens only. Tests load the module via tests/_package_loader.load_submodule(\"lexer\")."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-11-17T20:16:49Z",
+      "notes": [
+        "Developer: keep BLOCK tokens in strip_standalone_lines output and strip only the standalone line's whitespace and line break. Fix the StandaloneLineTests expectations. All other ACs verified OK."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-17T20:17:42Z",
+      "notes": [
+        "Rework done: BLOCK tokens survive strip_standalone_lines (test_blocks_are_never_lost). Only layout around standalone blocks is removed."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-17T20:18:03Z",
+      "notes": [
+        "QA PASS on rework: BLOCK tokens preserved by strip_standalone_lines; 183 tests pass; no regressions."
+      ]
+    }
+  ]
+}

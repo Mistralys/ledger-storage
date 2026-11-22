@@ -1,0 +1,204 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Foundation modules: errors, text rules, runtime support classes",
+  "description": "**Plan Context:** Add a `<? ... ?>` preprocessor language (variables, `$var` interpolation, input variables) to the Dynamic Prompt Text node by replacing the v1 character scanner with a tokenizer, parser, tree and evaluator package, while every prompt without `$` or `<?` still resolves byte-for-byte as in v1 (release 2.0.0).\n\n**Description:** Create the shared leaf modules of the new `dynamic_prompt/` package: line-numbered error types, the v1 text constants moved verbatim plus the new identifier/keyword/unescape helpers, and the seeding and variable-table runtime classes.\n\n**Scope:**\n- `dynamic_prompt/errors.py` (new)\n- `dynamic_prompt/text_rules.py` (new)\n- `dynamic_prompt/evaluator.py` (new file, runtime support classes only: `derive_seed`, `RandomStreams`, `VariableTable`)\n- `tests/test_seeding.py` (new, the `derive_seed` golden test)\n\n**Deliverables:**\n- `errors.py`: `Source(text)` with `locate(offset) -> (line, column)` (1-based, `bisect_right` over precomputed newline offsets) and `Source.error(cls, message, offset)`; `PromptError(ValueError)` with `message`, `line`, `column` and `__str__` = `Line {line}, column {column}: {message}`; subclasses `PromptSyntaxError` and `UndefinedVariableError` (extra `name`).\n- `text_rules.py`: `BLOCK_COMMENT`, `LINE_COMMENT` (the two v1 `_COMMENTS` alternatives, same patterns), `LEADING_LAYOUT`, `TRAILING_LAYOUT`, `trim_layout()`, `IDENTIFIER`, `INPUT_VARIABLE`, `is_input_variable()`, `KEYWORDS`, `unescape_output()`.\n- `evaluator.py` runtime classes: `derive_seed(seed, *parts)` (SHA-256 over a `\\x1f`-joined UTF-8 key), `RandomStreams(seed)` (`body`, `for_assignment`, `for_input`), `VariableTable` (`assign`, `lookup`, `__contains__`, `define_input`).\n- Unit tests for the foundation classes and constants.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `hashlib` is stdlib and stable across processes and platforms, while `hash()` is salted per process. Keying each stream by name and occurrence keeps a variable's pick stable when other header lines change. `Source` lives in `errors.py` because it exists only to build errors. The v1 constants are moved verbatim so that parity is exact.\n\n**Rejected Approaches:** `hash()` for seed derivation: salted per process. `random.Random(f\"{seed}:{name}\")`: stable but not independent of any `random` policy. One shared stream: a header edit would reshuffle body choices, which the user rejected. Keying by name only: repeated assignments to one name become correlated. Keying by source offset: changes whenever any earlier text is edited. Ten files, one class per module: tiny modules (`source`, `variables`, `seeding`, `tree`) were always edited with their neighbours.\n\n**Notes:** `evaluator.py` is created here and extended with the `Evaluator` class in WP-005; the two WPs edit the same file and must be ordered (WP-005 after this one). The package directory `dynamic_prompt/` is created next to the still-existing `dynamic_prompt.py`; no `__init__.py` is added until WP-005. While `dynamic_prompt.py` exists and the package has no `__init__.py`, `import dynamic_prompt.errors` resolves to the module and fails. How WP-002, WP-003 and WP-004 tests can import the new submodules in that window is not settled by the plan (unverified); flagged for the Sequencer. Plan test entry `test_independent_of_hash_seed` (subprocess with different `PYTHONHASHSEED`) needs a resolvable prompt and lives in WP-005. `tests/test_seeding.py` is created here and extended by WP-005 and WP-006 (this WP first, then WP-005, then WP-006).\n\n**Code Observations:** Python 3.10+ is required, so frozen slotted dataclasses and `enum` are available, nothing from 3.11+ [brief]. `random.Random(str)` seeding is stable across processes, `hash()` of `str` is not [brief]. The golden test pins the derived integer, never a resolved prompt, because `choice` sequences are not guaranteed across Python versions [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`Source.locate` returns 1-based `(line, column)` for offsets at text start, mid-line, directly after `\\n`, after `\\r\\n`, and at end of text.",
+      "met": true
+    },
+    {
+      "criterion": "`str(PromptError(\"m\", 3, 7))` equals `Line 3, column 7: m`; `PromptSyntaxError` and `UndefinedVariableError` are `PromptError` and `ValueError` subclasses; `UndefinedVariableError` exposes `name`; `Source.error` builds the error with the line and column of the given offset.",
+      "met": true
+    },
+    {
+      "criterion": "`BLOCK_COMMENT`, `LINE_COMMENT`, `LEADING_LAYOUT`, `TRAILING_LAYOUT` and `trim_layout` behave identically to v1's `_COMMENTS` alternatives, `_LEADING_LAYOUT`, `_TRAILING_LAYOUT` and `_trim_layout` on a set of sample strings (including `a //x\\r\\nb`).",
+      "met": true
+    },
+    {
+      "criterion": "`is_input_variable` is true for `variable_0` and `variable_12` and false for `variable_01`, `variable_`, `variable_a` and `foo`; `KEYWORDS` equals `{if, elseif, else, endif, and, or, not}`; `unescape_output` converts `\\{ \\} \\| \\$ \\<?` to the literal characters and keeps any other backslash pair as written.",
+      "met": true
+    },
+    {
+      "criterion": "`derive_seed(0, \"assign\", \"hair\", 1)` equals an integer constant pinned in `tests/test_seeding.py::DeriveSeedTests.test_golden_value`; the module uses `hashlib`, never `hash()`.",
+      "met": true
+    },
+    {
+      "criterion": "`RandomStreams(seed).body` produces the same sequence as `random.Random(seed)`; `for_assignment` and `for_input` each return a fresh `random.Random` seeded from `derive_seed(seed, \"assign\", name, occurrence)` and `derive_seed(seed, \"input\", name)` respectively.",
+      "met": true
+    },
+    {
+      "criterion": "`VariableTable.define_input` raises `ValueError` for a name that is not an input name; `assign` raises `ValueError` for an input name; `lookup` returns `None` for unknown names and the stored string otherwise; `__contains__` agrees with `lookup`.",
+      "met": true
+    },
+    {
+      "criterion": "`text_rules.IDENTIFIER` matches `hair`, `_x` and `hair_2` in full and does not match `5a` or an empty string.",
+      "met": true
+    },
+    {
+      "criterion": "The new foundation unit tests (including `tests/test_seeding.py`) exist and `python -m unittest discover -s tests -v` shows no failures.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:08:12Z",
+      "completed_at": "2026-11-17T20:09:52Z",
+      "duration_ms": 100000,
+      "summary": [
+        "Created dynamic_prompt/errors.py (Source, PromptError, PromptSyntaxError, UndefinedVariableError), text_rules.py (v1 constants moved verbatim plus IDENTIFIER, INPUT_VARIABLE, KEYWORDS, unescape_output) and evaluator.py runtime classes (derive_seed, RandomStreams, VariableTable).",
+        "Added tests/test_foundation.py and tests/test_seeding.py (golden derive_seed value 2917107427997320453), plus tests/_package_loader.py to import the package submodules while dynamic_prompt.py still shadows the package name.",
+        "Full suite passes: python -m unittest discover -s tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/errors.py",
+          "dynamic_prompt/text_rules.py",
+          "dynamic_prompt/evaluator.py",
+          "tests/_package_loader.py",
+          "tests/test_foundation.py",
+          "tests/test_seeding.py"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:09:52Z",
+          "note": "Import window resolved by registering dynamic_prompt/ as package dynamic_prompt_new; reusable by WP-003/WP-004. Delete once WP-005 adds __init__.py and removes dynamic_prompt.py.",
+          "loc": "tests/_package_loader.py"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:09:52Z",
+          "note": "derive_seed uses the first 8 bytes of the SHA-256 digest as a big-endian int; Source.error forwards extra keywords so UndefinedVariableError gets name.",
+          "loc": "dynamic_prompt/evaluator.py"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:09:52Z",
+          "note": "UndefinedVariableError has a different constructor signature than PromptError, so default exception pickling/copying (args = message, line, column) would fail for it. Irrelevant today; add __reduce__ if errors ever cross process boundaries.",
+          "loc": "dynamic_prompt/errors.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:09:59Z",
+      "completed_at": "2026-11-17T20:10:31Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Full suite: 71 tests, OK. Reviewed errors.py, text_rules.py and evaluator.py against every AC; constants match v1 patterns verbatim, derive_seed golden value 2917107427997320453 reproduced, no hash() use.",
+        "Manual edge checks: locate on empty text, CRLF and trailing newline; empty-string variable value is 'in' table and lookup returns ''; derive_seed separator avoids part-concatenation collisions."
+      ],
+      "metrics": {
+        "tests_passed": 71,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:10:31Z",
+          "note": "No test pins unescape_output on a double backslash before an escape; behaviour is single-pass and matches v1."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:10:47Z",
+      "completed_at": "2026-11-17T20:10:58Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed 4 files (errors.py, text_rules.py, evaluator.py, tests/_package_loader.py). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. The code is small, cohesive and matches the plan. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:10:58Z",
+          "note": "[documentation-forward] The project manifest should list dynamic_prompt/errors.py, text_rules.py and evaluator.py, and note that tests/_package_loader.py is temporary until WP-005 adds __init__.py."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:11:07Z",
+      "completed_at": "2026-11-17T20:11:25Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Addressed the reviewer's documentation-forward item: the project manifest file layout now lists dynamic_prompt/errors.py, text_rules.py and evaluator.py (marked in progress), the new test modules, the frozen legacy resolver, and tests/_package_loader.py flagged as temporary until the package gets __init__.py.",
+        "Clarified in the manifest that dynamic_prompt.py still shadows the package and remains the live resolver. README, help page and changelog unchanged: nothing user-visible changed in this WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:11:22Z",
+          "note": "Manifest layout lists \"in progress\" entries that must be finalized (markers removed, _package_loader.py entry deleted, dynamic_prompt.py entry removed) when WP-005 adds __init__.py. README.md, help page and changelog need no change yet since nothing user-visible changed.",
+          "loc": "docs/agents/project-manifest/README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-17T20:11:25Z",
+  "last_updated": "2026-11-17T20:11:25Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-17T20:09:52Z",
+      "notes": [
+        "WP-003/WP-004 tests: use tests/_package_loader.load_submodule(name) to import dynamic_prompt/<name>.py as dynamic_prompt_new.<name> (relative imports work). No __init__.py added yet, per plan.",
+        "Source.error(cls, message, offset, **extra) forwards extra keywords, e.g. name= for UndefinedVariableError.",
+        "The golden seed constant is pinned in tests/test_seeding.py::DeriveSeedTests.test_golden_value."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-17T20:10:31Z",
+      "notes": [
+        "All 9 AC verified; 71 tests pass. Only a low-priority coverage note on double-backslash unescape."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-17T20:10:58Z",
+      "notes": [
+        "No blocking findings. The UndefinedVariableError pickling caveat from the Developer is acceptable as is. tests/_package_loader.py must be removed once WP-005 lands."
+      ]
+    }
+  ]
+}

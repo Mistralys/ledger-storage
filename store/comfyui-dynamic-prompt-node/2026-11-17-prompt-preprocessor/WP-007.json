@@ -1,0 +1,185 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Node input sockets, node tests and Python-side exit gate",
+  "description": "**Plan Context:** Add a `<? ... ?>` preprocessor language (variables, `$var` interpolation, input variables) to the Dynamic Prompt Text node by replacing the v1 character scanner with a tokenizer, parser, tree and evaluator package, while every prompt without `$` or `<?` still resolves byte-for-byte as in v1 (release 2.0.0).\n\n**Description:** Add the optional `variables` Autogrow input to `nodes.py`, build the complete input mapping in `execute`, update the node description and tooltip, and extend the node tests and the `comfy_api` stub.\n\n**Scope:**\n- `nodes.py`\n- `tests/test_dynamic_prompt.py` (`_load_package()` stub gains `io.Autogrow`; `test_schema` unpacks three inputs; four new node tests)\n- Root `__init__.py` (verify unchanged)\n\n**Deliverables:**\n- Constants `MAX_INPUT_VARIABLES = 20` and `INPUT_VARIABLE_PREFIX = \"variable_\"` in `nodes.py`.\n- `define_schema` appends `io.Autogrow.Input(\"variables\", optional=True, template=io.Autogrow.TemplatePrefix(input=io.String.Input(\"variable\", tooltip=...), prefix=\"variable_\", min=0, max=MAX_INPUT_VARIABLES), tooltip=...)` after `seed`.\n- `execute(cls, text, seed, variables=None)` building `{variable_0 ... variable_19: str}` (unconnected is `\"\"`) and calling `resolve_dynamic_prompt(text, seed, inputs=inputs)`.\n- Updated node `description` and `text` tooltip mentioning variables, `<? $name = ... ?>`, `$name` and `$variable_N`; `dynamic_prompts=False` unchanged.\n- Test stub extension and new tests `test_schema_variables_input`, `test_execute_without_variables`, `test_execute_with_variables`, `test_execute_propagates_prompt_error`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The resolver stays ComfyUI-free and testable because `nodes.py` turns the Autogrow dict into a complete `{variable_N: str}` mapping and the resolver sees only plain strings; keeping the slot count in the node means a number above the socket count is still reported as a typo. `TemplatePrefix` gives 0-based names, the same numbering users know from other Autogrow nodes, with no name list to maintain. `execute` needs a defaulted keyword parameter because ComfyUI omits an unconnected optional input.\n\n**Rejected Approaches:** Fixed optional String inputs `input_a`...`input_d`: fixed count and permanent clutter. `Autogrow.TemplateNames` with a generated `variable_1`-based list: works around ComfyUI's 0-based numbering for no real gain (user decision). One `JSON_OBJECT` input whose keys become variables: rejected by the user because it would tie the node to `comfyui-json-nodes`. Treating any unknown `variable_N` as empty in the resolver: would hide typos beyond the socket count.\n\n**Notes:** Depends on WP-006 (resolver `inputs` keyword). Exit gate covers WP-001, WP-002, WP-003, WP-004, WP-005 and WP-006 by number, so the Sequencer must order this WP after all of them; the plan states no further code WP follows. The frontend rendering of `min=0` cannot be verified here (see Human Actions). Node tests load the repo as package `dynamic_prompt_pkg` with `comfy_api` stubbed; the stub `Input(id, **kw)` stores keyword arguments in `.kw`. `tests/test_dynamic_prompt.py` is also read by WP-005's parity test, which must keep passing.\n\n**Code Observations:** `nodes.py` is L1-L35; `execute(cls, text, seed)` returns `io.NodeOutput(resolve_dynamic_prompt(text, seed))` with no exception handling, so errors propagate to ComfyUI [brief]. Description at L10 and `text` tooltip at L17-L18 mention only `{a|b|c}` [brief]. Upstream Autogrow: `TemplatePrefix` slots are `prefix0`...`prefix{max-1}`, `min=0` allowed, widget templates forced connection-only, only connected slots are passed to `execute` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The node schema has a third input, an optional `io.Autogrow` input with id `variables`, whose template is `TemplatePrefix` with a String slot input, `prefix=\"variable_\"`, `min=0`, `max=20`; `text` and `seed` inputs are unchanged (`dynamic_prompts=False` kept).",
+      "met": true
+    },
+    {
+      "criterion": "`execute(\"{a|b}\", 7)` and `execute(\"{a|b}\", 7, variables={})` both equal `resolve(\"{a|b}\", 7)`; `execute` also tolerates `variables=None`.",
+      "met": true
+    },
+    {
+      "criterion": "`execute(\"x $variable_1 $variable_0\", 0, variables={\"variable_1\": \"b\"})` returns `x b ` (slot 0 unconnected is empty).",
+      "met": true
+    },
+    {
+      "criterion": "`execute(\"$missing\", 0)` raises the package-loaded `UndefinedVariableError` (taken from `sys.modules[\"dynamic_prompt_pkg.dynamic_prompt\"]`, not the top-level import) and the message starts with `Line 1, column 1:`.",
+      "met": true
+    },
+    {
+      "criterion": "`test_schema` unpacks `text, seed, variables = schema.inputs` with its existing assertions kept; all other existing tests in `tests/test_dynamic_prompt.py` pass without modification; the root `__init__.py` is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "The node description and `text` tooltip mention variables, `<? $name = ... ?>` and `$variable_N`.",
+      "met": true
+    },
+    {
+      "criterion": "`nodes.py` defines `MAX_INPUT_VARIABLES = 20` and `INPUT_VARIABLE_PREFIX = \"variable_\"`, and the schema's `max` and `prefix` take their values from them.",
+      "met": true
+    },
+    {
+      "criterion": "`execute` passes every slot `variable_0` to `variable_19` to the resolver, unconnected ones as `\"\"`: `execute(\"a$variable_19\", 0)` returns `a`, and `execute(\"$variable_20\", 0)` raises the package-loaded `UndefinedVariableError`.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate: no new failures against a recorded baseline across the work of WP-001, WP-002, WP-003, WP-004, WP-005 and WP-006. The baseline is the result of `python -m unittest discover -s tests -v` run in a temporary git worktree on the run's base commit (for example the merge-base with the base branch); only failures new since the baseline fail the gate. No `dynamic_prompt.py` file remains, and the suite run at the end includes `test_parity`, `test_lexer`, `test_parser`, `test_variables`, `test_whitespace`, `test_errors`, `test_seeding`, `test_inputs`, `test_package_hygiene` and `test_dynamic_prompt`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:33:07Z",
+      "completed_at": "2026-11-17T20:33:37Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Added optional Autogrow `variables` input (TemplatePrefix, prefix variable_, min 0, max 20) and constants to nodes.py; execute builds the full variable_0..variable_19 mapping and passes it as inputs=; updated description and text tooltip.",
+        "Extended comfy_api stub with io.Autogrow and added schema/execute tests; full suite passes and no dynamic_prompt.py remains."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "nodes.py",
+          "tests/test_dynamic_prompt.py"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:33:37Z",
+          "note": "No observations — code in the touched files is clean and consistent.",
+          "loc": "nodes.py"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:33:37Z",
+          "note": "Baseline: v1 suite was passing at base commit; the current full suite (all listed test modules) passes with no failures, so no new failures. Frontend rendering of min=0 not verifiable here.",
+          "loc": "nodes.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:33:52Z",
+      "completed_at": "2026-11-17T20:34:07Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Full suite: 335 tests pass (python -m unittest discover -s tests). dynamic_prompt.py is removed, the dynamic_prompt/ package is in place, and root __init__.py is unmodified.",
+        "Read nodes.py and checked each AC against it and the node tests: Autogrow schema, constants, execute mapping of variable_0 to variable_19, None/{} handling, error propagation, and description and tooltip text. All AC met."
+      ],
+      "metrics": {
+        "tests_passed": 335,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:34:07Z",
+          "note": "execute does not coerce non-string values in the variables dict. The resolver receives whatever ComfyUI passes, which is a string for String inputs. Acceptable.",
+          "loc": "nodes.py"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:34:07Z",
+          "note": "The Autogrow min=0 frontend rendering cannot be verified in unit tests and needs manual checking in ComfyUI.",
+          "loc": "nodes.py"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:34:22Z",
+      "completed_at": "2026-11-17T20:34:35Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed 2 files (nodes.py, tests/test_dynamic_prompt.py). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:34:35Z",
+          "note": "[documentation-forward] README.md, docs/Mistralys_DynamicPromptText.md and docs/agents/project-manifest/README.md should document the new optional 'variables' Autogrow input (variable_0..variable_19, 0-based, connection-only) and changelog.md should have a WIP entry, per AGENTS.md maintenance rules."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:34:50Z",
+      "completed_at": "2026-11-17T20:35:18Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Documented the optional `variables` Autogrow input (variable_0..variable_19, 0-based, connection-only, unconnected is empty, above 19 undefined, read-only) plus variable syntax in README.md, the in-app help page, the project manifest and changelog WIP.",
+        "Addressed the reviewer's documentation-forward item. Removed the stale manifest claim that inputs raised NotImplementedError, and updated the README dev note to the dynamic_prompt/ package. Flagged the Autogrow min=0 frontend rendering as needing a manual check in ComfyUI (recorded in the manifest)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "docs/Mistralys_DynamicPromptText.md",
+          "docs/agents/project-manifest/README.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-17T20:35:18Z",
+          "note": "Manifest described input variables as not yet available; corrected.",
+          "loc": "docs/agents/project-manifest/README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-17T20:35:18Z",
+  "last_updated": "2026-11-17T20:35:18Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-17T20:34:35Z",
+      "notes": [
+        "Code is clean. Documentation must cover the new Autogrow input and $variable_N naming, and flag that min=0 frontend rendering needs a manual check in ComfyUI."
+      ]
+    }
+  ]
+}

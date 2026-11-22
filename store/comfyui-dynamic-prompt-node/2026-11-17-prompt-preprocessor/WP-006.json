@@ -1,0 +1,220 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Input variables in the resolver",
+  "description": "**Plan Context:** Add a `<? ... ?>` preprocessor language (variables, `$var` interpolation, input variables) to the Dynamic Prompt Text node by replacing the v1 character scanner with a tokenizer, parser, tree and evaluator package, while every prompt without `$` or `<?` still resolves byte-for-byte as in v1 (release 2.0.0).\n\n**Description:** Implement the `inputs` mapping in `resolve_dynamic_prompt`: validate it, resolve each input value as a v1-syntax template on its own stream, and expose the values as read-only `$variable_N`.\n\n**Scope:**\n- `dynamic_prompt/__init__.py` (input resolution, key and value validation, docstring on the input dialect and the boundary edge)\n- `tests/test_inputs.py` (new)\n- `tests/test_seeding.py` (add `test_input_stream_golden_value`)\n\n**Deliverables:**\n- Pipeline step 0 in the facade: for each input, `Source(value)`, `lex(..., Dialect.INPUT)`, parse, evaluate with `streams.for_input(name)`, `define_input`; invalid keys raise `ValueError`, non-string values raise `TypeError`.\n- Docstring documenting the `INPUT` dialect and the trailing-backslash boundary edge.\n- Tests: `InputValueTests`, `InputSeedingTests`, `InputErrorTests`, and the pinned input-stream golden value.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Wiring a String output into a socket is how ComfyUI nodes normally share values, so the resolver only receives plain strings and stays ComfyUI-free. Each input gets its own stream, so connected inputs never change the body's choices or each other. The `INPUT` dialect is minimal because externally loaded text is data: making `$` and `<?` literal protects file-loaded text from failing on a stray `$word` and makes an input resolve identically to a v1 resolve; adding `$` later is additive. Values are resolved as templates because choice lists kept in files are the main use case.\n\n**Rejected Approaches:** Full prompt syntax with `$variable_M` references for lower inputs and strict errors: unrequested, costs numeric ordering, labels and a second error form (deferred as an additive opt-in). Inserting input values as literal text: choice lists in files are the main use case. Input overriding assignment, or assignment acting as a default: the user wants a connected input used as given.\n\n**Notes:** Depends on WP-005 (facade and evaluator). This WP and WP-005 both edit `dynamic_prompt/__init__.py` and `tests/test_seeding.py`; WP-005 first. `tests/test_parity.py`'s generator is reused for the parity-with-inputs test; WP-005 must keep it importable.\n\n**Code Observations:** Unconnected slots are omitted from the Autogrow dict, which is why `nodes.py` (WP-007) builds the complete mapping and the resolver treats an unknown `variable_N` as undefined [plan].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A connected input is available as `$variable_N` in prompt text, a string and a value group; choices in it are resolved once, so `{red|blue}` used twice yields the same colour and both options occur across seeds 0-49.",
+      "met": true
+    },
+    {
+      "criterion": "An empty-string input yields `\"\"` without error; `$variable_20` (not in the mapping) raises `UndefinedVariableError`; a direct call without `inputs` defines no input variables.",
+      "met": true
+    },
+    {
+      "criterion": "An input value is resolved with v1 syntax only: `\\{x\\}` stays literal, `/* c */` is removed, an unclosed `{` stays a literal brace, and `$price`, `$variable_0` and `<?` in the value are inserted as written and never raise.",
+      "met": true
+    },
+    {
+      "criterion": "A value ending in a lone backslash followed by `|` in the prompt unescapes across the boundary (pinned by `test_input_trailing_backslash_boundary`).",
+      "met": true
+    },
+    {
+      "criterion": "For seeds 0-49, an input's pick is unchanged by editing the prompt or by connecting or changing another input, and the body choices of `{a|b|c} {d|e|f}` are identical with and without inputs connected; generated parity prompts with inputs `{x|y}` connected equal the v1 oracle.",
+      "met": true
+    },
+    {
+      "criterion": "`derive_seed(0, \"input\", \"variable_0\")` equals a pinned integer constant in `test_input_stream_golden_value`.",
+      "met": true
+    },
+    {
+      "criterion": "Assigning to `$variable_N` raises `PromptSyntaxError` with exact line and column, with the input absent, connected, and inside an unchosen option; `inputs={\"foo\": \"x\"}` and `{\"variable_01\": \"x\"}` raise `ValueError`; a non-string value raises `TypeError`.",
+      "met": true
+    },
+    {
+      "criterion": "The facade docstring documents the `INPUT` dialect and the trailing-backslash boundary edge.",
+      "met": true
+    },
+    {
+      "criterion": "`python -m unittest discover -s tests -v` shows no failures.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:29:26Z",
+      "completed_at": "2026-11-17T20:30:51Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Implemented the inputs mapping in resolve_dynamic_prompt: names and values are validated up front (ValueError / TypeError), then each value is lexed with Dialect.INPUT, parsed, evaluated on streams.for_input(name) and defined read-only via define_input.",
+        "Added Evaluator.evaluate_with for evaluating on an explicit stream, documented the INPUT dialect and the trailing-backslash boundary edge in the facade docstring, added tests/test_inputs.py and the pinned input-stream golden value."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/__init__.py",
+          "dynamic_prompt/evaluator.py",
+          "tests/test_inputs.py",
+          "tests/test_seeding.py"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 330,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:30:51Z",
+          "note": "Evaluator.evaluate_with added as a public entry for evaluating on an explicit stream; inputs are validated before any is resolved so errors never leave partial state.",
+          "loc": "dynamic_prompt/evaluator.py"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:30:51Z",
+          "note": "No other observations - code in the touched files is clean and consistent. Note the pre-existing parser error for a bare numeric value (Unexpected character '1') is terse; a hint that values must be strings/groups could help users.",
+          "loc": "dynamic_prompt/lexer.py"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:30:58Z",
+      "completed_at": "2026-11-17T20:31:14Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Full suite: 330 tests, 0 failures. Pinned tests test_input_trailing_backslash_boundary and test_input_stream_golden_value exist and pass; facade docstring documents the INPUT dialect.",
+        "Manual probes confirmed: same input used twice resolves once; None/int values raise TypeError; 'variable_00' and '' raise ValueError; empty or None inputs are no-ops; assigning to an input raises PromptSyntaxError with line and column; an unclosed brace in an input stays literal."
+      ],
+      "metrics": {
+        "tests_passed": 330,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:31:14Z",
+          "note": "No test observations - test infrastructure and coverage are adequate for the verified scope. Optional: add an explicit test for non-ASCII input values and a hint in the bare-numeric parse error.",
+          "loc": "tests/test_inputs.py"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:31:30Z",
+      "completed_at": "2026-11-17T20:31:53Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Audited 4 files across all 14 areas. No Critical, High or Medium findings. Input names pass a strict allowlist and values must be str. Input text is never evaluated as code and has no file, network or shell access. The INPUT dialect keeps $ and <? literal. There are no dependencies. One Low observation: deeply nested braces raise RecursionError. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/__init__.py",
+          "dynamic_prompt/evaluator.py",
+          "dynamic_prompt/text_rules.py",
+          "dynamic_prompt/parser.py",
+          "tests/test_inputs.py",
+          "tests/test_seeding.py"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:31:53Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:32:09Z",
+      "completed_at": "2026-11-17T20:32:20Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed dynamic_prompt/__init__.py and the evaluate_with addition in evaluator.py. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Validation runs before any resolution, so a bad input leaves no partial state. Each input gets its own stream. The INPUT dialect and the boundary edge are documented in the docstring. The suite passes (330 tests). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "dynamic_prompt/__init__.py",
+          "dynamic_prompt/evaluator.py"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:32:20Z",
+          "note": "Two-pass _resolve_inputs (validate all, then resolve) gives atomic error behaviour and keeps input streams independent of mapping order. Note: RandomStreams.for_input keys by name, so order independence holds."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:32:20Z",
+          "note": "Optional: the bare-numeric parse error ('Unexpected character') could hint that values must be strings or groups."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:32:22Z",
+          "note": "Validate-all-then-resolve in _resolve_inputs is a reusable pattern for atomic error behaviour.",
+          "loc": "dynamic_prompt/__init__.py"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-17T20:32:34Z",
+      "completed_at": "2026-11-17T20:32:52Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Grammar doc section 11 and the package layout already covered input semantics; added the new Evaluator.evaluate_with entry point to the evaluator descriptions in the project manifest and the grammar doc. User-facing README and node help are deferred to the node-wiring and user-doc WPs, since nodes.py does not yet expose the sockets.",
+        "No documentation-forward items from code review."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/README.md",
+          "docs/agents/project-manifest/preprocessor-grammar.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-17T20:32:49Z",
+          "note": "README.md and docs/Mistralys_DynamicPromptText.md do not yet describe variable_N inputs; expected to be covered by the node-wiring and user-doc WPs (WP-007, WP-009, WP-010) once nodes.py exposes the sockets.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-17T20:32:52Z",
+  "last_updated": "2026-11-17T20:32:52Z"
+}
