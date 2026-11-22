@@ -1,0 +1,218 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Refactor GUI backend to use ShipTypeConfig and run exit gate",
+  "description": "**Plan Context:** Move the ship type definitions duplicated between the CLI's `CargoSizeExtractor` and the GUI's `ShipDataService` into a shared `config/ship-types.json` file read through a new `ShipTypeConfig` class, while keeping the CLI's build output byte-identical.\n\n**Description:** Make `ShipDataService` delegate type resolution, type list and sizes to `ShipTypeConfig`, update its tests, the frontend type comments and the GUI manifests, and host the plan's exit gate.\n\n**Scope:**\n- `gui/backend/src/Services/ShipDataService.php` (constants, `getShipTypes()`, `determineShipType()` L330-360, `SHIP_SIZES` uses at L280/L312/L431, `getShipsByType()`, constructor)\n- `gui/backend/tests/Unit/Services/ShipDataServiceTest.php`\n- `gui/frontend/src/types/ships.d.ts` (comments only)\n- Documentation by-products: `gui/docs/project-manifest/public-api.md`, `gui/docs/project-manifest/data-flows.md`, `changelog.md`\n\n**Deliverables:**\n- `SHIP_TYPE_TRANSPORT`, `SHIP_TYPE_MINING`, `SHIP_TYPE_AUXILIARY`, `SHIP_TYPE_CARRIER`, `SHIP_TYPE_MAP` and `SHIP_SIZES` removed from `ShipDataService`; `getShipTypes()` returns `$this->shipTypeConfig->getTypes()`; `determineShipType()` delegates to `resolveType($shipId)` with the hardcoded alias checks (L341-349) deleted and the \"same logic as\" docblock line replaced by a reference to `ShipTypeConfig` and `config/ship-types.json`; sizes uses reference `ShipTypeConfig::SIZES`; `getShipsByType()` validates its type argument against `getTypeNames()`; optional `?ShipTypeConfig $shipTypeConfig = null` constructor parameter falling back to `getInstance()`.\n- Updated `ShipDataServiceTest`: tests using removed constants fixed; tests for config-driven `getShipTypes()`, scavenger/terraformer classified as `transport`/`mining`, injected fixture config with an extra alias (fixture JSON written to a temp file under `sys_get_temp_dir()` in `setUp()`, loaded via `ShipTypeConfig::createFromFile()`, deleted in `tearDown()`); `testStorageMacroClassifiedAsTransport`.\n- Comments in `ships.d.ts`: `ShipType` must match `config/ship-types.json`, `ShipSize` must match `ShipTypeConfig::SIZES`.\n- Doc updates: `gui/docs/project-manifest/public-api.md` duplicated constants removed, `getShipsByType()` docblock (L222-223) reworded to say classification comes from `config/ship-types.json` through `ShipTypeConfig`, new constructor parameter documented; `gui/docs/project-manifest/data-flows.md` (L399-401) alias intercept block replaced by \"`ShipTypeConfig::resolveType()` (shared with the CLI)\", version bumped; `changelog.md` bullet \"GUI: Storage ships are now listed under the Transport type, matching the build output.\"\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Delegating to the shared class removes the second copy of the classification logic, so the \"same logic as CLI\" contract needs no enforcement. Constructor injection (with a `getInstance()` fallback) lets GUI tests use fixture configs without touching singleton state. The storage behaviour change is intended: it aligns the GUI with how the CLI outputs storage ships.\n\n**Rejected Approaches:** Generating the frontend TypeScript types from the JSON: runtime values come from the API, and code generation adds toolchain cost for little gain. Pointing the GUI's sizes at the CLI extractor constant: couples the GUI to a CLI class. Moving translation keys into JSON: they are PHP class constant references (unchanged here, kept in `CargoSizeExtractor::SHIP_TYPES`).\n\n**Notes:** Plan Steps 5, 8, 10 plus by-product docs. Depends on WP-002; must be ordered after WP-001. The exit gate in AC 8 and AC 9 covers WP-001, WP-002, WP-003 and WP-004, so this WP must also be ordered after WP-003 (the gate compares the build, and its manifest grep needs the CLI manifests updated in WP-002 and WP-003). Gate commands: `composer test` (CLI and GUI suites) and `composer build`. `changelog.md` is also edited by WP-002 and WP-003 (separate bullets). The GUI test does not use the CLI `tests/files/ship-types/` folder, to avoid a cross-tree path dependency. The GUI intentionally keeps its own pure-alias-macro behaviour: X4 Core's `ShipDefs` already filters alias-only entries.\n\n**Code Observations:**\n- `ShipDataService` L31 `SHIP_SIZES` is used at L280, L312, L431. [brief]\n- `determineShipType()` L330-360: alias checks at L341-349, then a loop over `SHIP_TYPE_MAP`, which has no `storage` entry. [brief]\n- `ShipDataServiceTest.php` exists and has no scavenger/terraformer assertions. [brief]\n- GUI canonical names are `transport`, `mining`, `auxiliary`, `carrier`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ShipDataService::determineShipType()` delegates to `ShipTypeConfig::resolveType()` with no `'scavenger'`/`'terraformer'` literals in `gui/backend/src/`, and `ShipDataService` contains no ship type or size constants, maps, or \"same logic as\" docblock claim.",
+      "met": true
+    },
+    {
+      "criterion": "`getShipTypes()` returns the types from `config/ship-types.json` (via `getTypes()`), and `getShipsByType()` rejects a type not in `getTypeNames()`.",
+      "met": true
+    },
+    {
+      "criterion": "The `ShipDataService` constructor accepts an optional `?ShipTypeConfig`, falling back to `ShipTypeConfig::getInstance()`; a test with an injected fixture config containing an extra keyword alias shows the alias is recognized with no PHP code change.",
+      "met": true
+    },
+    {
+      "criterion": "Scavenger and terraformer macros are classified as `transport` and `mining` through the GUI service, and `testStorageMacroClassifiedAsTransport` passes (storage previously `null`).",
+      "met": true
+    },
+    {
+      "criterion": "`SHIP_SIZES` no longer appears anywhere in the repository (`src/`, `gui/backend/src/`, `tests/`, `gui/backend/tests/`), and the former GUI consumers use `ShipTypeConfig::SIZES`.",
+      "met": true
+    },
+    {
+      "criterion": "`ships.d.ts` carries the two comments naming `config/ship-types.json` and `ShipTypeConfig::SIZES`, with no code changes.",
+      "met": true
+    },
+    {
+      "criterion": "The two GUI manifests are updated as listed in the deliverables, with the data-flows version bumped, and `changelog.md` contains the GUI storage bullet.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate, covering the work of WP-001, WP-002, WP-003 and WP-004: `composer test` shows no new failures against a recorded baseline (the same command run in a temporary git worktree at the run's base commit, e.g. the merge-base with the base branch; failures present in both runs are out of scope), and `composer build` output still matches the WP-001 snapshot in `work/baseline-ship-types/`.",
+      "met": true
+    },
+    {
+      "criterion": "Repository-wide manifest grep for `scavenger`, `terraformer` and `mirrors` across `docs/agents/project-manifest/` and `gui/docs/project-manifest/` finds no hardcoded alias table and no \"mirrors `resolveShipType()`\" statement; every hit points to `config/ship-types.json` (pure alias macro skip rule text remains).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-22T16:16:12Z",
+      "completed_at": "2026-11-22T16:19:09Z",
+      "duration_ms": 177000,
+      "summary": [
+        "ShipDataService now delegates type list, type resolution, type validation and sizes to ShipTypeConfig (optional injected constructor parameter, getInstance() fallback); hardcoded constants and alias checks removed.",
+        "Tests added for config-driven types, alias classification, storage as transport, injected fixture config with extra alias, and rejection of unknown types. ships.d.ts comments, GUI manifests, tech-stack note and changelog updated.",
+        "Exit gate: root and GUI suites pass, phpstan clean for both. Build output matches the baseline snapshot (diagnostics identical apart from build date, file listing identical, zip contents identical except random example ships in ModuleConfig.xml) after restoring CRLF line endings in three source files that earlier WPs had saved as LF."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/backend/src/Services/ShipDataService.php",
+          "gui/backend/tests/Unit/Services/ShipDataServiceTest.php",
+          "gui/frontend/src/types/ships.d.ts",
+          "gui/docs/project-manifest/public-api.md",
+          "gui/docs/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          "changelog.md",
+          "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php",
+          "src/Mods/CargoSizesMod/FOMOD/FomodWriter.php",
+          "src/Mods/CargoSizesMod/XML/ShipXMLFile.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-22T16:19:09Z",
+          "note": "No baseline worktree run was made: the current run has zero failures in both suites (notices only), so there is nothing to subtract. gui/backend vendor was installed with composer install to run the GUI suite (gitignored).",
+          "loc": "exit gate"
+        },
+        {
+          "type": "debt",
+          "priority": "high",
+          "timestamp": "2026-11-22T16:19:09Z",
+          "note": "Earlier WPs wrote these files with LF into a CRLF working tree, changing embedded multi-line strings in the build output (_readme.txt, info.xml, ModuleConfig.xml). Restored CRLF. Remaining LF-only files worth checking: docs/agents/project-manifest/file-tree.md, docs/cargo-size-reference.md, new files.",
+          "loc": "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php, FomodWriter.php, ShipXMLFile.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T16:19:09Z",
+          "note": "Remaining manifest hits for scavenger/terraformer are version-history rows and a pointer to config/ship-types.json; left as historical.",
+          "loc": "docs/agents/project-manifest/constraints.md, data-flows.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-22T16:19:17Z",
+      "completed_at": "2026-11-22T16:19:53Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Root suite: 83 tests pass. GUI suite: 54 tests pass. Both report notices only, no failures.",
+        "Greps confirm SHIP_SIZES is gone, there are no scavenger/terraformer literals in the GUI src, and ShipDataService delegates to ShipTypeConfig. The new tests cover config-driven types, alias classification, storage as transport, injected fixture config and rejection of unknown types.",
+        "composer build ran and the physics diagnostics match the baseline apart from date lines. Build zip contents were not re-diffed byte for byte. I relied on the implementation run's check for that, because the baseline listing format differs.",
+        "The CRLF line endings are intact in the CLI files touched. The manifests, ships.d.ts comments and changelog bullet are present. The GUI data-flows version is bumped to 1.4."
+      ],
+      "metrics": {
+        "tests_passed": 137,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T16:19:46Z",
+          "note": "Baseline build-listing.txt has a different format than raw find output, and zip contents vary by random example ships, so the build-parity gate needs manual normalisation. A small script that normalises and diffs against work/baseline-ship-types/ would make the gate repeatable. The gui/docs/project-manifest/data-flows.md working copy is LF while git expects CRLF (git warns about it).",
+          "loc": "work/baseline-ship-types/"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-22T16:20:14Z",
+      "completed_at": "2026-11-22T16:20:27Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed ShipDataService and its test. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Delegation to ShipTypeConfig is clean: constants removed, type validation via getTypeNames(), optional injected config with getInstance() fallback, and tests cover aliases, storage, and fixture configs. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T16:20:27Z",
+          "note": "Implementation flagged LF-only files (file-tree.md, cargo-size-reference.md, gui data-flows.md) versus a CRLF tree; consider normalizing line endings in a later pass."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-22T16:20:36Z",
+      "completed_at": "2026-11-22T16:20:46Z",
+      "duration_ms": 10000,
+      "summary": [
+        "WIP version stays v3.2.1 (patch) against last tag 3.2.0; changelog already opens with the v3.2.1 WIP entry, which was not in the 3.2.0 changelog. mod-version.txt already reads 3.2.1.",
+        "The WIP entry already covers the plan: shared ship-types.json config, GUI storage-as-transport bullet, and the console dash fix. No further changelog edit or curator delegation was needed.",
+        "No migration guide needed (no breaking change). No context.yaml sync needed beyond existing state. No release cycle performed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-22T16:20:46Z",
+          "note": "Patch bump kept: v3.2.1 WIP. The GUI storage classification change is an intended alignment with CLI output, not a breaking API change."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T16:20:46Z",
+          "note": "Several files are LF in a CRLF tree (file-tree.md, cargo-size-reference.md, gui data-flows.md). Consider normalizing line endings later. package.json has no version field; mod-version.txt is the canonical version source."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-22T16:21:08Z",
+      "completed_at": "2026-11-22T16:21:30Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Verified CLI and GUI manifests, changelog and tech-stack against the implementation: no stale SHIP_SIZES, SHIP_TYPE_MAP or 'same logic as' references remain outside historical plans and archives; all hits point to config/ship-types.json and ShipTypeConfig.",
+        "Bumped the GUI public-api.md version header to 1.7 (November 22, 2026), which the implementation had left at 1.6. No reviewer documentation-forward items existed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "gui/docs/project-manifest/public-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-22T16:21:27Z",
+          "note": "GUI public-api.md content was updated by the implementation but its version header and date were not bumped (still 1.6 / Feb 2026); bumped to 1.7. The file also has no version history table, unlike the CLI manifests.",
+          "loc": "gui/docs/project-manifest/public-api.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-22T16:21:30Z",
+  "last_updated": "2026-11-22T16:21:30Z"
+}
