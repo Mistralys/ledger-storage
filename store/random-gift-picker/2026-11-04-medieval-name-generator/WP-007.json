@@ -1,0 +1,268 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Third preference in the cookie and request context",
+  "description": "**Plan Context:** Add a second, \"medieval\" card-name generator (one medieval first name plus one surname) to the random gift picker, chosen as a third per-browser participant preference stored in the `gp_prefs` cookie, with each stored layout recording its generator and re-rolling the names when the generator changes.\n\n**Description:** Extends `gp_prefs` to `<lang>.<theme>.<generator>` (still reading the old two-part form) and gives `AppContext` the effective generator, the generator list for templates and a generator-aware `preview()`.\n\n**Scope:**\n- `src/Http/PreferenceSet.php`, `src/Http/Preferences.php`, `src/Http/AppContext.php`\n- `tests/Http/PreferencesTest.php`, `tests/Http/IndexPageTest.php`, `tests/Http/EntryPointTest.php`\n- `tests/Support/HttpTestCase.php`, `tests/Support/entrypoint_probe.php`\n- `README.md` (\"Participant preferences\": cookie format, the generator in the menus and a pointer to the re-roll rules with the two-browser note; \"Preferences, return targets and URLs\"; HTTP test helpers: `confirmedPreferences()` signature)\n- `docs/agents/projects/tool-description.md` (preferences description, only if it lists only language and theme)\n\n**Deliverables:**\n- `PreferenceSet::$generator`.\n- `Preferences`: constructor gains `array $generatorCodes` and `string $defaultGenerator`; `defaultGenerator()`; `create(mixed $language, mixed $theme, mixed $generator = null)`; `read()` accepting two or three dot-separated parts; `cookieValue()` writing three parts; class docblock updated.\n- `AppContext`: `Preferences` built with `NameGeneratorType::codes()` and `NameGeneratorType::DEFAULT->value`; `nameGenerator(): NameGeneratorType`; `nameGenerators(): list<array{code: string, key: string}>`; `preview()` with a third allowlist-checked `mixed $generator` argument; class docblock updated.\n- Test helpers: `HttpTestCase::confirmedPreferences($language = 'en', $theme = 'default', $generator = 'fantasy')` writing three parts, and `entrypoint_probe.php` printing `generator`.\n- Updated tests and documentation as listed in Scope.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The setting is a participant preference, not an event setting: the switch lives in the meta-navigation, which exists only on participant pages and is per browser like language and theme (`setup.php` has neither). Extending `gp_prefs` keeps one documented single source, and accepting the two-part form keeps returning participants confirmed.\n\n**Rejected Approaches:** An event-wide setting in `settings.json` edited on `setup.php` (it has no preferences and would change every participant's names at once); a per-person server-side setting. A separate `gp_generator` cookie (would split confirmation logic across two values); requiring three parts and dropping old cookies (sends every returning participant back to the welcome step). Changing `Preferences::create()` to a named-argument or array API (rejected structural change: only `preferences.php` and tests call it and each value has its own allowlist; reconsider if a fourth preference arrives).\n\n**Notes:** Depends on WP-005 (`NameGeneratorType::codes()` and `DEFAULT`). `AppContext.php` is also edited by WP-009 (`pageVariables()`), which must follow this WP; `tests/Http/EntryPointTest.php` is also edited by WP-009 (the `pageVariables()` key test) and WP-012 (error page menu). `docs/agents/projects/tool-description.md` is also edited by WP-004 (L48) and WP-006 (L34); this WP owns only the preferences description. `README.md` \"Preferences, return targets and URLs\" is also edited by WP-009 and WP-010, different paragraphs. `Preferences::__construct` gains required arguments, so its only production caller `AppContext` (L71) must change in this same WP. A cookie written by the current version (`<lang>.<theme>`) must keep counting as confirmed. Allowlists are handed to `Preferences` through its constructor, as today.\n\n**Code Observations:**\n- `Preferences` (L13–L90): `__construct(array $languageCodes, array $themeCodes, string $defaultTheme, AppUrl $appUrl)`; `read()` rejects empty values, values over 80 characters and anything that does not `explode('.')` into exactly two parts. [brief]\n- `new PreferenceSet(...)` is constructed in `src/Http/Preferences.php` (L46) and `tests/Http/PreferencesTest.php` (L25, L49, L58) only; `new Preferences(...)` in `src/Http/AppContext.php` (L71) and `PreferencesTest.php` (L17). [brief, added by Plan Auditor, unverified]\n- Tests pinning the cookie format: `PreferencesTest` (the `$unconfirmed` list includes `'en'`, `'en.default.x'`, `'en.default '`), `PreferencesEndpointTest` (`gp_prefs=de.default` at L35, L65, L73, L78, L117–L163; handled in WP-010), `WelcomePageTest` (L133; handled in WP-011), `HttpTestCase::confirmedPreferences()` (L44–L47), and tests sending two-part cookies directly (`IndexPageTest`, `HttpServerTest`, `SetupPageTest`, `EntryPointTest`). [brief]\n- `entrypoint_probe.php` (L19–L34): the `context` mode prints `language`, `translator`, `theme`, `confirmed`, `themes`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`Preferences::defaultGenerator()` returns the configured default; `Preferences::create()` with no generator (or `null`) yields the default generator, while an explicitly invalid generator returns `null`; `read()` accepts both the three-part value and the old two-part value (default generator), and `cookieValue()`/`write()` always write three parts.",
+      "met": true
+    },
+    {
+      "criterion": "An unknown generator, an empty generator, a four-part value, upper-case and whitespace variants are unconfirmed (cookie treated as absent), the 80-character cap still holds, and the round trip works (proven by `PreferencesTest`).",
+      "met": true
+    },
+    {
+      "criterion": "`AppContext::nameGenerator()` returns the cookie's generator or the default, `nameGenerators()` returns `list<array{code, key}>` derived from `NameGeneratorType::cases()`, and `preview()` accepts a generator that replaces the effective one for the request only (an invalid value is ignored).",
+      "met": true
+    },
+    {
+      "criterion": "The `entrypoint_probe.php` `context` mode reports the effective generator; `EntryPointTest` shows a valid three-part cookie resolving to medieval and a legacy two-part and an invalid cookie resolving to fantasy.",
+      "met": true
+    },
+    {
+      "criterion": "`IndexPageTest`'s invalid-cookie list gains an unknown generator, an empty generator and a four-part value, each redirecting to `welcome.php`, and a two-part cookie still shows the list; existing tests that send two-part cookies directly still pass.",
+      "met": true
+    },
+    {
+      "criterion": "`HttpTestCase::confirmedPreferences()` takes a generator and writes three parts.",
+      "met": true
+    },
+    {
+      "criterion": "README \"Participant preferences\" and \"Preferences, return targets and URLs\" describe the three-part cookie with the tolerated two-part form, `PreferenceSet`, `AppContext::nameGenerator()` and the `generator` preview; `tool-description.md` no longer lists only language and theme where it described preferences; README \"Participant preferences\" also lists the generator among the menus and states the re-roll and two-browser behaviour, and the README HTTP test helpers entry shows the new `confirmedPreferences()` signature.",
+      "met": true
+    },
+    {
+      "criterion": "The class docblocks of `Preferences` and `AppContext` describe the three-part cookie, the tolerated two-part form and the generator accessors.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T21:48:27Z",
+      "completed_at": "2026-11-04T21:53:10Z",
+      "duration_ms": 283000,
+      "summary": [
+        "gp_prefs is now <lang>.<theme>.<generator>; the two-part form is still read (default generator) and the cookie is always written with three parts.",
+        "PreferenceSet gains generator; Preferences gains generator allowlist/default, defaultGenerator() and create(..., $generator = null); AppContext gains nameGenerator(), nameGenerators() and a generator-aware preview().",
+        "Tests, probe, HttpTestCase::confirmedPreferences(), README and tool-description updated.",
+        "Known, planned fallout: PreferencesEndpointTest (WP-010) and WelcomePageTest L133 (WP-011) still assert two-part cookies written by preferences.php and fail until those WPs update them."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/PreferenceSet.php",
+          "src/Http/Preferences.php",
+          "src/Http/AppContext.php",
+          "tests/Http/PreferencesTest.php",
+          "tests/Http/IndexPageTest.php",
+          "tests/Http/EntryPointTest.php",
+          "tests/Support/HttpTestCase.php",
+          "tests/Support/entrypoint_probe.php",
+          "README.md",
+          "docs/agents/projects/tool-description.md"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 6
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T21:53:10Z",
+          "note": "create() normalises a null generator to the default before validating, so omission is valid while an explicit empty or non-string generator is rejected. Until WP-010 lands, preferences.php calls create() with two arguments and therefore writes the default generator (resetting a stored medieval choice); PreferencesEndpointTest and WelcomePageTest L133 assert two-part cookies and fail until WP-010/WP-011 update them.",
+          "loc": "src/Http/Preferences.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T21:53:10Z",
+          "note": "The 80-character cap is proven with a 69-character allowlisted theme so a value is valid except for length (80 passes, 81 is rejected); values with invalid generators would be rejected by the allowlist anyway and prove nothing about the cap.",
+          "loc": "tests/Http/PreferencesTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T21:53:10Z",
+          "note": "welcome.php still calls preview() with two arguments (generator preview belongs to WP-011); the new third parameter defaults to null so it keeps working.",
+          "loc": "welcome.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T21:53:23Z",
+      "completed_at": "2026-11-04T21:55:31Z",
+      "duration_ms": 128000,
+      "summary": [
+        "php -l clean on all changed PHP files.",
+        "Full suite: 236 tests, 37570 assertions, 6 failures; all 6 are the planned two-part cookie assertions owned by WP-010 (PreferencesEndpointTest x5) and WP-011 (WelcomePageTest L133); no unexpected regressions.",
+        "Ad-hoc probe verified three-part and legacy two-part reads, rejection of empty/upper-case/whitespace/newline/four-part/trailing-dot/array values, create() null vs explicit invalid generator, preview() allowlist handling and nameGenerators() output.",
+        "README, docblocks and test helpers verified against the AC."
+      ],
+      "metrics": {
+        "tests_passed": 230,
+        "tests_failed": 6
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T21:55:22Z",
+          "note": "Ad-hoc probe confirmed Preferences::read() rejects trailing dot, trailing/leading space, newline, upper-case generator, empty parts, array cookie, and create() rejects '', array and int generators; AppContext::preview() ignores array and upper-case generators. Only the 'bogus' preview case is in EntryPointTest; consider adding a non-string/upper-case preview case.",
+          "loc": "tests/Http/EntryPointTest.php"
+        },
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-11-04T21:55:23Z",
+          "note": "Full suite 236 tests / 37570 assertions: 6 failures, all expected two-part cookie assertions (5 in PreferencesEndpointTest -> WP-010, WelcomePageTest::testWelcomeInvalidCookieAndUnsupportedBrowserLanguage -> WP-011). Until WP-010 lands preferences.php resets a stored medieval choice to the default; WP-010 must update these assertions and pass the generator through.",
+          "loc": "tests/Http/PreferencesEndpointTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:35:29Z",
+      "completed_at": "2026-11-05T08:36:02Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Audited the preferences cookie extension (Preferences, PreferenceSet, AppContext, probe/test helpers) across all 14 areas. No verdict-affecting findings. Security sign-off: PASS.",
+        "The new gp_prefs generator part is validated server-side (strict allowlist, 80-char cap, exactly 2 or 3 parts) before use, never reflected, and cookie attributes are unchanged. composer audit --locked reports no advisories; no dependency changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/PreferenceSet.php",
+          "src/Http/Preferences.php",
+          "src/Http/AppContext.php",
+          "src/Service/NameGeneratorType.php",
+          "preferences.php",
+          "tests/Support/entrypoint_probe.php",
+          "tests/Support/HttpTestCase.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:36:02Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified.",
+          "loc": "src/Http/Preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:36:12Z",
+      "completed_at": "2026-11-05T08:36:39Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Reviewed 4 source files plus test helpers. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:36:39Z",
+          "note": "Reviewed Preferences, PreferenceSet, AppContext, NameGeneratorType and test helpers; no blocking, fix-forward or documentation gaps. Interim state (preferences.php resets stored medieval choice until WP-010; 6 planned test failures for WP-010/WP-011) is documented and accepted.",
+          "loc": "src/Http"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:36:51Z",
+      "completed_at": "2026-11-05T08:37:16Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Gap analysis found the documentation already in sync with the WP-007 code: README 'Participant preferences' (three-part cookie, tolerated two-part form, generator menu, re-roll and two-browser note), 'Preferences, return targets and URLs' (Preferences, PreferenceSet, AppContext::nameGenerator()/nameGenerators()/preview() with generator), the HTTP test helpers entry (confirmedPreferences() signature) and tool-description.md, plus the Preferences and AppContext docblocks, all match the code.",
+        "No documentation edits were needed. Two items outside WP-007 scope (preferences.php endpoint description for WP-010, welcome step wording for WP-011) are recorded as observations."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-05T08:37:16Z",
+          "note": "README preferences.php endpoint description (language and theme only) is correct until WP-010 adds the generator field.",
+          "loc": "README.md"
+        },
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:37:16Z",
+          "note": "Welcome step wording (README First visit bullet, tool-description.md welcome.php entry) lacks the generator until WP-011.",
+          "loc": "docs/agents/projects/tool-description.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-05T08:37:16Z",
+  "last_updated": "2026-11-05T08:37:16Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T21:53:10Z",
+      "notes": [
+        "Full suite: only 6 failures, all expected cookie-format assertions owned by later WPs: PreferencesEndpointTest (WP-010, five tests expecting two-part gp_prefs values written by preferences.php) and WelcomePageTest::testWelcomeInvalidCookieAndUnsupportedBrowserLanguage L133 (WP-011). Everything else passes.",
+        "PreferencesTest, EntryPointTest and IndexPageTest pass. No phpstan in vendor; IDE shows stale language-server errors for Preferences/AppContext that do not reflect runtime.",
+        "Note for QA: run tests with `php vendor/phpunit/phpunit/phpunit` (the vendor\\bin\\phpunit.bat breaks on quoted filters with '|')."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T21:55:31Z",
+      "notes": [
+        "All AC verified. The 6 remaining suite failures are planned cookie-format assertions for WP-010 (PreferencesEndpointTest) and WP-011 (WelcomePageTest L133); preferences.php currently resets a stored medieval choice until WP-010 passes the generator through.",
+        "Run tests with `php vendor/phpunit/phpunit/phpunit`."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-05T08:36:02Z",
+      "notes": [
+        "Security PASS. No blocking findings; two Low/Info observations recorded. The generator has no POST/GET sink yet: WP-010 (preferences.php) and WP-011 (welcome.php) must route it through Preferences::create() / AppContext::preview() so the allowlist stays the only gate."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-05T08:36:39Z",
+      "notes": [
+        "Code review PASS, no blocking issues. WP-010 must pass the generator through Preferences::create() and update the five PreferencesEndpointTest assertions; WP-011 must update WelcomePageTest L133 and use AppContext::preview() with the generator."
+      ]
+    }
+  ]
+}

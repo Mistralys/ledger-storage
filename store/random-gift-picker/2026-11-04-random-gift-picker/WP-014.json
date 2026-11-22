@@ -1,0 +1,166 @@
+{
+  "work_package_id": "WP-014",
+  "title": "Concurrent draw stress test",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Add a multi-process test proving parallel draws produce a valid, uncorrupted assignment set.\n\n**Scope:**\n- `tests/Storage/ConcurrencyTest.php`\n- `tests/Support/draw_worker.php`\n\n**Deliverables:**\n- `tests/Support/draw_worker.php` worker that performs one draw against a given temp data directory\n- `ConcurrencyTest::testParallelDrawsProduceValidAssignments`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Single exclusive-lock transaction around every read-modify-write is the stated mitigation for concurrent corruption, so it needs a stress test.\n\n**Notes:** Separate WP because multi-process test design needs different expertise from the algorithm in WP-011 and only becomes writable once WP-003 and WP-011 exist.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-011"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The test spawns separate OS worker processes (not threads or sequential calls) that draw concurrently for 8 persons.",
+      "met": true
+    },
+    {
+      "criterion": "After all workers finish, the assignments form a valid complete set: no self-assignment, every person a recipient exactly once, every person has exactly one assignment.",
+      "met": true
+    },
+    {
+      "criterion": "`persons.json`, `assignments.json` and `layouts.json` (where present) remain parsable and no temp files are left, in a temp directory isolated from the real `data/`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:51:05Z",
+      "completed_at": "2026-11-04T15:52:49Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Added a multi-process stress test: eight real PHP worker processes (proc_open) wait on a file barrier, are released together, and each loads its card layout and draws. Repeated for several rounds against an isolated temp data dir. Verified the test fails when the exclusive flock is removed (mutation, reverted) and the full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/Support/draw_worker.php",
+          "tests/Storage/ConcurrencyTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:52:49Z",
+          "note": "Workers signal readiness and wait for a 'go' file in a separate sync dir (not the data dir) so all eight start together and the data dir can be checked for stray files; each worker calls CardLayoutService::layoutFor then DrawService::draw so layouts.json is exercised too.",
+          "loc": "tests/Support/draw_worker.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:52:49Z",
+          "note": "Runs three rounds with fresh assignments/layouts to reduce the chance of a lucky interleaving; uses proc_open with an argv array (no shell quoting) and PHP_BINARY without -n so extensions load.",
+          "loc": "tests/Storage/ConcurrencyTest.php"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:52:49Z",
+          "note": "Trait setUp/tearDown must be aliased by tests needing extra fixtures; expose hook methods instead. tearDown only removes flat files.",
+          "loc": "tests/Repository/TempDataDir.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:00:56Z",
+      "completed_at": "2026-11-04T16:02:03Z",
+      "duration_ms": 67000,
+      "summary": [
+        "ConcurrencyTest passes (177 assertions) and was stable across 10 consecutive runs; full suite passes (131 tests, 26818 assertions).",
+        "Eight separate proc_open PHP processes released together by a file barrier; assignments form a valid derangement permutation, JSON files parse, only expected files remain, temp dirs cleaned and real data/ untouched (only .gitkeep, .htaccess).",
+        "Mutation check: disabling the exclusive flock makes the test fail (worker StorageException); file restored and verified."
+      ],
+      "metrics": {
+        "tests_passed": 131,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:01:58Z",
+          "note": "Mutation (flock LOCK_EX disabled) is caught on Windows only because concurrent atomic rename fails with StorageException, not via the logical lost-update/duplicate-recipient assertions. On Linux/macOS rename succeeds, so detection would rely on assertValidAssignmentSet; unverified here.",
+          "loc": "tests/Storage/ConcurrencyTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:05:03Z",
+      "completed_at": "2026-11-04T16:05:33Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Reviewed 2 files. 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. PASS. Test design is clean: real OS processes via proc_open with argv array, file barrier for simultaneous start, multi-round runs, isolated temp data and sync dirs, orphan cleanup in finally, and strong assertions (derangement, worker/storage agreement, no stray files, layouts per person)."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:05:33Z",
+          "note": "Reviewed tests/Support/draw_worker.php and tests/Storage/ConcurrencyTest.php; no blocking issues. QA's note about Windows-only mutation detection via rename failure is accepted as a low-risk limitation; logical assertions cover Linux."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:05:46Z",
+      "completed_at": "2026-11-04T16:06:01Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Documented the multi-process concurrency test in the README Development section. No reviewer documentation-forward items were present."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:06:01Z",
+          "note": "usage-scenarios.md has no concurrent-draw scenario; optional.",
+          "loc": "docs/references/usage-scenarios.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T16:06:01Z",
+  "last_updated": "2026-11-04T16:06:01Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T15:52:49Z",
+      "notes": [
+        "Run `php vendor/bin/phpunit tests/Storage/ConcurrencyTest.php`. Mutating JsonStore::acquireLock to skip LOCK_EX makes it fail (worker StorageException on write). No src files changed."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T16:02:03Z",
+      "notes": [
+        "Verified by execution, repetition and lock mutation. Low-priority note: on Windows the mutation is detected via rename failure rather than the logical assertions."
+      ]
+    }
+  ]
+}

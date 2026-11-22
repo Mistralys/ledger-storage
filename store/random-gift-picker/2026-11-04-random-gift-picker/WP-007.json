@@ -1,0 +1,246 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Request security primitives (SecurityHeaders, RequestGuard, CsrfToken, View)",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Implement the four small HTTP classes that guard and render every entry point.\n\n**Scope:**\n- `src/Http/SecurityHeaders.php`, `RequestGuard.php`, `CsrfToken.php`, `View.php`\n- `tests/Http/RequestGuardTest.php`, `tests/Http/CsrfTokenTest.php`, `tests/Http/ViewTest.php`\n\n**Deliverables:**\n- `SecurityHeaders` emitting the CSP `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and `Cache-Control: no-store` where requested (`pick.php`, `api.php`)\n- `RequestGuard` fail-closed same-origin rule (`Sec-Fetch-Site` must be `same-origin`; otherwise `Origin` host and port must equal `Host`, scheme ignored; neither header, `Origin: null` or unparsable is refused) plus the API method and `Content-Type: application/json` checks\n- `CsrfToken` session token for `setup.php` forms (HttpOnly, SameSite=Lax session started only by `setup.php`)\n- `View` with escaping (`e`), template rendering and JSON embedding using `JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT`\n- Tests for all four\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `RequestGuard` (stateless same-origin) and `CsrfToken` (session token) are separate mechanisms with different state: the guard covers the draw, admin POSTs and the preferences POST; the token adds a second control only to the admin forms, whose reset is the highest-stakes action. `Referrer-Policy: same-origin` rather than `no-referrer` because a form POST under `no-referrer` carries `Origin: null`, which the guard refuses.\n\n**Rejected Approaches:** A token for every request including preference forms (needs a session on the participant path, could expire a mid-grid language switch); no check on the preferences POST (the one cross-site-writable endpoint); the same-origin rule alone for the admin page (drops the session and the SC38 expired-page message, a recorded scenario decision pending author review); relying on the folder password (Basic credentials are sent cross-site automatically).\n\n**Notes:** `SecurityHeaders` is invoked by `bootstrap.php` in WP-016. Point for review recorded in the plan: if the author withdraws SC38, `CsrfToken` and the `session` runtime extension can be removed.\n\n**Code Observations:** [brief] Fetch standard: for a non-`cors` request (HTML form posts use `navigate`), `no-referrer` makes `Origin` `null`; `Sec-Fetch-*` headers are sent only in secure contexts, so on plain-HTTP non-localhost deployments the `Origin` branch decides.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`RequestGuardTest::testRejectsWrongMethodContentTypeAndCrossOrigin` passes: `Sec-Fetch-Site` of `cross-site`, `same-site`, `none` and a foreign `Origin` refused, `same-origin` accepted, matching `Origin` host and port accepted regardless of scheme with `Sec-Fetch-Site` absent, port mismatch refused.",
+      "met": true
+    },
+    {
+      "criterion": "`RequestGuardTest::testFailsClosedWithoutOriginHeaders` and `testSameOriginFormPostWithOnlyOriginPasses` pass.",
+      "met": true
+    },
+    {
+      "criterion": "`CsrfTokenTest::testValidAndInvalidTokens` passes.",
+      "met": true
+    },
+    {
+      "criterion": "`ViewTest::testEscapesHtmlAndJsonEmbedding` passes: `<script>`, quotes and `&` are escaped in HTML and in the embedded JSON block.",
+      "met": true
+    },
+    {
+      "criterion": "`SecurityHeaders` produces exactly the CSP value above plus `nosniff` and `Referrer-Policy: same-origin`, and `Cache-Control: no-store` only when requested.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:53:06Z",
+      "completed_at": "2026-11-04T14:55:43Z",
+      "duration_ms": 157000,
+      "summary": [
+        "Implemented SecurityHeaders (exact CSP, nosniff, same-origin referrer policy, optional no-store), fail-closed RequestGuard (same-origin rule, POST and JSON content-type checks), session-bound CsrfToken with a hardened session starter, and View (escaping, hex-escaped JSON embedding, isolated template rendering).",
+        "Added RequestGuardTest, CsrfTokenTest and ViewTest; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/SecurityHeaders.php",
+          "src/Http/RequestGuard.php",
+          "src/Http/CsrfToken.php",
+          "src/Http/View.php",
+          "tests/Http/RequestGuardTest.php",
+          "tests/Http/CsrfTokenTest.php",
+          "tests/Http/ViewTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:55:43Z",
+          "note": "Guard works on an injected $_SERVER-style array (fromGlobals() for entry points). A present Sec-Fetch-Site alone decides; otherwise Origin and Host must both match a strict scheme://host[:port] / host[:port] grammar (no path, userinfo or null), hosts compare case-insensitively, explicit default ports 80/443 equal no port, IPv6 literals accepted.",
+          "loc": "src/Http/RequestGuard.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:55:43Z",
+          "note": "Token class takes the session array by reference so it is testable without a live session; startSession(cookiePath, secure) is a static helper for setup.php (HttpOnly, SameSite=Lax, strict mode, cookie-only) and is verified in a child PHP process. The caller (setup.php/AppUrl) must pass the application base path and the HTTPS flag.",
+          "loc": "src/Http/CsrfToken.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:55:43Z",
+          "note": "e() uses ENT_HTML5, so a single quote is emitted as &apos; rather than &#039;; render() isolates template variables behind $__-prefixed closure parameters and unwinds output buffers when a template throws; View::json() is for script data blocks and attribute values.",
+          "loc": "src/Http/View.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:55:43Z",
+          "note": "send() is a no-op once headers are sent; bootstrap.php (WP-016) must call it before any output, and pick.php/api.php must pass noStore=true.",
+          "loc": "src/Http/SecurityHeaders.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:07:21Z",
+      "completed_at": "2026-11-04T15:08:17Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Build: php -l clean on src/Http; Http suite 22 tests / 309 assertions pass; full suite 68 tests / 20,452 assertions pass; the session extension is loaded so the CSRF subprocess test ran.",
+        "All 5 AC verified by the named tests plus an ad-hoc matrix: RequestGuard fail-closed across 23 header cases and 9 API method/content-type cases; SecurityHeaders emits the exact CSP, nosniff, same-origin referrer policy and no-store only on request; View escapes HTML and hex-escapes JSON (<, >, &, quotes), with no path leaks and balanced output buffers on errors.",
+        "CsrfToken: 64-hex token, stable per session, empty/non-string/case-changed/truncated/stale values all rejected, regenerate invalidates the old token."
+      ],
+      "metrics": {
+        "tests_passed": 68,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:08:17Z",
+          "note": "Origin lookalike, userinfo, newline and non-string header cases pass ad hoc but are not in the suite.",
+          "loc": "src/Http/RequestGuard.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:08:17Z",
+          "note": "Templates can see $__file and $__variables; harmless for trusted templates.",
+          "loc": "src/Http/View.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:11:26Z",
+      "completed_at": "2026-11-04T15:12:19Z",
+      "duration_ms": 53000,
+      "summary": [
+        "Audited SecurityHeaders, RequestGuard, CsrfToken and View across all 14 areas. No Critical, High or Medium findings. Security sign-off: PASS.",
+        "Verified by probe: 18 Origin/Host/Sec-Fetch-Site combinations (userinfo, suffix, fragment, wrong scheme, port mismatch, host list, empty/non-string headers) fail closed; JSON content-type matching is exact; View::json hex-escapes tags, quotes and ampersands; View::e uses ENT_QUOTES; templates are rendered by name allowlist in an isolated static closure with EXTR_SKIP; CSRF token is 256-bit random, compared with hash_equals, session cookie HttpOnly/SameSite=Lax/Secure; CSP matches the specified strict policy.",
+        "3 non-blocking observations recorded: SecurityHeaders::send fails open when headers were already sent, session save path and regeneration, DNS-rebinding note on the Host/Origin comparison."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/SecurityHeaders.php",
+          "src/Http/RequestGuard.php",
+          "src/Http/CsrfToken.php",
+          "src/Http/View.php",
+          "tests/Http/RequestGuardTest.php",
+          "tests/Http/CsrfTokenTest.php",
+          "tests/Http/ViewTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:12:19Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:15:13Z",
+      "completed_at": "2026-11-04T15:15:46Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Reviewed 7 files (SecurityHeaders, RequestGuard, CsrfToken, View and their tests). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS.",
+        "Small single-purpose classes with injectable inputs, fail-closed same-origin policy, hex-escaped JSON embedding, isolated template rendering with buffer unwinding, and extensive matrix tests. Follow-ups (early send(), session regeneration/save path) are recorded as observations for the entry-point WPs."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:15:46Z",
+          "note": "[documentation-forward] Document the entry-point contract: SecurityHeaders::send() must run before any output (no-op once headers are sent; send(true) for pick/api/setup), CsrfToken::startSession() needs the real base path and HTTPS flag, RequestGuard's fail-closed Sec-Fetch-Site/Origin rule and why Referrer-Policy is same-origin, and View::e() emitting &apos; for single quotes.",
+          "loc": "src/Http"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:21:49Z",
+      "completed_at": "2026-11-04T15:22:15Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Addressed the documentation-forward item: added a Request handling section to README.md covering the SecurityHeaders entry-point contract and CSP, the RequestGuard fail-closed Sec-Fetch-Site/Origin rule and the reason for Referrer-Policy: same-origin, CsrfToken::startSession requirements, and View escaping (&apos; for single quotes, hex-escaped JSON, template rendering).",
+        "Verified against src/Http/SecurityHeaders.php, RequestGuard.php, CsrfToken.php and View.php."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:22:15Z",
+          "note": "Request handling section added with the entry-point contract (send() before output, startSession with real base path and HTTPS flag, fail-closed guard rule, why Referrer-Policy is same-origin, &apos; escaping). Which entry points use no-store is stated from WP notes and should be re-checked once pick.php, api.php and setup.php exist.",
+          "loc": "README.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:22:15Z",
+          "note": "Http classes AppUrl, Preferences, PreferenceSet and ReturnTarget are not yet described in the README; document them with their owning WPs.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T15:22:15Z",
+  "last_updated": "2026-11-04T15:22:15Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T14:55:43Z",
+      "notes": [
+        "RequestGuard::fromGlobals()->isSameOrigin() / isAllowedApiRequest(); SecurityHeaders::send(bool $noStore); new CsrfToken($_SESSION) after CsrfToken::startSession($basePath, $isHttps); View::e(), View::json(), (new View($templatesDir))->render('name', [...]). The CSRF subprocess test needs the session extension (skips if absent)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T15:08:17Z",
+      "notes": [
+        "QA PASS. Security Auditor: RequestGuard is fail-closed across a 23-case header matrix; a present Sec-Fetch-Site: same-origin decides alone, even with a foreign Origin (per Fetch spec). CsrfToken uses hash_equals and rejects empty and non-string values; startSession must be called with the correct base path and HTTPS flag by setup.php (WP-016+)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T15:12:19Z",
+      "notes": [
+        "Security PASS, no blocking findings. Entry points must call SecurityHeaders::send() before any output (it silently no-ops once headers are sent), use send(true) on setup.php/pick.php/api.php, and call CsrfToken::startSession with the real base path and HTTPS flag. Consider a session save path under data/."
+      ]
+    }
+  ]
+}

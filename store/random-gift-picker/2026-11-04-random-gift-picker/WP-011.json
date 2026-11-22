@@ -1,0 +1,256 @@
+{
+  "work_package_id": "WP-011",
+  "title": "DrawService (feasibility-checked draw)",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Implement the draw as one atomic transaction using the closed-form feasibility rule, with typed results and failures.\n\n**Scope:**\n- `src/Service/DrawService.php`\n- `tests/Service/DrawServiceTest.php`\n\n**Deliverables:**\n- `DrawService` rejecting unknown drawer, already-drawn drawer, fewer than 2 persons and an out-of-range card index (typed failures, no state change)\n- Candidate set = persons not yet chosen, minus the drawer, minus the single candidate that would leave one drawer and one receiver who are the same person; uniform `random_int` choice; assignment stored with names and the submitted card index\n- `DrawServiceTest` with all listed tests\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The closed-form rule is exact with self-exclusion as the only constraint, O(1) per candidate and verified against a brute-force oracle; it keeps the draw uniform among all valid candidates and avoids a generic matching search.\n\n**Rejected Approaches:** Pre-generated derangement (result fixed up front; the user chose a per-draw check); generic matching/backtracking per draw (more code for a constraint set where the closed form is exact).\n\n**Notes:** Uses the repositories (WP-009), `GridSpec` (WP-004) and `JsonStore` (WP-003). The multi-process concurrency test is WP-014.\n\n**Code Observations:** [brief] Feasibility analysis: with D unassigned drawers and R unchosen recipients, a tentative d to c leaves a completable set unless exactly one drawer and one receiver remain and they are the same person.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-004",
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`testNeverAssignsSelf` and `testEveryPersonIsRecipientExactlyOnce` pass over many randomised complete events for N = 2..8.",
+      "met": true
+    },
+    {
+      "criterion": "`testFeasibilityRuleMatchesBruteForceOracle` passes: for N = 2..6 and every partial state reachable by valid draws, the candidate set equals the set an exhaustive search accepts.",
+      "met": true
+    },
+    {
+      "criterion": "`testLastDrawerNeverDeadEnds` passes with an adversarial order forcing the last-person case.",
+      "met": true
+    },
+    {
+      "criterion": "`testResultIndependentOfCardIndex` and `testCardIndexRangeFollowsGridSpec` pass: the recipient distribution ignores the card index, indexes 0..cardCount-1 are accepted, cardCount and negatives are rejected for the default and a custom grid.",
+      "met": true
+    },
+    {
+      "criterion": "`testRejectsAlreadyDrawnUnknownPersonInvalidCardAndTooFewPersons` passes: each failure is typed, stores nothing and returns no name.",
+      "met": true
+    },
+    {
+      "criterion": "`testAssignmentEntryStoresNamesBesideIds` passes: the stored entry holds `drawer_name` and `recipient_name` matching the persons, and changing stored names does not change the draw logic.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:34:50Z",
+      "completed_at": "2026-11-04T15:37:39Z",
+      "duration_ms": 169000,
+      "summary": [
+        "Added DrawService: one JsonStore transaction that validates drawer, state and card index, picks uniformly with random_int among closed-form feasible candidates and stores the assignment with names and card index.",
+        "Added DrawFailure enum and DrawException for typed refusals; DrawService::candidates() exposes the pure feasibility rule.",
+        "Added DrawServiceTest covering all listed tests including an exhaustive oracle comparison for N = 2..6."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Service/DrawService.php",
+          "src/Service/DrawFailure.php",
+          "src/Service/DrawException.php",
+          "tests/Service/DrawServiceTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:37:39Z",
+          "note": "Typed failures are a DrawFailure enum carried by DrawException (thrown inside the transaction, so nothing commits); success returns the stored Assignment; candidates() is public static so the oracle test needs no storage. Failure order: unknown person, already drawn, fewer than 2 persons, invalid card. An empty candidate set (hand-edited data only) raises StorageException.",
+          "loc": "src/Service/DrawService.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:37:39Z",
+          "note": "The suite takes about 12 s because every draw fsyncs through JsonStore; a statistical test with many draws (testResultIndependentOfCardIndex) dominates. If it grows, a seam to inject a non-fsync store or random source would speed it up.",
+          "loc": "tests/Service/DrawServiceTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:37:39Z",
+          "note": "api.php (later WP) must map DrawFailure cases to the contract codes: UnknownPerson 404, AlreadyDrawn 409, NotEnoughPersons 409 not_configured, InvalidCard 422.",
+          "loc": "src/Service/DrawService.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:42:57Z",
+      "completed_at": "2026-11-04T15:44:13Z",
+      "duration_ms": 76000,
+      "summary": [
+        "DrawServiceTest: OK (8 tests, 4542 assertions). Full suite: OK (116 tests, 26260 assertions), no regressions.",
+        "All six ACs verified by reading the tests against the implementation and running them.",
+        "Edge case: ad-hoc run with all-digit IDs (30 complete 4-person events) produced no self-assignments and a valid permutation; a repeat draw gave AlreadyDrawn without state change."
+      ],
+      "metrics": {
+        "tests_passed": 116,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:44:06Z",
+          "note": "DrawServiceTest uses only hex IDs containing letters (a000000N). DrawService has a specific strval workaround for all-digit IDs (PHP int array keys); ad-hoc QA run with IDs 11111111..44444444 (30 events) passed with no self-assignment, but no committed test covers it. Add one all-digit-ID event to the suite.",
+          "loc": "tests/Service/DrawServiceTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:44:06Z",
+          "note": "Suite takes ~12.6 s (4542 assertions) because each draw fsyncs through JsonStore; a store/random seam would speed it up. The inconsistent-state path (empty candidate set raising StorageException) is not tested.",
+          "loc": "tests/Service/DrawServiceTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:46:24Z",
+      "completed_at": "2026-11-04T15:46:56Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Audited 5 files across all 14 areas. Draw runs inside one exclusive-flock transaction, validates drawer/state/card index server-side, uses CSPRNG random_int, and refusals commit nothing and carry no names. composer audit reports no advisories. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Service/DrawService.php",
+          "src/Service/DrawFailure.php",
+          "src/Service/DrawException.php",
+          "src/Storage/JsonStore.php",
+          "src/Repository/AssignmentRepository.php",
+          "src/Model/GridSpec.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:46:56Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three Low/Info observations recorded (untested inconsistent-state path, ID probing via typed failures, no refusal logging)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:47:42Z",
+      "completed_at": "2026-11-04T15:48:13Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Reviewed 4 files (DrawService, DrawFailure, DrawException, DrawServiceTest) plus JsonStore transaction semantics. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:48:13Z",
+          "note": "[documentation-forward] The DrawFailure to HTTP contract mapping (UnknownPerson 404, AlreadyDrawn 409, NotEnoughPersons 409 not_configured, InvalidCard 422) and the rule that StorageException messages must never reach clients should be documented with the API contract when api.php lands.",
+          "loc": "src/Service/DrawFailure.php"
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:48:13Z",
+          "note": "Pure candidates() rule separated from the transactional shell and verified by an exhaustive brute-force oracle test.",
+          "loc": "src/Service/DrawService.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:48:13Z",
+          "note": "No committed test for all-digit person IDs (strval workaround) or the empty-candidate StorageException path; candidates() is O(n^2) via array_diff, acceptable at event scale.",
+          "loc": "tests/Service/DrawServiceTest.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:49:29Z",
+      "completed_at": "2026-11-04T15:49:53Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Added a Drawing section to the README: the DrawService transaction, the feasibility rule and the public candidates() method, card-index handling, the DrawFailure refusal order, storage errors, snapshot names, and the planned HTTP mapping forwarded by the Reviewer."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:49:47Z",
+          "note": "The DrawFailure to HTTP mapping in README \"Drawing\" is marked as planned; move it into the API contract section once api.php exists, and confirm the codes against the implementation.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T15:49:53Z",
+  "last_updated": "2026-11-04T15:49:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T15:37:39Z",
+      "notes": [
+        "Run vendor\\bin\\phpunit tests\\Service\\DrawServiceTest.php. DrawService::draw(string $drawerId, int $cardIndex): Assignment throws DrawException (->failure is a DrawFailure case). Static analysis: no tool configured in the repo; editor diagnostics are clean."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T15:44:13Z",
+      "notes": [
+        "No defects found. Low-priority gaps: no committed test for all-digit person IDs (strval workaround in DrawService::draw) or for the empty-candidate StorageException path. Suite takes about 12 s due to fsync per draw."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T15:46:56Z",
+      "notes": [
+        "No security findings. Low observations: api.php must map DrawFailure to generic responses and never echo StorageException messages; consider refusal logging and keeping CSRF/rate limiting at the API layer."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-04T15:48:13Z",
+      "notes": [
+        "Code review PASS, no blocking findings. Documentation: note the DrawFailure to HTTP mapping with the API contract when api.php lands; low-priority test gaps (all-digit IDs, inconsistent-state path) remain for a later WP."
+      ]
+    }
+  ]
+}

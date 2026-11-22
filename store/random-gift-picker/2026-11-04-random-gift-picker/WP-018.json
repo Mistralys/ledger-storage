@@ -1,0 +1,221 @@
+{
+  "work_package_id": "WP-018",
+  "title": "preferences.php (POST-only preferences endpoint)",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Implement the same-origin-guarded endpoint that stores language and/or theme and redirects to the return target.\n\n**Scope:**\n- `preferences.php`\n- HTTP tests for the endpoint\n\n**Deliverables:**\n- `preferences.php` (Page error mode): non-POST answers 405 and changes nothing; every POST first runs `RequestGuard` (refused request stores nothing and 303-redirects to `index.php`); validates `lang`, `theme` and the return token against allowlists; any invalid field rejects the whole request (nothing stored, redirect to `index.php`); a partial update merges with the effective current values; sets the cookie and 303-redirects to the `ReturnTarget` URL (default `index.php`); no session and no CSRF token\n- Tests `testPreferencesPostRequiresSameOrigin`, `testPreferencesPostStoresCookieAndRedirectsToReturnTarget`, `testPartialPreferenceUpdatesMergeWithCurrentValues`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The state-changing POST needs the same stateless same-origin rule as the other POSTs because a cross-site page could otherwise set the visitor's cookie using the browser's attached Basic credentials; a token and session are unnecessary for a cosmetic cookie.\n\n**Rejected Approaches:** Applying valid fields and dropping invalid ones (a partially applied change from a manipulated request is surprising); a dedicated error page for invalid requests (a template for a request only an attacker or stale form sends).\n\n**Notes:** Uses `Preferences`, `ReturnTarget` and `RequestGuard` (WP-007, WP-008).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-008",
+    "WP-016",
+    "WP-017"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`testPreferencesPostRequiresSameOrigin` passes: `Sec-Fetch-Site` of `cross-site`, `same-site` or `none`, a foreign `Origin`, `Origin: null` or no header store no cookie and redirect to `index.php`; `same-origin` or only a matching `Origin` is accepted; a refused request with invalid fields behaves identically (guard runs before validation).",
+      "met": true
+    },
+    {
+      "criterion": "`testPreferencesPostStoresCookieAndRedirectsToReturnTarget` passes: a valid full post sets `gp_prefs` and redirects to the target; an invalid language, theme or return token stores nothing and redirects to `index.php`, never externally; `GET preferences.php` answers 405 and changes nothing.",
+      "met": true
+    },
+    {
+      "criterion": "`testPartialPreferenceUpdatesMergeWithCurrentValues` passes: posting only `lang` keeps the theme and only `theme` keeps the language (with an injected two-theme list), on top of an existing cookie and on top of browser-derived defaults.",
+      "met": true
+    },
+    {
+      "criterion": "A well-formed `pick:<id>` whose person no longer exists is accepted and redirects to `index.php`; a `pick:<id>` for an existing person redirects to that person's grid.",
+      "met": true
+    },
+    {
+      "criterion": "A valid POST sets only the `gp_prefs` cookie: no session cookie is started and no CSRF token is required.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:23:20Z",
+      "completed_at": "2026-11-04T16:25:46Z",
+      "duration_ms": 146000,
+      "summary": [
+        "Added preferences.php: non-POST gives 405 with Allow: POST; every POST runs RequestGuard::isSameOrigin() before any validation; lang/theme/return are validated via Preferences::create and ReturnTarget::resolve, any invalid field stores nothing and 303-redirects to index.php; a partial update merges with the effective current language/theme (cookie, Accept-Language, default); a valid request writes only the gp_prefs cookie and 303-redirects to the return target (default index.php); no session, no CSRF token.",
+        "Added PreferencesEndpointTest with the three named tests plus tests for missing-person pick tokens and the cookie-only/no-session rule; added post() and origin() helpers to the HTTP test server.",
+        "Full PHPUnit suite passes; smoke-tested 405 and a valid POST on the Apache subfolder URL (cookie path and Location carry the base path)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "preferences.php",
+          "tests/Http/PreferencesEndpointTest.php",
+          "tests/Support/HttpServer.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:25:46Z",
+          "note": "Person lookup runs only for pick tokens and before the cookie is written; a corrupt persons.json yields the Page error for those requests only. A request with neither lang nor theme is treated as invalid.",
+          "loc": "preferences.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:25:46Z",
+          "note": "Added post() and origin() helpers for form POST tests; reusable by later POST endpoints.",
+          "loc": "tests/Support/HttpServer.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:39:40Z",
+      "completed_at": "2026-11-04T16:41:06Z",
+      "duration_ms": 86000,
+      "summary": [
+        "preferences.php lints clean; PreferencesEndpointTest passes (5 tests, 130 assertions); full suite passes (165 tests, 28275 assertions), no regressions.",
+        "All five AC verified against the code, tests and an Apache smoke test (405 + Allow: POST, valid POST sets the subfolder-scoped gp_prefs cookie and redirects, array lang rejected, POST without same-origin headers refused).",
+        "No test data left in data/."
+      ],
+      "metrics": {
+        "tests_passed": 165,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:41:06Z",
+          "note": "Corrupt persons.json during a pick: token resolution yields a Page error; not covered by a test.",
+          "loc": "preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:45:43Z",
+      "completed_at": "2026-11-04T16:46:30Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Audited preferences.php and the RequestGuard, Preferences, ReturnTarget, AppUrl, EntryPoint, AppContext and SecurityHeaders code it uses, across all 14 areas. No verdict-affecting findings. Security sign-off: PASS.",
+        "The same-origin guard runs before any validation. All inputs (array values, CRLF, external return URLs, an Origin that only extends the host) are rejected server-side with a 303 to index.php. Redirect targets come only from the ReturnTarget allowlist, and the cookie is HttpOnly, SameSite=Lax and path-scoped. Live Apache probes confirmed this, and data/ stayed clean. composer audit reports no advisories."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "preferences.php",
+          "src/Http/RequestGuard.php",
+          "src/Http/Preferences.php",
+          "src/Http/ReturnTarget.php",
+          "src/Http/AppUrl.php",
+          "src/Http/EntryPoint.php",
+          "src/Http/AppContext.php",
+          "src/Http/SecurityHeaders.php",
+          "src/bootstrap.php",
+          "tests/Http/PreferencesEndpointTest.php",
+          "tests/Support/HttpServer.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:46:30Z",
+          "note": "No verdict-affecting findings: all 14 audit areas swept; no Critical, High, or Medium issues identified. Two Low/Info observations are recorded separately.",
+          "loc": "preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:50:02Z",
+      "completed_at": "2026-11-04T16:50:24Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Reviewed 3 files (preferences.php, PreferencesEndpointTest.php, HttpServer.php). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "preferences.php stays thin: it reuses RequestGuard, Preferences and ReturnTarget with no duplicated validation. The order is method check, same-origin guard, validation, then cookie write, and all rejections go through a single redirect path. The store construction matches the other entry points."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:50:24Z",
+          "note": "Gold nuggets recorded: guard-first endpoint shape with a lazy person-existence callable, and labelled accepted/refused test matrices plus the post()/origin() helpers. No blocking findings."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:52:48Z",
+      "completed_at": "2026-11-04T16:53:20Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Replaced the prospective preferences.php contract line in README.md with the implemented behaviour: POST-only, guard before validation, partial-update merge, whole-request rejection with 303 to index.php, success redirect to the return target, missing-person pick token handling, stateless cookie-only write.",
+        "Documented the new post() and origin() HTTP test helpers and updated the meta-nav sentence now that preferences.php exists. No code-review documentation-forward items were present."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:53:20Z",
+          "note": "Welcome step (welcome.php) not yet built; its docs should state it posts lang/theme/return to preferences.php. SC10 in usage-scenarios.md matches the implemented endpoint.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T16:53:20Z",
+  "last_updated": "2026-11-04T16:53:20Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T16:25:46Z",
+      "notes": [
+        "QA: tests in tests/Http/PreferencesEndpointTest.php; the preferences.php behaviour was also smoke-tested on the Apache URL. No data written to data/."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T16:41:06Z",
+      "notes": [
+        "QA PASS: all AC met, full suite green. Security: endpoint is stateless, guard runs before validation, redirects only to resolved internal targets."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T16:46:30Z",
+      "notes": [
+        "Security PASS: no blocking findings. Two Low/Info observations: X-Forwarded-Proto trust in AppUrl::isHttps (self-inflicted only), and pick-token person-existence behaviour (same-origin only, no new exposure)."
+      ]
+    }
+  ]
+}

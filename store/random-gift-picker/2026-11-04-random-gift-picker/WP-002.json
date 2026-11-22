@@ -1,0 +1,252 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Autoloader, Config and StorageException",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Provide the runtime autoloader and the `Config` class holding limits, the language and theme lists, and the validated data-directory and extra-theme override.\n\n**Scope:**\n- `src/autoload.php`\n- `src/Config.php`\n- `src/Storage/StorageException.php`\n- `tests/Config/ConfigTest.php`\n\n**Deliverables:**\n- PSR-4-style autoloader for `GiftPicker\\` that needs no `vendor/`\n- `Config` constants for limits (2-50 persons, name length 1-60, label max 80, allowed `min_cards` 12/24/36/48/60, default 24)\n- `Config` language list (code, endonym) for `en`, `fr`, `de`, `cs`, `es`; theme list (code, translation key, `color-scheme`) with `default` and `DEFAULT_THEME`\n- Optional override file (`config.local.php`, or the path in `GIFT_PICKER_CONFIG`, which takes precedence) supplying `data_dir` and extra `themes`, with validation\n- `StorageException`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The language list and theme list are defined once in `Config` so the menus, welcome step, cookie allowlist, `Translator` and key-parity test all derive from it; adding a language or theme is then one config entry. The `themes` override key is the documented test and development seam for a second theme.\n\n**Rejected Approaches:** Composer's runtime autoloader (the deployed folder must work without running Composer); silently falling back to the in-tree `data/` on an invalid override (would hide a misconfigured external directory).\n\n**Notes:** `StorageException` is created here (not in WP-003) because `Config` throws it; WP-003 uses it. The containment check must append a trailing directory separator to both `realpath` values (insight `93e95baa`). `src/bootstrap.php` is deliberately not in this WP: it depends on the HTTP and i18n classes and lives in WP-016.\n\n**Code Observations:** [brief] Local dev platform is Windows, so `DIRECTORY_SEPARATOR` is `\\` for the `realpath` containment check; tests must not hard-code `/`. [brief] PHP `intl` is loaded locally but is not a runtime requirement; only `json`, `session` and `mbstring` are.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A script that requires only `src/autoload.php` (no `vendor/`) can instantiate classes in the `GiftPicker\\` namespace.",
+      "met": true
+    },
+    {
+      "criterion": "`Config` exposes the five languages with endonyms English, Français, Deutsch, Čeština and Español, a theme list whose only entry is `default` (translation key `theme.default`, `color-scheme` dark), and `DEFAULT_THEME` equal to `default`.",
+      "met": true
+    },
+    {
+      "criterion": "`ConfigTest::testDataDirOverrideContainmentAndSeparatorSafety` passes: the default `<root>/data` is accepted, `<root>/storage` is rejected, an outside directory and `<root>-data` are accepted, nonexistent/relative/unwritable paths are rejected, and a rejection raises `StorageException` without falling back to `<root>/data`.",
+      "met": true
+    },
+    {
+      "criterion": "`ConfigTest::testOverrideFileFromEnvironmentSuppliesDataDirAndExtraThemes` passes: `GIFT_PICKER_CONFIG` beats `config.local.php`, valid `themes` entries are appended, malformed entries or a non-array return value are rejected.",
+      "met": true
+    },
+    {
+      "criterion": "With no override file, the data directory resolves to `<root>/data`, and the limits constants hold the values listed in the deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:16:17Z",
+      "completed_at": "2026-11-04T14:18:10Z",
+      "duration_ms": 113000,
+      "summary": [
+        "Added the Composer-free GiftPicker\\ autoloader, StorageException, and an immutable Config (Config::load) with limits, language and theme lists, and validated override file (GIFT_PICKER_CONFIG over config.local.php) supplying data_dir and extra themes.",
+        "Data-directory containment compares realpath values with trailing separators on both sides, case-insensitive on Windows; rejection raises StorageException with no fallback.",
+        "Added ConfigTest covering the autoloader in a vendor-free subprocess, constants and lists, data-dir containment and the override-file precedence and validation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/autoload.php",
+          "src/Config.php",
+          "src/Storage/StorageException.php",
+          "tests/Config/ConfigTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 7,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-04T14:18:10Z",
+          "note": "Config::load(?string $root) returns an immutable instance; constants static. Unknown override keys rejected; theme entries are lists of {code, key, color_scheme} with validated formats.",
+          "loc": "src/Config.php"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:18:10Z",
+          "note": "The unwritable-directory case is silently skipped on Windows and as root because chmod does not make directories non-writable there; cover on a Linux CI leg.",
+          "loc": "tests/Config/ConfigTest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:39:19Z",
+      "completed_at": "2026-11-04T14:40:19Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Lint clean; full PHPUnit suite OK (7 tests, 114 assertions); no leftover gp-config-* temp dirs and data/ holds only .gitkeep and .htaccess.",
+        "All 5 acceptance criteria verified by code review and test execution.",
+        "Ad hoc edge probing (case-insensitive paths, slashes, junction, parent of root, theme code length boundary, env/local precedence, bad extension) behaved correctly except for a trailing-newline gap in the theme code/key regexes (medium) and minor null/ParseError handling (low)."
+      ],
+      "metrics": {
+        "tests_passed": 7,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:40:19Z",
+          "note": "Theme code and key regexes use `$` without \\z or the D modifier, so values with a trailing newline are accepted. Security Auditor and Reviewer should weigh this; fix is a one-character change plus a test case.",
+          "loc": "src/Config.php:validateThemes"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:40:19Z",
+          "note": "Explicit null data_dir/themes treated as absent; override syntax error raises ParseError rather than StorageException.",
+          "loc": "src/Config.php:load, readOverrides"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:40:19Z",
+          "note": "Unwritable-directory branch skipped on Windows/root with no visible skip marker; junction and case-variant paths not covered by tests (verified ad hoc).",
+          "loc": "tests/Config/ConfigTest.php:assertUnwritableRejected"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:40:31Z",
+      "completed_at": "2026-11-04T14:41:18Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Audited 4 files (autoloader, Config, StorageException, ConfigTest) across all 14 areas. No Critical, High or Medium findings. Security sign-off: PASS.",
+        "QA's medium trailing-newline regex finding (validateThemes) is reclassified Low: the values come only from the operator-controlled override file, and no attacker-reachable path exists (strict in_array on cookie values). Recorded as a hardening observation.",
+        "Data-dir containment (realpath plus trailing separators, case-insensitive on Windows, no fallback), autoloader class-name regex (no traversal) and path-free exception messages verified. composer audit: no advisories."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/autoload.php",
+          "src/Config.php",
+          "src/Storage/StorageException.php",
+          "tests/Config/ConfigTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:41:18Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Low observations (trailing-newline regex, override file executed via require / ParseError not wrapped, data-dir default not existence-checked) were recorded via observations."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:41:28Z",
+      "completed_at": "2026-11-04T14:41:55Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Reviewed 4 files. 0 Blocking, 0 Fix-Forward applied, 2 Documentation-Forward tagged. PASS. Config is an immutable, single-source-of-truth class with fail-closed override validation; the autoloader and StorageException are minimal and correct. Security/QA low-priority hardening items (trailing-newline regex, unwrapped ParseError) are behavioral, so they were left as recorded observations rather than applied."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:41:55Z",
+          "note": "[documentation-forward] Document the override file contract (GIFT_PICKER_CONFIG precedence over config.local.php, allowed keys data_dir and themes, theme entry shape {code,key,color_scheme}, data_dir must be absolute, existing, writable, and outside the app dir unless it is <root>/data) in the README/deployment docs.",
+          "loc": "README.md"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:41:55Z",
+          "note": "[documentation-forward] Note in docs that an unwritable-directory test branch only runs on non-Windows, non-root environments.",
+          "loc": "tests/Config/ConfigTest.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:41:55Z",
+          "note": "Deferred hardening: add the D modifier to theme code/key regexes in validateThemes with a test; wrap ParseError from the override require in a path-free StorageException.",
+          "loc": "src/Config.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:42:06Z",
+      "completed_at": "2026-11-04T14:42:36Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Added a Configuration section to README.md covering the override file contract (GIFT_PICKER_CONFIG precedence over config.local.php, allowed keys, data_dir rules, theme entry shape), the Composer-free autoloader, and the platform-dependent unwritable-directory test branch. Both reviewer documentation-forward items addressed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:42:36Z",
+          "note": "Addressed both documentation-forward items: override file contract (precedence, allowed keys, theme entry shape, data_dir rules) added to README Configuration section; Windows/root skip of the unwritable-directory test noted in README Development section.",
+          "loc": "README.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:42:36Z",
+          "note": "README Deployment step 3 does not mention data_dir can be moved outside the web root; extra-theme translation key requirements in lang/ to be documented once the Translator WP lands.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T14:42:36Z",
+  "last_updated": "2026-11-04T14:42:36Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T14:18:10Z",
+      "notes": [
+        "Config API: Config::load(?string $root = null); dataDir(), languages(), languageCodes(), themes(), themeCodes(); constants MIN_PERSONS, MAX_PERSONS, NAME_MIN_LENGTH, NAME_MAX_LENGTH, LABEL_MAX_LENGTH, MIN_CARDS_OPTIONS, DEFAULT_MIN_CARDS, DEFAULT_THEME.",
+        "A named GIFT_PICKER_CONFIG that is unusable raises StorageException (no fall-through to config.local.php). Override with no data_dir returns <root>/data without existence check.",
+        "Unwritable-path test branch only runs where chmod makes a dir read-only (not Windows)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T14:40:19Z",
+      "notes": [
+        "All ACs met. Open medium finding: theme code/key regex accepts a trailing newline (src/Config.php validateThemes); use \\z or /D. Low: null overrides accepted silently, override ParseError not wrapped in StorageException. Ad hoc probes confirmed containment logic is correct on Windows (case, slashes, junction, <root>-data sibling)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T14:41:18Z",
+      "notes": [
+        "Security PASS, 0 blocking findings. Reviewer: the trailing-newline regex in Config::validateThemes (use /D or \\z) and the unwrapped ParseError in readOverrides remain as low-priority hardening items; not security-blocking."
+      ]
+    }
+  ]
+}

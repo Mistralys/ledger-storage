@@ -1,0 +1,227 @@
+{
+  "work_package_id": "WP-016",
+  "title": "EntryPoint, ErrorMode and bootstrap",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Create the single owner of the storage-failure catch and generic error responses, and the shared bootstrap used by every entry point.\n\n**Scope:**\n- `src/Http/EntryPoint.php`, `src/Http/ErrorMode.php`\n- `src/bootstrap.php`\n- `tests/Http/EntryPointTest.php`\n\n**Deliverables:**\n- `ErrorMode` enum `Page | Api | Setup`\n- `EntryPoint::run(handler, ErrorMode)`: catches `StorageException` and, as a last resort, any `Throwable`, answering with the participant error page (`Page`), HTTP 500 `{\"ok\":false,\"error\":\"server_error\"}` (`Api`) or the plain English error (`Setup`); never exposes paths or exception messages\n- `bootstrap.php`: autoload, config, `SecurityHeaders`, and the language and preferences context the `Page` mode needs\n- `EntryPointTest`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Six root scripts would otherwise each repeat the same `StorageException` catch and generic error page; the wrapper is the single place later error handling (for example logging) is added.\n\n**Rejected Approaches:** Logic and catch repeated in each script (drift); a full Page Controller with `Request`/`Response` classes (more structure than six small scripts need, and HTTP-level tests already cover pages).\n\n**Notes:** The `Page` mode renders `templates/error.php` and the layout/meta-nav from WP-013, so WP-016 and WP-013 share a contract; the `Page` test cannot pass before WP-013 exists. Uses WP-006, WP-007 and WP-008.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-007",
+    "WP-008",
+    "WP-013"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`EntryPointTest::testStorageFailureIsCaughtOncePerErrorMode` passes: a successful handler is untouched; a `StorageException` and any other `Throwable` give the participant error page with meta-navigation for `Page`, HTTP 500 `server_error` JSON for `Api`, and the plain English error for `Setup`.",
+      "met": true
+    },
+    {
+      "criterion": "No output of any mode contains a file path or exception message.",
+      "met": true
+    },
+    {
+      "criterion": "`bootstrap.php` sends the security headers (including `Referrer-Policy: same-origin`) and exposes the resolved language, translator and preferences for participant entry points.",
+      "met": true
+    },
+    {
+      "criterion": "A corrupt data file is not rewritten by the failing request.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:55:55Z",
+      "completed_at": "2026-11-04T16:00:46Z",
+      "duration_ms": 291000,
+      "summary": [
+        "Added ErrorMode, EntryPoint::run (single catch point, buffered output, generic 500 per mode), AppContext and bootstrap.php (security headers, lazy config/language/theme/translator/preferences), with in-process and real-HTTP tests. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/ErrorMode.php",
+          "src/Http/EntryPoint.php",
+          "src/Http/AppContext.php",
+          "src/bootstrap.php",
+          "tests/Http/EntryPointTest.php",
+          "tests/Support/entrypoint_probe.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T16:00:46Z",
+          "note": "AppContext (not in the WP file list) is what bootstrap.php returns and what EntryPoint::run takes as an optional third argument, instead of global state; themes() falls back to Config::THEMES so the participant error page renders even with a broken override file.",
+          "loc": "src/Http/AppContext.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:00:46Z",
+          "note": "Handler output is buffered so a failure leaves no half page, and queued headers are dropped before the 500. Nothing is logged; server-side logging of the exception class is the natural next addition. The plain fallback page duplicates English strings outside lang/ on purpose.",
+          "loc": "src/Http/EntryPoint.php"
+        },
+        {
+          "type": "refactor",
+          "priority": "medium",
+          "timestamp": "2026-11-04T16:00:46Z",
+          "note": "CLI headers_list() is always empty, so headers are asserted over real HTTP via the PHP built-in server. WP-017 builds the HTTP test harness and should absorb the startServer()/request() helpers in EntryPointTest.",
+          "loc": "tests/Support/entrypoint_probe.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:03:39Z",
+      "completed_at": "2026-11-04T16:04:51Z",
+      "duration_ms": 72000,
+      "summary": [
+        "EntryPointTest passes (8 tests, 220 assertions); full suite passes (131 tests, 26818 assertions).",
+        "All four ACs verified: per-mode error responses, no path/message leakage, security headers incl. Referrer-Policy same-origin and context exposure via real HTTP, corrupt persons.json untouched with no stray files.",
+        "Edge probes over the built-in server (3000-entry Accept-Language, garbage cookie, unknown mode, array query param) returned a clean 500 with CSP and no leak. Real data/ untouched, no stray processes or temp files."
+      ],
+      "metrics": {
+        "tests_passed": 131,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:04:45Z",
+          "note": "Not covered: a handler that already flushed output or sent headers (headers_sent() true) before failing, so the 500 body is appended after partial output and the status cannot change; and a handler calling exit(). Also nothing is logged on failure (operators get no diagnostics). Hostile Accept-Language/cookie probes over real HTTP gave a clean 500 page with CSP and no leak.",
+          "loc": "tests/Http/EntryPointTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:07:54Z",
+      "completed_at": "2026-11-04T16:08:27Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Audited EntryPoint, ErrorMode, AppContext, bootstrap, SecurityHeaders, AppUrl, View and error template across all 14 areas. Error responses are fixed per mode and carry no path, message or trace; output is buffered and queued headers are dropped before the 500; fixed-link plain pages have no injection surface; language, theme and host inputs are allow-listed; composer audit clean. No Critical, High or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/EntryPoint.php",
+          "src/Http/ErrorMode.php",
+          "src/Http/AppContext.php",
+          "src/Http/SecurityHeaders.php",
+          "src/Http/AppUrl.php",
+          "src/Http/View.php",
+          "src/bootstrap.php",
+          "templates/error.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:08:27Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three non-blocking observations recorded (no failure logging, display_errors not forced off, cache headers for per-person pages to re-check downstream)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:09:47Z",
+      "completed_at": "2026-11-04T16:10:19Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Reviewed 4 files (EntryPoint, ErrorMode, AppContext, bootstrap). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Single catch point with buffered output, lazy context and an error page that cannot fail because of broken config. EntryPointTest re-run: 8 pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 8,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-04T16:10:19Z",
+          "note": "[documentation-forward] Document the entry-point contract (`$app = require src/bootstrap.php; EntryPoint::run(fn () => ..., ErrorMode::Page|Api|Setup, $app);`) in README/AGENTS.md so the six root scripts and future contributors use the single catch point.",
+          "loc": "src/bootstrap.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:10:19Z",
+          "note": "Optional follow-ups (behavioural, not Fix-Forward): log exception class only in the catch; force display_errors off in bootstrap; test the headers_sent() path.",
+          "loc": "src/Http/EntryPoint.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:11:11Z",
+      "completed_at": "2026-11-04T16:11:44Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Added an 'Entry points and errors' section to README.md covering the bootstrap and EntryPoint::run contract, AppContext, the three ErrorMode responses, the no-leak guarantee, known limits and how EntryPointTest checks headers over real HTTP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-04T16:11:44Z",
+          "note": "Reviewer-forwarded entry-point contract documented in the README 'Entry points and errors' section. AGENTS.md was left unchanged because it covers only local environments."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T16:11:44Z",
+  "last_updated": "2026-11-04T16:11:44Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T16:00:46Z",
+      "notes": [
+        "Run `php vendor/bin/phpunit tests/Http/EntryPointTest.php`; it starts `php -S` on a free port with tests/Support/entrypoint_probe.php (needs loopback). Usage in entry points: `$app = require __DIR__ . '/src/bootstrap.php'; EntryPoint::run(fn () => ..., ErrorMode::Page, $app);`. Security focus: no path/message in any error mode, header_remove on error, corrupt file untouched."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T16:04:51Z",
+      "notes": [
+        "All four ACs verified (8 EntryPoint tests incl. real-HTTP header and corrupt-file checks). Security focus: hostile cookie/Accept-Language/mode inputs give a clean 500 with CSP and no leak. Not covered: handler failing after output was flushed/headers sent; no failure logging."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T16:08:27Z",
+      "notes": [
+        "Security PASS, no blocking findings. Error paths expose no paths, messages or traces in any mode; fixed-link plain pages have no injection surface; View/template name is allow-listed; hostile Accept-Language/cookie input is allow-listed before use. Optional follow-ups: log exception class in EntryPoint, disable display_errors in bootstrap."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Preferences, ReturnTarget and AppUrl",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Implement the preferences cookie, the allowlisted return-token mapping and the application URL builder.\n\n**Scope:**\n- `src/Http/Preferences.php`, `ReturnTarget.php`, `AppUrl.php`\n- `tests/Http/PreferencesTest.php`, `tests/Http/ReturnTargetTest.php`, `tests/Http/AppUrlTest.php`\n\n**Deliverables:**\n- `Preferences`: sole reader/writer of cookie `gp_prefs` (`<lang>.<theme>`), valid only if both parts are in the allowlists passed through its constructor; attributes one-year lifetime, SameSite=Lax, HttpOnly, `Secure` on HTTPS, path = application base path\n- `ReturnTarget`: maps `index` and `pick:<8 hex>` to same-app URLs; a well-formed `pick:<unknown id>` resolves to `index.php`; anything outside the grammar yields no target\n- `AppUrl`: application base path and absolute URLs from the request, host validated (letters, digits, dots, hyphens, optional port), relative-link fallback\n- Tests for all three\n\n**Estimated Complexity:** Medium\n\n**Rationale:** One server-readable cookie both marks the first-visit step as done and lets PHP render the language and theme on first paint, removing any theme-init script. Redirects are built only from an allowlisted token so there is no open redirect.\n\n**Rejected Approaches:** Free-form `return` URL (open redirect); always returning to the list (drops a participant out of the grid); theme in `localStorage` plus a separate language cookie (needs a script and flashes).\n\n**Notes:** `AppUrl` is also used by WP-024 (links panel). Cookie allowlists come from `Config` (WP-002).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`PreferencesTest::testCookieRoundTripAndAllowlistValidation` passes: `es.default` accepted; unknown language, unknown theme (including `dark`, `light`), malformed and oversized values are unconfirmed; a two-theme list injected through the constructor works.",
+      "met": true
+    },
+    {
+      "criterion": "`ReturnTargetTest::testAllowlistedTokensOnly` passes: `index` and `pick:<existing id>` resolve to same-app URLs, a well-formed `pick:<unknown id>` resolves to `index.php`, and `setup`, absolute URLs, `//host`, `javascript:`, path traversal and wrong-length IDs resolve to no target.",
+      "met": true
+    },
+    {
+      "criterion": "`AppUrlTest::testBuildsAbsoluteUrlsAndFallsBackOnInvalidHost` passes: http/https, explicit port and a subfolder base path give the right absolute URL and cookie base path; hosts containing spaces, `<`, `/` or `@` fall back to relative links.",
+      "met": true
+    },
+    {
+      "criterion": "The cookie is written with the attributes listed in the deliverables, and a present valid cookie is the only signal that preferences are confirmed.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T14:55:50Z",
+      "completed_at": "2026-11-04T14:58:44Z",
+      "duration_ms": 174000,
+      "summary": [
+        "Implemented AppUrl (encoded base path, host validation, absolute and relative links, HTTPS detection), ReturnTarget (allowlisted index and pick tokens, no open redirect) and Preferences with a readonly PreferenceSet (allowlist-validated gp_prefs cookie with one-year, SameSite=Lax, HttpOnly, Secure-on-HTTPS, base-path attributes).",
+        "Added AppUrlTest, ReturnTargetTest and PreferencesTest; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/AppUrl.php",
+          "src/Http/ReturnTarget.php",
+          "src/Http/Preferences.php",
+          "src/Http/PreferenceSet.php",
+          "tests/Http/AppUrlTest.php",
+          "tests/Http/ReturnTargetTest.php",
+          "tests/Http/PreferencesTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T14:58:44Z",
+          "note": "Added a small readonly PreferenceSet (language, theme) outside the WP scope list so Preferences::create()/read() return a typed value instead of an array shape; preferences.php can merge a partial POST by calling create(posted ?? effective, ...) and treat null as a rejected request.",
+          "loc": "src/Http/PreferenceSet.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:58:44Z",
+          "note": "resolve() takes a callable(string): bool existence check and returns path-absolute URLs through AppUrl::path(), so redirects do not depend on the current script's directory; the callable is invoked only for well-formed pick tokens. Token builders (indexToken, pickToken) keep the grammar in one class.",
+          "loc": "src/Http/ReturnTarget.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:58:44Z",
+          "note": "Base path comes from SCRIPT_NAME with each segment rawurlencoded (so a folder with a space still matches the browser's cookie path) and falls back to \"/\" on any \"..\" segment; isHttps() also honours X-Forwarded-Proto, which a client can forge but only to change its own cookie Secure flag or link scheme. url() falls back to a plain relative link for an invalid Host, while path() is always path-absolute.",
+          "loc": "src/Http/AppUrl.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-04T14:58:44Z",
+          "note": "write() calls setcookie() directly and is not unit-tested: the PHP CLI does not expose Set-Cookie through headers_list(), so the written attributes are covered through cookieOptions() and should be asserted in the HTTP-level tests against the built-in server.",
+          "loc": "src/Http/Preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:08:28Z",
+      "completed_at": "2026-11-04T15:09:06Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Build: php -l clean; Http suite (22 tests, 309 assertions) and full suite (68 tests, 20,452 assertions) pass.",
+        "All 4 AC verified by the named tests plus ad-hoc checks: cookie read refuses 20 malformed or non-allowlisted values; cookieOptions give a 1-year expiry, base path, HttpOnly, SameSite=Lax and Secure only on HTTPS; ReturnTarget resolves only index and pick:<8 hex> (23 hostile tokens refused, existence check run only for well-formed pick tokens); base path is encoded and falls back to / on traversal.",
+        "Found one defect outside the AC: AppUrl::host() accepts a trailing newline because the regex uses $ rather than \\z (medium, low real-world risk). Recorded for review."
+      ],
+      "metrics": {
+        "tests_passed": 68,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:09:06Z",
+          "note": "host() accepts a trailing newline (\"a.com\\n\") because the regex uses $ instead of \\z; real servers will not send it, fix is one character plus a test.",
+          "loc": "src/Http/AppUrl.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:09:06Z",
+          "note": "write() Set-Cookie attributes are untested at HTTP level; only cookieOptions() is asserted.",
+          "loc": "src/Http/Preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:12:27Z",
+      "completed_at": "2026-11-04T15:13:14Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Audited AppUrl, Preferences, PreferenceSet and ReturnTarget across all 14 areas. No Critical, High or Medium findings. Security sign-off: PASS.",
+        "Verified by probe: ReturnTarget grammar (anchored with \\z) rejects schemes, //host, backslash host, traversal, newline, wrong-length IDs and non-string values and only ever yields a single-slash path under the base path; Preferences accepts only allowlisted lang.theme pairs, caps value length, and sets HttpOnly, SameSite=Lax, path and Secure-on-HTTPS; basePath neutralises '..', '//evil.com' and encoded segments; header() refuses newline injection.",
+        "3 non-blocking observations: AppUrl::host regex `$` accepts a trailing newline (not reachable), Host/X-Forwarded-Proto-derived absolute links, and a person-ID existence difference in ReturnTarget."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/AppUrl.php",
+          "src/Http/Preferences.php",
+          "src/Http/PreferenceSet.php",
+          "src/Http/ReturnTarget.php",
+          "tests/Http/AppUrlTest.php",
+          "tests/Http/PreferencesTest.php",
+          "tests/Http/ReturnTargetTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:13:14Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "FAIL",
+      "started_at": "2026-11-04T15:15:50Z",
+      "completed_at": "2026-11-04T15:16:31Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Reviewed 7 files (AppUrl, Preferences, PreferenceSet, ReturnTarget and tests). 1 Blocking, 0 Fix-Forward, 1 Documentation-Forward. FAIL - routes to Developer for rework.",
+        "Blocking: AppUrl::host() accepts a trailing newline because its regex uses `$` rather than `\\z` (confirmed: absolute URL \"http://a.com\\n/g/pick.php\" is produced). Behavioral validation fix, so not Fix-Forward. Remaining design is sound: allowlist-only ReturnTarget with \\z anchoring, typed PreferenceSet, encoded base path with traversal fallback."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 1
+      },
+      "comments": [
+        {
+          "type": "blocking",
+          "priority": "high",
+          "timestamp": "2026-11-04T15:16:31Z",
+          "note": "BLOCKING: AppUrl::host() validates HTTP_HOST with a regex ending in `$`, which matches before a trailing newline. Confirmed by probe: HTTP_HOST \"a.com\\n\" returns host \"a.com\\n\" and url('pick.php') returns \"http://a.com\\n/g/pick.php\". This violates the deliverable (host validated: letters, digits, dots, hyphens, optional port) in the one function whose purpose is to be the trust boundary for the request host, and it is the single source for absolute links and the planned links panel. Fix is behavioral (rejects input that is currently accepted), so it is not Fix-Forward: change the terminal anchor to `\\z` (or add the D modifier) and add \"a.com\\n\" and \"a.com\\n:80\" cases to AppUrlTest::testBuildsAbsoluteUrlsAndFallsBackOnInvalidHost. QA (bug, medium) and Security (non-blocking) both flagged the same defect.",
+          "loc": "src/Http/AppUrl.php"
+        },
+        {
+          "type": "rework-guidance",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:16:31Z",
+          "note": "Rework scope: one-character regex anchor fix in AppUrl::host() plus the two new test cases; no other change required. All other files in the WP (Preferences, PreferenceSet, ReturnTarget, tests) are clean.",
+          "loc": "src/Http/AppUrl.php"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:16:31Z",
+          "note": "[documentation-forward] Document that Preferences is the only reader/writer of gp_prefs, that preferences.php must be POST-only behind RequestGuard::isSameOrigin and set the cookie only via Preferences::write(), and that ReturnTarget::resolve() yields null for a rejected request.",
+          "loc": "src/Http/Preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:16:49Z",
+      "completed_at": "2026-11-04T15:17:27Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Rework: fixed the code-review blocking finding. AppUrl::host() regex now anchors with \\z, so a trailing newline (\"a.com\\n\", \"a.com\\n:80\") is rejected and no absolute URL is built from it.",
+        "Added both newline cases to AppUrlTest::testBuildsAbsoluteUrlsAndFallsBackOnInvalidHost. Full suite and php -l pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/AppUrl.php",
+          "tests/Http/AppUrlTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:17:27Z",
+          "note": "### Implementation Summary\nOne-character anchor fix ($ to \\z) in AppUrl::host() plus two test cases, addressing the code-review blocking comment.\n\n### Verification Summary\n- Tests run: composer test (full PHPUnit suite)\n- Static analysis run: php -l src/Http/AppUrl.php\n- Result: PASS\n\n### Code Insights\n#### Implementation Decisions\n- [MEDIUM] (decision) src/Http/AppUrl.php: Host regex ends in \\z rather than using the D modifier, matching the \\z anchoring already used in ReturnTarget.\n\n#### Follow-Up Items\n- [LOW] (improvement) src/Http/Preferences.php: write() Set-Cookie attributes still need an HTTP-level assertion in the endpoint tests (carried over from QA, out of rework scope).",
+          "loc": "src/Http/AppUrl.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:17:40Z",
+      "completed_at": "2026-11-04T15:18:13Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Build: php -l clean; full suite passes (68 tests, 20,456 assertions).",
+        "Code-review blocker verified fixed: AppUrl::host() now anchors with \\z; probes show 'a.com\\n', 'a.com\\n:80', CR, NUL, VT, space, non-ASCII, port >65535 and array hosts all return null and url() falls back to a relative link. AppUrlTest now includes both newline cases.",
+        "All 4 AC still met; no regressions in Preferences/ReturnTarget (unchanged). Only a low-priority edge case remains (port 0 / zero-padded ports accepted)."
+      ],
+      "metrics": {
+        "tests_passed": 68,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:18:13Z",
+          "note": "host() accepts port 0 and zero-padded ports (\"1.2.3.4:0\", \"a.com:080\"); harmless for link building.",
+          "loc": "src/Http/AppUrl.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:18:13Z",
+          "note": "Preferences::write() Set-Cookie attributes still need an HTTP-level assertion in HttpEndpointsTest (carried over).",
+          "loc": "src/Http/Preferences.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:18:53Z",
+      "completed_at": "2026-11-04T15:19:20Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Rework re-audit of WP-008. The prior blocking finding (AppUrl::host accepted a trailing newline because of `$`) is closed: the regex now ends in \\z and probes of \"a.com\\n\", \"a.com\\r\\n\", \"a.com:80\\n\", a leading newline and NUL all return null while valid hosts still pass.",
+        "Swept the code the fix touched (host validation, url() and path() consumers); no new surface introduced. Full suite passes (68 tests, 20456 assertions). Security sign-off: PASS.",
+        "One new low observation: RequestGuard regexes still use `$` but run on trimmed input, so they are not exploitable."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Http/AppUrl.php",
+          "src/Http/RequestGuard.php",
+          "tests/Http/AppUrlTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:19:20Z",
+          "note": "No verdict-affecting findings — rework re-audit: remediation of the AppUrl::host trailing-newline weakness verified; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:19:31Z",
+      "completed_at": "2026-11-04T15:19:50Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Rework re-review of AppUrl.php and AppUrlTest.php. The prior blocking finding is resolved: AppUrl::host() regex now ends in \\z, rejecting \"a.com\\n\" and \"a.com\\n:80\"; both cases added to AppUrlTest::testBuildsAbsoluteUrlsAndFallsBackOnInvalidHost. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward carried over. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:19:50Z",
+          "note": "[documentation-forward] Document that Preferences is the only reader/writer of gp_prefs, that preferences.php must be POST-only behind RequestGuard::isSameOrigin and set the cookie only via Preferences::write(), and that ReturnTarget::resolve() yields null for a rejected request.",
+          "loc": "src/Http/Preferences.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:19:50Z",
+          "note": "Carry-over for the endpoint WP: assert Preferences::write() Set-Cookie attributes in HttpEndpointsTest.",
+          "loc": "src/Http/Preferences.php"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:19:50Z",
+          "note": "RequestGuard regexes still use `$` (inputs are trimmed, not exploitable); align to `\\z` for consistency.",
+          "loc": "src/Http/RequestGuard.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:22:20Z",
+      "completed_at": "2026-11-04T15:22:43Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Addressed the documentation-forward item: added a Preferences, return targets and URLs subsection to README.md covering Preferences as the only gp_prefs reader/writer and its cookie attributes, the preferences.php contract (POST-only behind RequestGuard::isSameOrigin, cookie set only via write(), null means rejected), ReturnTarget grammar and null results, and AppUrl base path, host validation and HTTPS detection.",
+        "Verified against src/Http/Preferences.php, ReturnTarget.php and AppUrl.php, including the \\z host anchor from the rework."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:22:43Z",
+          "note": "Added Preferences, return targets and URLs subsection under Request handling, covering the preferences.php contract. The preferences.php endpoint does not exist yet; re-check the contract wording when it lands. Preferences::write() Set-Cookie attributes are described from cookieOptions() because no HTTP-level test exists yet.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "code-review": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-11-04T15:22:43Z",
+  "last_updated": "2026-11-04T15:22:43Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T14:58:44Z",
+      "notes": [
+        "Preferences(languageCodes, themeCodes, defaultTheme, AppUrl): read($_COOKIE) returns ?PreferenceSet, create($lang, $theme) validates, write(PreferenceSet) sends the cookie. ReturnTarget(AppUrl)->resolve($token, fn($id) => exists) returns a path-absolute URL or null (reject). AppUrl::fromGlobals()->url('pick.php', ['person' => $id]) for absolute links, path() for redirects, cookiePath() for cookies. Preferences::write() needs an HTTP-level assertion on Set-Cookie attributes in HttpEndpointsTest."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T15:09:06Z",
+      "notes": [
+        "QA PASS (all AC met). Reviewer/Security Auditor: AppUrl::host() regex lets a trailing newline through (use \\z); not reachable via a real web server but worth fixing before the host is used in a Location header or links panel. Cookie Set-Cookie attributes still need an HTTP-level assertion in HttpEndpointsTest."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T15:13:14Z",
+      "notes": [
+        "Security PASS, no blocking findings. Change AppUrl::host regex `$` to `\\z` before host() feeds redirects or the links panel; the preferences endpoint that consumes ReturnTarget must be POST-only behind RequestGuard::isSameOrigin and must send Preferences cookie only via Preferences::write."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T15:18:13Z",
+      "notes": [
+        "QA PASS after rework. The trailing-newline defect in AppUrl::host() is fixed (\\z) and tested. Remaining carry-over: HTTP-level Set-Cookie attribute assertion for Preferences::write() belongs in HttpEndpointsTest."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T15:19:20Z",
+      "notes": [
+        "Security PASS after rework: AppUrl::host now anchored with \\z. Carry-over: HTTP-level Set-Cookie attribute assertion for Preferences::write() belongs in HttpEndpointsTest; optionally switch RequestGuard regex `$` to `\\z` for consistency."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-04T15:19:50Z",
+      "notes": [
+        "Code review PASS after rework: AppUrl::host anchored with \\z and tested. Documentation: cover the documentation-forward item on Preferences/ReturnTarget usage contract."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "work_package_id": "WP-015",
+  "title": "SetupService (admin logic)",
+  "description": "**Plan Context:** Build \"The Random Gift Picker\", a single-event PHP 8.4 / vanilla JS web app where participants pick a card and are shown their randomly assigned gift recipient exactly once, with five UI languages, a theme-ready \"Default\" aurora-glass theme, an English-only admin page and local JSON storage.\n\n**Description:** Implement validation and saving of the person list, event label and grid size, plus reset, with lock rules and typed errors.\n\n**Scope:**\n- `src/Service/SetupService.php`\n- `tests/Service/SetupServiceTest.php`\n\n**Deliverables:**\n- Person list save: trim, collapse whitespace, ignore empty lines, case-insensitive duplicates rejected, 2-50 persons, name length 1-60, locked while assignments exist, layouts cleared on success, random 8-hex IDs reused for names matching an existing person after normalisation\n- Event label validation (optional, max 80) and save\n- Grid (`min_cards`) validation and save: allowed values only, locked while assignments exist, clears layouts\n- Reset clearing assignments and layouts while keeping persons, label and grid setting (requires the confirmation flag)\n- Typed errors: label too long, invalid card minimum, fewer than two persons, duplicate name, name too long, too many persons, person list locked, grid size locked, reset confirmation required\n- `SetupServiceTest`\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on layout clearing semantics from WP-012 (stored in `layouts.json` via WP-009). Typed errors map to English messages in WP-021 and WP-023.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-009",
+    "WP-012"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`testPersonValidation` passes: trim, whitespace collapse, empty lines ignored, case-insensitive duplicates, min 2, max 50, name length.",
+      "met": true
+    },
+    {
+      "criterion": "`testPersonSaveLockedWhenAssignmentsExist` passes: a typed error and no file change.",
+      "met": true
+    },
+    {
+      "criterion": "`testPersonSaveClearsLayoutsAndKeepsIdsForUnchangedNames` passes: layouts cleared, IDs retained whatever the order, spacing, case or additions, a removed name's ID no longer resolves, and 25 to 26 persons moves the grid from 24 to 36 cards.",
+      "met": true
+    },
+    {
+      "criterion": "`testResetClearsAssignmentsAndLayoutsKeepsPersonsLabelAndGrid` passes: `settings.json` and `persons.json` are byte-identical after reset, regenerated layouts have the same card count, and a reset without the confirmation flag is refused with the typed error leaving all draws in place.",
+      "met": true
+    },
+    {
+      "criterion": "`testGridSettingValidationLockAndLayoutClearing` passes: valid and invalid values, rejected while assignments exist, layouts cleared on success, default 24 when unset.",
+      "met": true
+    },
+    {
+      "criterion": "`testEventLabelValidation` passes: length limit, empty allowed (clears the label), an overlong label rejected with the previous value kept.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-04T15:52:53Z",
+      "completed_at": "2026-11-04T15:55:52Z",
+      "duration_ms": 179000,
+      "summary": [
+        "Added SetupService (person list, event label, grid size, reset) with SetupFailure/SetupException typed errors, lock rules, layout clearing and ID reuse by normalised name, plus SetupServiceTest. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Service/SetupService.php",
+          "src/Service/SetupFailure.php",
+          "src/Service/SetupException.php",
+          "tests/Service/SetupServiceTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-04T15:55:52Z",
+          "note": "Added InvalidText beyond the WP's error list (invalid UTF-8 / control characters in names or label); WP-021/WP-023 must map it to an English message.",
+          "loc": "src/Service/SetupFailure.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-04T15:55:52Z",
+          "note": "Lock checks run before input validation; saveGrid accepts int|string so the endpoint can pass the raw form value; new IDs avoid both current and removed IDs. SetupException duplicates DrawException's shape; a shared typed-failure exception could remove that if more services follow.",
+          "loc": "src/Service/SetupService.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:02:07Z",
+      "completed_at": "2026-11-04T16:03:35Z",
+      "duration_ms": 88000,
+      "summary": [
+        "SetupServiceTest passes (6 tests, 161 assertions); full suite passes (131 tests, 26818 assertions); php -l clean.",
+        "All six ACs verified against the named tests.",
+        "Ad hoc probes: NBSP collapse, U+2028 line split, 200k-line input (TooManyPersons), zero-padded grid string all behave sensibly. Found that format characters (U+200B, U+202E) are accepted (medium observation, not an AC failure). Real data/ untouched."
+      ],
+      "metrics": {
+        "tests_passed": 131,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-11-04T16:03:28Z",
+          "note": "Only \\p{Cc} is rejected. Format characters (\\p{Cf}) pass: \"Anna\" and \"Anna\" + U+200B are stored as two distinct visually identical persons, and U+202E (bidi override) is accepted in names. Consider rejecting \\p{Cf} (or at least zero-width/bidi controls) and add a test. Also 'Strasse' vs 'STRAßE' not folded as duplicates (mb_strtolower, not full case folding) - minor.",
+          "loc": "src/Service/SetupService.php (normalize)"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:03:28Z",
+          "note": "Gaps: no test for savePersons when stored persons.json is corrupt (StorageException path), nor for a failed save leaving layouts.json untouched in the validation-failure case (only persons.json/assignments checked), nor for inputs like NBSP/U+2028 line separators or format characters. Also SetupException.php shows a stale IDE 'Undefined type SetupFailure' diagnostic though lint and PHPUnit pass.",
+          "loc": "tests/Service/SetupServiceTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:06:47Z",
+      "completed_at": "2026-11-04T16:07:46Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Audited SetupService, SetupFailure, SetupException and JsonStore (transaction, locking, file-name guard) across all 14 areas. Lock checks run inside the exclusive-flock transaction (no TOCTOU), invalid UTF-8 and regex failures map to InvalidText, grid input is whitelisted, exceptions carry no submitted values, and composer audit reports no advisories. No Critical, High or Medium findings. Format-character acceptance (\\p{Cf}) is admin-only input and is recorded as a hardening observation. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Service/SetupService.php",
+          "src/Service/SetupFailure.php",
+          "src/Service/SetupException.php",
+          "src/Storage/JsonStore.php",
+          "src/Config.php",
+          "src/Model/GridSpec.php",
+          "src/Repository/PersonRepository.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:07:46Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Four non-blocking observations recorded (Cf/bidi characters accepted, mb_strtolower folding, endpoint-layer CSRF/escaping to re-audit, no audit trail for destructive actions)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:08:39Z",
+      "completed_at": "2026-11-04T16:09:42Z",
+      "duration_ms": 63000,
+      "summary": [
+        "Reviewed 4 files (SetupService, SetupFailure, SetupException, SetupServiceTest). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Atomic transactional design, clean typed errors and sound ID reuse. Suite re-run: 131 tests pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 131,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:09:42Z",
+          "note": "[documentation-forward] SetupFailure::InvalidText is not in the WP's original error list; WP-021/WP-023 need an English message for it, and the admin docs should note that names/labels reject invalid UTF-8 and control characters and that the person list and grid size are locked until reset.",
+          "loc": "src/Service/SetupFailure.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:09:42Z",
+          "note": "Optional follow-up (not Fix-Forward, behavioural): rejecting only look-alike/bidi format characters (U+200B, U+2060, U+FEFF, U+202A-202E, U+2066-2069), not all \\p{Cf}, since ZWJ/ZWNJ are legitimate in names. Add a test if done.",
+          "loc": "src/Service/SetupService.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-04T16:10:30Z",
+      "completed_at": "2026-11-04T16:11:06Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Added a Setup section to README.md covering SetupService methods, name and label normalisation and limits, ID reuse, InvalidText handling (including the reviewer-forwarded note on invalid UTF-8 and control characters), lock rules until reset, layout clearing, grid input and the SetupFailure refusal table."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-04T16:11:06Z",
+          "note": "Reviewer-forwarded item addressed: README Setup section notes InvalidText and the person list/grid locks until reset. The English message mapping for InvalidText remains for WP-021/WP-023."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-04T16:11:06Z",
+  "last_updated": "2026-11-04T16:11:06Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-04T15:55:52Z",
+      "notes": [
+        "Run `php vendor/bin/phpunit tests/Service/SetupServiceTest.php`. API: savePersons(string): list<Person>, saveEventLabel(string): string, saveGrid(int|string), reset(bool); refusals throw SetupException with a SetupFailure case. The IDE reports a stale 'Undefined type SetupFailure' on SetupException.php; PHPUnit passes. Security focus: UTF-8/control-character handling in names and label, and the lock rules."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-04T16:03:35Z",
+      "notes": [
+        "All six named tests pass. Security focus: format characters (\\p{Cf}, e.g. U+200B, U+202E) are accepted in names/label and allow look-alike duplicates; consider rejecting them. Lock rules and UTF-8/control-char handling verified. IDE 'Undefined type SetupFailure' diagnostic is stale (php -l and PHPUnit clean)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-04T16:07:46Z",
+      "notes": [
+        "Security PASS, no blocking findings. Reviewer: optional follow-up is rejecting \\p{Cf} in SetupService::normalize() with a test; the endpoint WP must re-audit CSRF/same-origin, strict reset flag and output escaping."
+      ]
+    }
+  ]
+}

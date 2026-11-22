@@ -1,0 +1,263 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Tagged card layouts and generator-aware re-roll",
+  "description": "**Plan Context:** Add a second, \"medieval\" card-name generator (one medieval first name plus one surname) to the random gift picker, chosen as a third per-browser participant preference stored in the `gp_prefs` cookie, with each stored layout recording its generator and re-rolling the names when the generator changes.\n\n**Description:** Introduces the `CardLayout` value object, stores each layout with its generator tag (still reading the old list shape as fantasy), and makes `CardLayoutService::layoutFor` take the generator and re-roll names on a mismatch while keeping the colours.\n\n**Scope:**\n- `src/Model/CardLayout.php` (new)\n- `src/Repository/CardLayoutRepository.php`\n- `src/Service/CardLayoutService.php`\n- `pick.php` (the `layoutFor` call only)\n- `tests/Support/draw_worker.php`\n- `tests/Repository/CardLayoutRepositoryTest.php`, `tests/Service/CardLayoutServiceTest.php`, `tests/Service/SetupServiceTest.php`\n- `README.md` (\"Card layouts\", \"Data files\" `layouts.json` row, \"Data storage > Repositories\", \"Participant pages\" `pick.php` description)\n\n**Deliverables:**\n- `final readonly class CardLayout(string $generator, array $cards)`.\n- `CardLayoutRepository`: `all(): array<string, CardLayout>`, `find(): ?CardLayout`, `save(string $personId, CardLayout $layout)` writing `{\"generator\", \"cards\"}`, `clear()` unchanged, a `LEGACY_GENERATOR` constant (`'fantasy'`), and a legacy read of list-shaped entries; its doc comment updated for the new shape.\n- `CardLayoutService`: constructor `(JsonStore $store, ?callable $randomInt = null)`; `layoutFor(string $personId, NameGeneratorType $generator): array` with a required generator and the three rules below; class docblock updated.\n- Callers updated: `pick.php` calls `layoutFor($personId, $app->nameGenerator())`; `tests/Support/draw_worker.php` passes `NameGeneratorType::DEFAULT`.\n- Updated and new tests, and the README sections above.\n\n**Estimated Complexity:** High\n\n**Rationale:** A tag next to the cards is the smallest durable record of how a layout was made, and the repository stays the only owner of the file shape. The re-roll is lazy (at the next grid view) because `preferences.php` is a stateless cookie writer that knows no person. Colours are kept so the change is visibly about names only. The generator argument is required so an omission is a type error rather than a silent rewrite of medieval names back to fantasy.\n\n**Rejected Approaches:** A sibling `generators` map in `layouts.json` (can drift from the layouts it describes); inferring the generator from stored names (unreliable and breaks for any new generator). Eager rewrite in `preferences.php` (it is stateless, knows no person and would miss unopened persons). Regenerating the whole layout on a change (the request names the name selection; keeping colours limits the visible change). An optional `layoutFor` parameter defaulting to `NameGeneratorType::DEFAULT` (a forgotten argument silently re-rolls medieval participants to fantasy); passing the generator to the `CardLayoutService` constructor (still changes every `new CardLayoutService($store)` caller and is less visible at the call that causes the write).\n\n**Notes:** Complexity is High because the value object, repository, service and every caller change together: the repository's `all()` return type and `CardLayoutService::save` calls are coupled, so splitting them would leave the suite red between the halves. Depends on WP-005 (`NameGeneratorType`, `create()`) and on WP-007 (`AppContext::nameGenerator()`, needed by the `pick.php` call); the `pick.php` file is also edited by WP-009 (the `pageVariables()` replacement of the view-variable array), a different region. `tests/Service/SetupServiceTest.php` is edited only here. All-digit person IDs must keep being cast the same way (repository insight `149e2507-636c-4c67-8758-cdf8e0cb9b90`: all-digit IDs become int array keys, empty maps stored as `[]`). Old `layouts.json` files must stay readable with no migration step. `README.md` is also edited by other WPs: this WP owns \"Card layouts\", the \"Data files\" `layouts.json` row, \"Repositories\" and the `pick.php` line of \"Participant pages\" (the same section is edited by WP-009 for `pageVariables()` and by WP-011 for `welcome.php`, different paragraphs). The Apache instance shares the real `data/` directory, so no test data may be left there.\n\n**Code Observations:**\n- `CardLayoutRepository` (L16–L77): `all()` validates structure and throws `StorageException`; `save()` (L62–L72) calls `all()` and rewrites the whole file; `clear()` writes `{\"layouts\": []}`. [brief]\n- `SetupService` (L71, L120, L138) is the only other writer, calling `clear()` on persons or grid change and on reset. [brief]\n- `CardLayoutService` (L23–L127): constructor takes `?CardNameGenerator $names`; `layoutFor` runs one `JsonStore::transaction`; colours come from `colors()` (L91). [brief]\n- Test consumers of the repository: `CardLayoutRepositoryTest`, `CardLayoutServiceTest` (asserts `['layouts' => [$id => $cards]]` at L64 and `array_keys($card) === ['color', 'name']` at L71, helper calls at L34–L168, injected generator at L155), `SetupServiceTest` (L330 reads `all()`, helper at L321–L324), `ConcurrencyTest` (L185–L195 only counts entries), `draw_worker.php` (L37 calls `layoutFor($drawerId)`). [brief]\n- `pick.php` (L49) is the only production caller of `layoutFor`. [brief]\n- `src/Model/Person.php` and `src/Model/Assignment.php` are the precedent for `final readonly` value objects. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`CardLayoutRepository` writes `{\"layouts\": {\"<personId>\": {\"generator\": ..., \"cards\": [{\"color\", \"name\"}]}}}` and reads it back as `CardLayout`; an entry in the old list shape is read as generator `LEGACY_GENERATOR` (`'fantasy'`) without error.",
+      "met": true
+    },
+    {
+      "criterion": "A missing `generator`, an empty or non-string `generator`, a non-list `cards` and malformed cards each raise `StorageException` and leave the file unmodified; all-digit person IDs still round-trip; `clear()` and the missing-file empty state behave as before.",
+      "met": true
+    },
+    {
+      "criterion": "`save()` keeps other persons' entries, and saving one person's layout rewrites another person's legacy list-shaped entry in the tagged shape as `fantasy`.",
+      "met": true
+    },
+    {
+      "criterion": "A test asserts `CardLayoutRepository::LEGACY_GENERATOR` equals `NameGeneratorType::Fantasy->value`.",
+      "met": true
+    },
+    {
+      "criterion": "`layoutFor` has no default for `$generator`. With the right card count and the same generator it returns the stored layout and does not rewrite it (a legacy list-shaped entry requested as fantasy stays in its legacy shape on disk until the next save of any layout).",
+      "met": true
+    },
+    {
+      "criterion": "With the right card count and a different or unknown stored generator it regenerates the names with `$generator->create($this->randomInt)->generateGrid($count, $participantNames)`, keeps the stored colours and card count, and saves with the new tag; switching generator and back re-rolls each time.",
+      "met": true
+    },
+    {
+      "criterion": "With a missing layout or a changed card count it regenerates fully and tags the layout with the requested generator; participant names are excluded under the medieval generator; an unknown person still throws `InvalidArgumentException`.",
+      "met": true
+    },
+    {
+      "criterion": "`tests/Support/draw_worker.php` passes `NameGeneratorType::DEFAULT`, `pick.php` passes `$app->nameGenerator()`, the `SetupServiceTest` reads of `CardLayoutRepository::all()` and its private `layoutFor` helper are adapted (`NameGeneratorType::DEFAULT` unless a test names a generator), and layouts cleared by a persons change, grid-size change or reset regenerate with the requested generator.",
+      "met": true
+    },
+    {
+      "criterion": "`tests/Storage/ConcurrencyTest.php` passes unmodified; the existing `CardLayoutServiceTest` assertions are updated only for the new shape, constructor and required argument (the seeded-source test at L155 passes only the random source; a private `layout($personId, $generator = NameGeneratorType::Fantasy)` helper wraps the direct `layoutFor` calls); README \"Card layouts\" documents the generator tag, the re-roll rules, the legacy read and that the first save rewrites the whole file in the new shape, \"Data files\" shows the new `layouts.json` shape, \"Repositories\" mentions `CardLayoutRepository` and `CardLayout`, and \"Participant pages\" says `pick.php` passes the participant's generator to `layoutFor`.",
+      "met": true
+    },
+    {
+      "criterion": "The class docblock of `CardLayoutService` and the doc comment of `CardLayoutRepository` describe the generator tag, the re-roll on generator change and the new file shape.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:37:26Z",
+      "completed_at": "2026-11-05T08:44:38Z",
+      "duration_ms": 432000,
+      "summary": [
+        "Added the CardLayout value object and moved CardLayoutRepository to the tagged {generator, cards} shape with a legacy read of list-shaped entries as fantasy.",
+        "CardLayoutService now takes (JsonStore, ?callable) and layoutFor(personId, NameGeneratorType) re-rolls names on a generator mismatch while keeping colours; pick.php and draw_worker.php callers updated.",
+        "Tests and README sections updated. Full suite passes except six pre-existing cookie-format assertions from WP-007 (outside this WP's scope)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Model/CardLayout.php",
+          "src/Repository/CardLayoutRepository.php",
+          "src/Service/CardLayoutService.php",
+          "pick.php",
+          "tests/Support/draw_worker.php",
+          "tests/Repository/CardLayoutRepositoryTest.php",
+          "tests/Service/CardLayoutServiceTest.php",
+          "tests/Service/SetupServiceTest.php",
+          "README.md"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 6
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:44:38Z",
+          "note": "Legacy shape detected with array_is_list() on the entry; an empty entry reads as an empty legacy fantasy layout, which layoutFor always regenerates because the card count never matches.",
+          "loc": "src/Repository/CardLayoutRepository.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:44:38Z",
+          "note": "On a generator switch only the name generator consumes the random source (colours are kept); full regeneration keeps the old order, colours first then names.",
+          "loc": "src/Service/CardLayoutService.php"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-11-05T08:44:38Z",
+          "note": "Six existing HTTP tests still assert the two-part gp_prefs value (PreferencesEndpointTest L35, L65, L117, L150, L163; WelcomePageTest L133) while the cookie is now <lang>.<theme>.<generator> from WP-007; they fail independently of WP-008 and need updating by the WP that owns the cookie tests.",
+          "loc": "tests/Http/PreferencesEndpointTest.php, tests/Http/WelcomePageTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:44:38Z",
+          "note": "save()/all() validate only string types of colour and name, not card count or colour format; a shared validation helper could be added if a fifth data file appears.",
+          "loc": "src/Repository/CardLayoutRepository.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:50:23Z",
+      "completed_at": "2026-11-05T08:52:46Z",
+      "duration_ms": 143000,
+      "summary": [
+        "Build: php -l clean on pick.php and the changed sources.",
+        "Full suite: 253 tests, 1 failure (WelcomePageTest L133, expects the two-part gp_prefs cookie); it comes from the WP-007 cookie format and the plan assigns it to WP-011, so WP-008 did not cause it. The five PreferencesEndpointTest failures the Developer reported already pass.",
+        "All 9 AC verified by code review, the new and updated tests and a temp-dir edge probe: tagged shape, legacy read as fantasy, StorageException on malformed entries with the file untouched, save() rewriting legacy entries, LEGACY_GENERATOR test, required generator and the three re-roll rules, caller updates, unmodified ConcurrencyTest, README and docblocks.",
+        "data/ unchanged after the run (git status clean)."
+      ],
+      "metrics": {
+        "tests_passed": 252,
+        "tests_failed": 1
+      },
+      "comments": [
+        {
+          "type": "regression",
+          "priority": "medium",
+          "timestamp": "2026-11-05T08:52:46Z",
+          "note": "WelcomePageTest::testWelcomeInvalidCookieAndUnsupportedBrowserLanguage (L133) still expects gp_prefs=en.default; the cookie is now en.default.fantasy. It is not WP-008's doing; WP-011 owns this test per the plan. Code review should not attribute it to WP-008.",
+          "loc": "tests/Http/WelcomePageTest.php:133"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:52:46Z",
+          "note": "No test covers an empty legacy entry (`[]`) or `\"layouts\": null`; both behave sensibly in a probe (the empty entry regenerates with the requested generator, null reads as empty).",
+          "loc": "tests/Repository/CardLayoutRepositoryTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:52:46Z",
+          "note": "The suite takes about 82 s, mostly the HTTP and concurrency tests; a targeted run of CardLayout*Test and SetupServiceTest is much faster for WP-level QA.",
+          "loc": "phpunit.xml"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:54:17Z",
+      "completed_at": "2026-11-05T08:54:40Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Reviewed CardLayout, CardLayoutRepository, CardLayoutService, the pick.php and draw_worker.php callers and the README sections. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "The remaining WelcomePageTest L133 failure belongs to WP-011 (WP-007 cookie format) and is not attributed to WP-008."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-11-05T08:54:40Z",
+          "note": "Required NameGeneratorType argument on layoutFor() plus colour retention on generator switch.",
+          "loc": "src/Service/CardLayoutService.php"
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-11-05T08:54:40Z",
+          "note": "Read-tolerant legacy read with canonical write-back avoids a migration step.",
+          "loc": "src/Repository/CardLayoutRepository.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:54:40Z",
+          "note": "save() re-parses the file via all() after find(); acceptable at current scale.",
+          "loc": "src/Repository/CardLayoutRepository.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-05T08:55:45Z",
+      "completed_at": "2026-11-05T08:56:08Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Verified README Card layouts, Data files, Repositories and Participant pages sections and the CardLayoutService and CardLayoutRepository docblocks against the code; all match the tagged shape, re-roll rules and legacy read.",
+        "Updated the Repositories 'Layouts' bullet in README.md to cover the generator tag, kept entries and read-time validation errors. No documentation-forward items from review."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:56:08Z",
+          "note": "Data storage > Repositories 'Layouts' bullet described only the cards; updated for the generator tag, preserved entries and read-time StorageException cases.",
+          "loc": "README.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-05T08:56:08Z",
+          "note": "No other documentation observations — Card layouts, Data files, Participant pages and the two docblocks already match the code.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-05T08:56:08Z",
+  "last_updated": "2026-11-05T08:56:08Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-05T08:44:38Z",
+      "notes": [
+        "Suite state: only six pre-existing cookie-format failures remain (WP-007 aftermath: PreferencesEndpointTest, WelcomePageTest expecting 'gp_prefs=xx.yy' without the generator part); not caused by WP-008.",
+        "Verified data/ has no changes after the run. ConcurrencyTest passes unmodified."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-05T08:52:46Z",
+      "notes": [
+        "QA PASS. The only suite failure is WelcomePageTest L133 (two-part cookie expectation), planned for WP-011, not WP-008.",
+        "Verified: legacy list entries read as fantasy and stay legacy on disk until the next save; re-roll keeps colours; unknown stored generator is retagged; data/ untouched."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-05T08:54:40Z",
+      "notes": [
+        "Code review PASS, no blocking findings, no documentation-forward items. README and docblocks already match the tagged shape and re-roll rules.",
+        "WelcomePageTest L133 two-part cookie expectation is WP-011's responsibility."
+      ]
+    }
+  ]
+}
