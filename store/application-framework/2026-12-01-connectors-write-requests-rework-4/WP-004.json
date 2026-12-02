@@ -1,0 +1,225 @@
+{
+  "work_package_id": "WP-004",
+  "title": "AppSettingWriter refinements",
+  "description": "**Plan Context:** Remedial rework closing the deferred items of the Connectors write-requests rework-3 synthesis in the application framework: a PHP 9-bound constant warning in the PHPStan bootstrap, a canonical connector cache key, tighter app-setting audit logging, a stable message-log order, an encapsulated `AppSettingDef`, and a testable devel-screen edit form.\n\n**Description:** Tightens `AppSettingWriter`: integer range validation, pinned float forms, honest messages for unchanged writes, a no-op `delete()` for missing keys returning `bool`, and a new bulk `deleteMany()`.\n\n**Scope:**\n- `src/classes/Application/AppSettings/AppSettingWriter.php`\n- `tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php`\n- `src/classes/Connectors/README.md` (\"Audit trail\" bullet; shared file, see Notes)\n- `changelog.md` (shared file, see Notes)\n\n**Deliverables:**\n- `validateValue()` integer: keep the `\\A-?\\d+\\z` pattern and additionally reject values outside `PHP_INT_MIN`…`PHP_INT_MAX` (e.g. `filter_var()` with `FILTER_VALIDATE_INT` on the value with the magnitude's leading zeros removed, so `007` stays accepted); error message names the range; docblock states why (`DriverSettings::getInt()` saturates silently).\n- `validateValue()` float: behaviour unchanged; docblock states any `is_numeric()` form including exponent notation (`1e3`) is accepted and non-finite values are rejected.\n- `write()`: when the setting existed and the old value equals the new, the message action is `rewritten, value unchanged` instead of `changed`; values still appended for typed settings; still logged as info (or warning under the existing `warnWhenEnabled` rule).\n- `delete(string $name): bool`: existence is `DriverSettings::exists($name)` or `DBHelper::recordExists(AppSettingsFilterCriteria::TABLE_NAME, array(AppSettingsFilterCriteria::COL_DATA_KEY => $name))`; if neither, return `false` with no deletion and no log entry; otherwise behave as today and return `true`. The transaction requirement applies in both cases.\n- `deleteMany(array $names): int`: calls `delete()` per name (cast to string) and returns how many returned `true`.\n- Class docblock describing the unchanged-write and missing-key semantics.\n- Tests: `test_validateValue_integerRange`, `test_validateValue_integerLeadingZeroEdgeCases`, `test_validateValue_floatForms`, `test_write_unchangedValueLoggedAsRewritten`, `test_delete_missingKeyIsNoOp`, `test_delete_existingKeyReturnsTrue`, `test_deleteMany_countsDeleted`.\n- README \"Audit trail\" bullet: re-saving an unchanged value is logged as such, and deleting a missing key logs nothing.\n- `changelog.md` v7.9.0 WIP lines for the `AppSettingWriter` integer range check, unchanged-write wording, missing-key delete no-op and `deleteMany()`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `DriverSettings::getInt()` casts with `(int)`, which saturates silently at `PHP_INT_MAX` — exactly the silent wrong behaviour validation exists for. `(float)\"1e3\"` reads correctly, so rejecting exponents would be validation for its own sake. Re-saving a value is an operator action on the audit path, so it stays in the log with honest wording; a delete of a missing key changes nothing, so it logs nothing, and returning `bool` lets the screen report how many settings were really removed.\n\n**Rejected Approaches:** Rejecting exponent-notation floats: no silent-failure case to prevent. Keeping the \"deleted\" log entry for a missing key: an audit entry for a change that did not happen misleads the reader of the log.\n\n**Notes:**\n- Shared-file overlap: `changelog.md` is also edited by WP-002, WP-005, WP-006 and WP-007; `src/classes/Connectors/README.md` is also edited by WP-002 (\"Connector Factory\" section, a different section). Each WP touches only its own lines; the Sequencer should order the edits so they do not run concurrently.\n- WP-007 depends on this WP (`deleteMany()`, `delete(): bool`).\n- Rework-3 rulings stand: audit messages are untranslated English, values are logged only for boolean/integer/float settings, and the writer names no individual setting. \"Shit in, shit out\" applies: validate only where a wrong value silently does the wrong thing.\n- `DriverSettings::exists()` returns false for a stored empty string, which is why the missing-key check also needs `DBHelper::recordExists()`.\n- Test setup per `AppSettingWriterTest`: transaction plus `cleanUpTables` for `app_settings` and the message log; logging enabled before the writes under test (insight `b4dd7505`).\n\n**Code Observations:**\n- `AppSettingWriter.php` is 209 lines (new in rework-3, uncommitted): `validateValue()` L67–L97, `write()` L106–L140, `delete()` L150–L174 (always logs \"deleted\", returns `void`). [brief]\n- `DriverSettings::getInt()` L72–L78 casts `(int)$value`; `(int)\"99999999999999999999\"` is `PHP_INT_MAX`; `filter_var(\"9223372036854775808\", FILTER_VALIDATE_INT)` is `false`; `is_numeric(\"1e3\")` true; `is_finite((float)\"1e999\")` false. [brief]\n- `DBHelper::recordExists(string $table, array $where)` at `DBHelper.php` L1914. [brief]\n- `DriverSettings.php` L229–L234 `exists()` false for a stored empty string (Plan Auditor, unverified). [brief]\n- `AppSettingWriterTest` helpers: `getLastLog()` sorts by ID, `createRegistryWithNumericSettings()` registers `writer_test_int` / `writer_test_float`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`validateValue()` rejects integer values outside the PHP integer range (`9223372036854775808`, `-9223372036854775809`, `99999999999999999999`), with an error message naming the range, and accepts `9223372036854775807`, `-9223372036854775808`, `007`, and the leading-zero edge cases `0`, `000`, `-0`, `-007`, `0009223372036854775807` (rejecting `-0009223372036854775809`), verified by `test_validateValue_integerRange` and `test_validateValue_integerLeadingZeroEdgeCases`.",
+      "met": true
+    },
+    {
+      "criterion": "`validateValue()` accepts `1e3`, `-2.5E-3`, `0.5` and rejects `1e999` and `abc` for float settings, verified by `test_validateValue_floatForms`, and the docblock states the exponent-acceptance decision.",
+      "met": true
+    },
+    {
+      "criterion": "Writing an existing setting with its current value logs an entry containing `rewritten, value unchanged` and not `changed`, verified by `test_write_unchangedValueLoggedAsRewritten`.",
+      "met": true
+    },
+    {
+      "criterion": "`delete()` on a key present in neither `DriverSettings` nor `app_settings` returns `false`, deletes nothing and adds no message-log entry (`test_delete_missingKeyIsNoOp`); on an existing key it returns `true`, the setting is gone and exactly one entry is logged (`test_delete_existingKeyReturnsTrue`); both still require an open transaction.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteMany()` returns the number of settings actually deleted: two existing keys plus one missing key returns `2` with two log entries (`test_deleteMany_countsDeleted`).",
+      "met": true
+    },
+    {
+      "criterion": "The `AppSettingWriter` class docblock describes the unchanged-write and missing-key semantics, and the `validateValue()`, `delete()` and `deleteMany()` docblocks are updated.",
+      "met": true
+    },
+    {
+      "criterion": "The Connectors README \"Audit trail\" bullet states that re-saving an unchanged value is logged as such and deleting a missing key logs nothing, and the v7.9.0 WIP changelog entry lists the writer refinements while keeping the `WIP; UNRELEASED` marker.",
+      "met": true
+    },
+    {
+      "criterion": "The existing `AppSettingWriterTest` and `AppSettingValueRuleTest` tests stay green.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:50:22Z",
+      "completed_at": "2026-12-01T08:51:00Z",
+      "duration_ms": 38000,
+      "summary": [
+        "AppSettingWriter: integer range validation (leading zeros tolerated), documented float forms, 'rewritten, value unchanged' wording, delete() returns bool and is a silent no-op for missing keys, new deleteMany().",
+        "Seven new tests added; whole AppSettings test directory passes, composer analyze clean. README audit-trail bullet and changelog updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/AppSettingWriter.php",
+          "tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php",
+          "src/classes/Connectors/README.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:51:00Z",
+          "note": "Integer check keeps the regex but captures sign and magnitude with leading zeros stripped, then uses filter_var(FILTER_VALIDATE_INT) for the range test; '-0' is accepted.",
+          "loc": "src/classes/Application/AppSettings/AppSettingWriter.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:51:00Z",
+          "note": "The 'changed' wording assertion must not use 'changed.' since 'unchanged.' contains it; test asserts on '] changed' instead.",
+          "loc": "tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:53:17Z",
+      "completed_at": "2026-12-01T08:53:38Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Reviewed AppSettingWriter: integer range check (regex plus filter_var, leading zeros stripped), float docblock, 'rewritten, value unchanged' wording, delete(): bool no-op for missing keys with transaction requirement first, deleteMany(); all 7 new tests present.",
+        "AppSettings tests: 24 OK; AppSettingValueRuleTest 4 OK; composer analyze: No errors. README and changelog lines present.",
+        "Probed regex with malformed inputs (empty, '-', '+5', trailing newline, fullwidth digits, hex, decimals, spaces): all rejected."
+      ],
+      "metrics": {
+        "tests_passed": 28,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:53:38Z",
+          "note": "No test covers delete() on a key stored as empty string (DriverSettings::exists() false but raw record exists), the very case the recordExists() fallback was added for; also no explicit transaction-required test for delete()/missing key.",
+          "loc": "tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:56:52Z",
+      "completed_at": "2026-12-01T08:57:03Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited AppSettingWriter.php across all 14 areas. The integer regex is anchored with \\A..\\z and ASCII-only, followed by a filter_var range check. DB access goes through DBHelper with array-bound criteria, and the transaction guard runs before any write. Value logging is limited to bool/int/float settings, so string secrets are not logged. No new dependencies. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/AppSettingWriter.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:57:03Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One low hardening observation recorded: validateValue() is not enforced inside write()."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:57:24Z",
+      "completed_at": "2026-12-01T08:57:37Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed AppSettingWriter.php. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "The integer range check, unchanged-write wording, delete(): bool no-op (transaction guard first) and deleteMany() match the spec; docblocks are accurate; the design stays minimal."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:57:37Z",
+          "note": "Non-blocking: QA's coverage gap (no test for delete() of an empty-string-stored key, the case recordExists() exists for) remains open; write() reports 'added' for a stored empty string while delete() handles it. Pre-existing asymmetry, out of scope."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:57:55Z",
+      "completed_at": "2026-12-01T08:58:04Z",
+      "duration_ms": 9000,
+      "summary": [
+        "WIP v7.9.0 (last tag 7.8.0) already carries this WP's three AppSettingWriter changelog lines (integer range, unchanged-write wording, missing-key delete no-op plus deleteMany); no version raise needed, WIP marker kept. Changelog curator delegation unnecessary since entries were already merged in house style and verified.",
+        "README Audit trail bullet verified. No composer version field (tag-driven versioning); tagging left to the user. CTX regeneration skipped: .context output is committed only on main during release flow. PHP lint clean."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:58:04Z",
+          "note": "Joins existing v7.9.0 WIP entry; delete() now returns bool (void to bool, non-breaking for callers that ignore it)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:58:04Z",
+          "note": "Release needs the user to finalize the changelog entry and tag 7.9.0 (Human Action)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:58:18Z",
+      "completed_at": "2026-12-01T08:58:26Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Audit-only pass: the Connectors README Audit trail bullet and the changelog v7.9.0 WIP lines (integer range, unchanged-write wording, delete() no-op returning bool, deleteMany()) were pre-written by Implementation and match AppSettingWriter.php (write() 'rewritten, value unchanged', delete(): bool, deleteMany(): int). No other README or manifest document references AppSettingWriter. No Documentation-Forward items from Code-Review. CTX regeneration left to the release flow on main, per Release Engineering."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:58:26Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-01T08:58:26Z",
+  "last_updated": "2026-12-01T08:58:26Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-01T08:51:00Z",
+      "notes": [
+        "delete() now returns bool; WP-007 may rely on deleteMany(). The existing devel screen caller ignores the return value."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,251 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Rename Connectors classes into namespaces",
+  "description": "**Plan Context:** This rework namespaces the remaining legacy Connectors classes under a hard rename, makes TLS verification on by default, adds an RFC 9457 `ProblemDetail` type, makes failure-path timing readable, and closes the four deferred QA gaps of the parent write-requests plan.\n\n**Description:** Move and rename the 11 legacy Connectors classes to their namespaced FQCNs using the WP-001 Rector config, clean up what Rector leaves behind, add the namespace guard test, and bring documentation and the v7.9.0 changelog entry onto the new names.\n\n**Scope:**\n- `src/classes/Connectors/Connectors.php`, `Request.php`, `Request/{Method,URL,Cache}.php`, `Response.php`, `ResponseCode.php`, `Connector/Method/{Get,Post,Put,Delete}.php` (moved and renamed per the class map)\n- Every reference site: `src/classes/Application/API/Connector/{AppAPIConnector,AppAPIMethod}.php`, `src/classes/Application/API/ErrorResponse.php`, `src/classes/Application/Application.php`, `src/classes/Application/ErrorLog/Admin/Screens/ListSubmode.php`, `src/themes/default/templates/api/APIMethodDetailTmpl.php`, the remaining Connectors class files, and the test files listed in the brief (`tests/AppFrameworkTestClasses/Traits/Connector*`, `tests/AppFrameworkTests/API/{ErrorResponseTest,RequestBodyCeilingTest}.php`, `tests/AppFrameworkTests/Ajax/AjaxRequestTest.php`, all of `tests/AppFrameworkTests/Connectors/*.php`, `tests/AppFrameworkTests/Media/API/*`, `tests/application/assets/classes/TestDriver/Connectors/{InternalAjax/GetTestJSONMethod,RecordingRequest}.php`)\n- `tests/AppFrameworkTests/Connectors/NamespaceMigrationTest.php` (new)\n- `src/classes/Connectors/README.md` (class-name examples, Class Naming Convention section, migration pointer)\n- `src/classes/Connectors/module-context.yaml` (source lists)\n- `docs/agents/project-manifest/constraints.md` (Connectors section names), `docs/agents/project-manifest/testing.md` (seam name)\n- `AGENTS.md` (section 2 maintenance rule row)\n- `changelog.md` (v7.9.0 header, legacy-name replacement, rename Breaking Changes paragraph)\n\n**Deliverables:**\n- The 11 classes moved to `Connectors/Request/{BaseRequest,MethodRequest,URLRequest,RequestCache}.php`, `Connectors/Response/{ConnectorResponse,ResponseCode}.php`, `Connectors/Connector/Method/Base{Get,Post,Put,Delete}Method.php`, plus `Connectors\\Connectors` at its unchanged path, each with its namespace and new class name.\n- All references rewritten via `vendor/bin/rector process src/classes src/themes tests --config tools/rector/connectors-v7.9-rename.php`, then manual cleanup of string and prose mentions (log messages, docblock prose) and redundant `use` imports. The `'Connectors_Connector_'` consumer lookup prefix in `Connectors.php` stays.\n- `composer dump-autoload` run after the moves.\n- `NamespaceMigrationTest` with `test_mapTargetsExist`, `test_mapSourcesNoLongerExist`, `test_mapHasNoDuplicateTargets`, `test_allModuleFilesAreNamespaced` and `test_rectorConfigLoadsMap`.\n- README: examples on the new names, the Class Naming Convention section noting `Connectors_Connector_{ID}` as the legacy consumer short-ID path, a short \"Migrating from legacy class names\" pointer to `tools/rector/`.\n- `module-context.yaml` \"Core Architecture\" and \"Request & Response Architecture\" source lists checked against the new locations so every class lands in exactly one document.\n- `constraints.md` Connectors section naming `Connectors\\Request\\BaseRequest`/`MethodRequest`/`URLRequest`; `testing.md` seam paragraph naming `Connectors\\Request\\BaseRequest::executeHTTPRequest()`; `AGENTS.md` section 2 row \"Legacy class renamed to a namespace -> add the mapping to a `tools/rector/` set\".\n- `changelog.md`: header `## v7.9.0 - **WIP; UNRELEASED** (Breaking-L)`, every legacy class name in the entry replaced, a feature line for the Connectors namespace move, and a Breaking Changes paragraph for the class renames containing the full map and the Rector command.\n\n**Estimated Complexity:** High\n\n**Rationale:** Framework code creates the requests and responses that consumers receive, so a legacy subclass in `_deprecated/` could not satisfy a consumer type hint such as `Connectors_Response $r` when the framework returns a `ConnectorResponse`. v7.9.0 is already breaking, and the Rector map makes consumer migration a single command. `Connectors\\Connectors` keeps its short name following the `DeeplHelper\\DeeplHelper` precedent, and `Base*` names align the method bases with the existing `BasePatchMethod`.\n\n**Rejected Approaches:** `_deprecated/` subclasses were rejected because they break type hints on framework-created objects. A `class_alias()` file loaded through Composer `files` was rejected because it has no precedent in the repo, loads eagerly on every request and needs PHPStan bootstrap work. `Connectors\\ConnectorsManager` and `Connectors\\ConnectorFactory` were rejected because the short name leaves consumer call sites unchanged beyond the import. `Connectors\\Response\\Response` was rejected as ambiguous beside `HTTP_Request2_Response`, and a class named `Connectors\\Response` was rejected because it would clash with the namespace of the same name. Converting `ResponseCode` to a native enum was rejected (it would change every constant read into a `->value` read, a second consumer break). Removing the `'Connectors_Connector_'` prefix lookup was rejected because it serves consumer classes the framework does not own.\n\n**Notes:** High complexity is justified: a half-renamed tree does not autoload or pass static analysis, so the move, the Rector run and the cleanup cannot be split across sessions; the work is mechanical and driven by the map. Almost every other WP edits renamed files, so this WP must land before them. Overlaps stated for the Sequencer: `changelog.md` (this WP creates the Breaking-L header and the rename paragraph; WP-003, WP-005, WP-007 append their own lines, and WP-005's TLS paragraph must come first under `### Breaking Changes`), `README.md` (WP-003, WP-005, WP-007, WP-010 add their own sections), `module-context.yaml` (WP-005, WP-007 add keywords), `constraints.md` (WP-005, WP-007, WP-010), `testing.md` (WP-009, WP-010), `AGENTS.md` (WP-010 refreshes section 5), and all `tests/AppFrameworkTests/Connectors/*.php` files edited later by WP-003, WP-005, WP-007, WP-008, WP-009, WP-010. Depends on WP-001. The plan records that changes build on the current uncommitted working tree of the parent plan; no step reverts parent work.\n\n**Code Observations:** Serialization stores a request type string (`URL`/`Method`), never a class name, and `Request/Cache.php` and `ResponseSerializer` go through it, so cached entries survive the rename [brief]. `Request.php` is 1301 lines [brief]. The Editor references the legacy names in about 50 files and has its own `Connectors_Connector_*` classes resolved by `::class` [brief]. `Connectors.php` L60 and L92 use the `'Connectors_Connector_'` prefix [brief]. `module-context.yaml` \"Core Architecture\" sources `./` and `./Connector` and excludes `Request/` and `Response/`, so moves shift classes between documents [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Each of the 11 classes exists only under its new FQCN and file path from the class map, the abstract method bases are named `BaseGetMethod`/`BasePostMethod`/`BasePutMethod`/`BaseDeleteMethod`, the old files are gone, and every PHP file under `src/classes/Connectors/` declares a `Connectors` namespace or sub-namespace.",
+      "met": true
+    },
+    {
+      "criterion": "The Rector config from WP-001 was run over `src/classes src/themes tests`, rewriting code and PHPDoc references, and the root `rector.php` is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`composer dump-autoload` was run after the moves, and every moved class resolves through the autoloader.",
+      "met": true
+    },
+    {
+      "criterion": "A grep over `src/`, `tests/`, module `README.md` files and `docs/agents/project-manifest/` for `Connectors_Request`, `Connectors_Response`, `Connectors_ResponseCode`, `Connectors_Connector_Method_` finds hits only in the class-map file, the `'Connectors_Connector_'` lookup prefix in `Connectors.php` with its README explanation, and the changelog rename table.",
+      "met": true
+    },
+    {
+      "criterion": "`NamespaceMigrationTest` contains the five test methods named in the Deliverables and they pass; `test_rectorConfigLoadsMap` asserts that the Rector config file returns a `RectorConfig` callable referencing the map file.",
+      "met": true
+    },
+    {
+      "criterion": "`Connectors::createConnector()` and `connectorExists()` still resolve a consumer connector by short ID through the `'Connectors_Connector_'` prefix.",
+      "met": true
+    },
+    {
+      "criterion": "`composer analyze` passes with `phpstan-baseline.neon` unchanged and empty, and the existing Connectors, API, Ajax and Media API tests pass.",
+      "met": true
+    },
+    {
+      "criterion": "The README examples use only new class names and carry the legacy short-ID note and the Rector pointer; `constraints.md` and `testing.md` use only new class names; `module-context.yaml` places every Connectors class in exactly one document; `AGENTS.md` section 2 has the new maintenance row.",
+      "met": true
+    },
+    {
+      "criterion": "The `changelog.md` v7.9.0 header is `(Breaking-L)`, the entry contains no legacy class name outside the rename table, it has a feature line for the Connectors namespace move, and a Breaking Changes paragraph lists the full class map and the Rector command.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:02:44Z",
+      "completed_at": "2026-11-25T13:06:15Z",
+      "duration_ms": 211000,
+      "summary": [
+        "Moved and renamed the 11 legacy Connectors classes to their namespaced FQCNs, ran the WP-001 Rector config over src/classes, src/themes and tests, then cleaned up imports, residual names and prose by script.",
+        "Added NamespaceMigrationTest, updated README, constraints.md, testing.md, AGENTS.md and the v7.9.0 changelog entry (Breaking-L, rename table, Rector command).",
+        "composer analyze is clean with an unchanged baseline; Connectors, API, Ajax and Media API suites pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "AGENTS.md",
+          "changelog.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/testing.md",
+          "src/classes/Connectors/ (all moved and namespaced class files, README.md)",
+          "src/classes/Application/API/Connector/AppAPIConnector.php",
+          "src/classes/Application/API/Connector/AppAPIMethod.php",
+          "src/classes/Application/API/ErrorResponse.php",
+          "src/classes/Application/Application.php",
+          "src/classes/Application/ErrorLog/Admin/Screens/ListSubmode.php",
+          "src/themes/default/templates/api/APIMethodDetailTmpl.php",
+          "tests/AppFrameworkTestClasses/Traits/ConnectorTestInterface.php",
+          "tests/AppFrameworkTestClasses/Traits/ConnectorTestTrait.php",
+          "tests/AppFrameworkTests/API/ErrorResponseTest.php",
+          "tests/AppFrameworkTests/API/RequestBodyCeilingTest.php",
+          "tests/AppFrameworkTests/Ajax/AjaxRequestTest.php",
+          "tests/AppFrameworkTests/Connectors/ (all test files, NamespaceMigrationTest.php new)",
+          "tests/AppFrameworkTests/Media/API/ (four test files)",
+          "tests/application/assets/classes/TestDriver/Connectors/InternalAjax/GetTestJSONMethod.php",
+          "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-11-25T13:06:15Z",
+          "note": "Rector RenameClassRector without importNames left `use Legacy;` lines and names inside already-namespaced moved files untouched and wrote FQNs inline elsewhere; scripted cleanup was needed. Consider documenting a second pass or importNames in tools/rector/README.md.",
+          "loc": "tools/rector/connectors-v7.9-rename.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:06:15Z",
+          "note": "Generated .context/modules/connectors and .context/modules/api docs still show legacy names; regenerate with composer build. module-context.yaml needed no change: new locations already map to exactly one document.",
+          "loc": ".context/modules"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T13:06:15Z",
+          "note": "BaseConnector keeps the 'Connectors_Connector_%s_Method_%s' legacy consumer method lookup string, alongside the Connectors.php prefix, since it serves consumer classes the framework does not own.",
+          "loc": "src/classes/Connectors/Connector/BaseConnector.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:06:21Z",
+      "completed_at": "2026-11-25T13:06:47Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Verified: old files gone, all 11 classes resolve at new FQCNs via autoloader, all Connectors PHP files namespaced, no legacy-name grep hits in src/tests/manifest, prefix lookup retained, README/constraints/testing/AGENTS/changelog updated.",
+        "composer analyze: no errors, baseline empty. Connectors (74), Ajax (5), Media/API (85) suites OK; API suite 677 tests OK with 2 warnings and notices unrelated to the rename."
+      ],
+      "metrics": {
+        "tests_passed": 841,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:06:47Z",
+          "note": "test_rectorConfigLoadsMap asserts RectorConfigBuilder (what the config returns) rather than a literal RectorConfig callable; acceptable, and it also invokes the builder on a RectorConfig.",
+          "loc": "tests/AppFrameworkTests/Connectors/NamespaceMigrationTest.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:06:47Z",
+          "note": "No test exercises createConnector()/connectorExists() resolution by short ID via the 'Connectors_Connector_' prefix specifically after the rename beyond existing GeneralConnectorTest coverage.",
+          "loc": "src/classes/Connectors/Connectors.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:06:52Z",
+      "completed_at": "2026-11-25T13:07:05Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed namespace rename: all Connectors PHP files namespaced, old files gone, no legacy-name grep hits in src/tests/manifest, consumer 'Connectors_Connector_' prefix lookups retained in Connectors.php and BaseConnector, NamespaceMigrationTest has the five required methods, changelog header is Breaking-L.",
+        "0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:07:05Z",
+          "note": "[documentation-forward] Generated .context/modules/connectors and .context/modules/api still show legacy class names; regenerate via composer build. Also consider noting in tools/rector/README.md that RenameClassRector without importNames needs a cleanup pass for imports."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-11-25T13:07:09Z",
+          "note": "NamespaceMigrationTest guards the Rector class map (targets exist, sources gone, no duplicates, all module files namespaced); a reusable pattern for future legacy-to-namespace renames.",
+          "loc": "tests/AppFrameworkTests/Connectors/NamespaceMigrationTest.php"
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:07:14Z",
+      "completed_at": "2026-11-25T13:07:23Z",
+      "duration_ms": 9000,
+      "summary": [
+        "WIP v7.9.0 (Breaking-L) already open above last tag 7.8.0; this WP joins it, no further bump needed. Changelog already carries the namespace feature line, Breaking Changes rename paragraph, Rector command and full class map; verified accurate, so no curator delegation was needed.",
+        "No manifest version field (git-tag versioning); no migration guide file needed beyond the changelog rename table and Rector config. CTX regeneration skipped: .context is regenerated on main during release flow."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T13:07:23Z",
+          "note": "Last tag 7.8.0; WIP v7.9.0 (Breaking-L) retained. Tagging 7.9.0 is a Human Action."
+        },
+        {
+          "type": "breaking-change",
+          "priority": "high",
+          "timestamp": "2026-11-25T13:07:23Z",
+          "note": "Hard rename of 11 legacy Connectors classes, no aliases. Migration via Rector config tools/rector/connectors-v7.9-rename.php, documented in changelog. Editor (~50 files) must be migrated with it before consuming 7.9.0."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:07:23Z",
+          "note": "Generated .context/modules/connectors and api still show legacy names; regenerate with composer build at release time."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:07:29Z",
+      "completed_at": "2026-11-25T13:07:44Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited README, constraints.md, testing.md, AGENTS.md and changelog deliverables pre-written by Implementation; a grep for legacy class names over src, tests, manifest and AGENTS.md found no hits.",
+        "Addressed the Reviewer's documentation-forward item: added an 'Imports are not normalized' limitation to tools/rector/README.md (config has no importNames; cleanup pass needed).",
+        "CTX regeneration of .context/modules/connectors and api deferred to main at release time, per repo convention confirmed by Release Engineering; ctx-architect not invoked."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tools/rector/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:07:44Z",
+          "note": "Documentation-forward item on .context regeneration deferred to release flow on main; Rector importNames note addressed in tools/rector/README.md."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-25T13:07:44Z",
+  "last_updated": "2026-11-25T13:07:44Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-25T13:06:15Z",
+      "notes": [
+        "module-context.yaml unchanged (verified). The git status shows deletions of the old plan folder and tests/application/storage/logs trace files created by test runs; neither is part of this work. Rename paragraph sits at the end of Breaking Changes in changelog.md; WP-005's TLS paragraph must be placed first."
+      ]
+    }
+  ]
+}

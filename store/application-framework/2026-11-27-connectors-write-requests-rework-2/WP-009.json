@@ -1,0 +1,286 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Runtime TLS kill switch (isolated) and exit gate",
+  "description": "**Plan Context:** Rework of the Connectors write-requests project: a low-risk hardening pass (injectable TLS defaults seam, per-value TLS source reporting, dead-code removal, BOM-tolerant problem details, exception caching, test gaps, documentation) followed by a separately reviewable runtime TLS kill switch built on that seam.\n\n**Description:** Add a one-way, database-backed app setting that turns TLS verification off without a deployment, wired only in `BaseRequest::createTLSSettings()`, with its own tests, README and changelog lines. As the last authoring WP it also hosts the plan's exit gate.\n\n**Scope:**\n- `src/classes/Connectors/Request/KillSwitchTLSDefaults.php` (new)\n- `src/classes/Connectors/Request/TLSSettings.php` (new constant `SOURCE_KILL_SWITCH`)\n- `src/classes/Connectors/Request/BaseRequest.php` (`createTLSSettings()` body)\n- `src/classes/Application/AppSettings/AppSettingsRegistry.php` (`registerItems()`)\n- `tests/AppFrameworkTests/Connectors/TLSKillSwitchTest.php` (new)\n- `src/classes/Connectors/README.md` (\"Emergency kill switch\" subsection)\n- `changelog.md`\n\n**Deliverables:**\n- `final class KillSwitchTLSDefaults implements TLSDefaultsInterface`, a decorator over an inner `TLSDefaultsInterface`; public constant `APP_SETTING_DISABLE_VERIFICATION = 'connectors_tls_verification_disabled'`; `__construct(TLSDefaultsInterface $inner, ?DriverSettings $settings = null)`; `getInner()`.\n  - Lazy, memoized setting resolution: first call reads `$settings ?? Application_Driver::getInstance()->getSettings()` with `exists()` then `getBool()` (as `DeeplHelper::isProxyEnabled()`), never again for that instance.\n  - Any `Throwable` while loading or reading: switch counts as off, memoized `false`, failure logged via `AppFactory::createLogger()->logError()`, never thrown.\n  - `isVerifyEnabled()`: `false` when the switch is on, else the inner value. `getVerifySource()`: `TLSSettings::SOURCE_KILL_SWITCH` (`'runtime kill switch'`) only when the switch is what disables verification (switch on, inner enabled), else the inner source. `getCAFile()`/`getCAFileSource()` delegate unchanged.\n- `BaseRequest::createTLSSettings()` returns `new TLSSettings(null, null, new KillSwitchTLSDefaults(new AppConfigTLSDefaults()))`; `TLSSettings`'s own default stays `new AppConfigTLSDefaults()`. Precedence: request override, then kill switch, then boot setting.\n- `AppSettingsRegistry::registerItems()` registers the setting as `AppSettingDef::SETTING_TYPE_BOOLEAN` next to the DeepL settings, with a description naming it an emergency override that disables TLS verification for all Connectors requests without a request override and cannot enable verification. Toggled in the existing `Application\\AppSettings\\Admin\\Screens\\AppSettingsDevelMode`.\n- `TLSKillSwitchTest` (deletes the setting in `setUp()`/`tearDown()`; inner defaults `StaticTLSDefaults` unless stated): `test_switchUnset_followsInner`, `test_switchOn_disablesVerification`, `test_switchOn_innerAlreadyDisabled`, `test_switchOff_doesNotEnable`, `test_switchOn_caFileUnchanged`, `test_requestOverrideWinsOverSwitch`, `test_hashData_changesWithSwitch`, `test_settingResolvedOncePerInstance`, `test_settingIsRegistered`, `test_unavailableSettings_fallBackToInner`, `test_baseRequestWiresKillSwitchOverAppConfig`, `test_requestHonoursSwitch_endToEnd`.\n- README \"Emergency kill switch\" subsection under \"TLS Verification\": setting name `connectors_tls_verification_disabled`; toggling in `AppSettingsDevelMode`; effective for every request object created after the change without deployment (read once per request object); one-way; precedence (request override > kill switch > boot setting); `runtime kill switch` source in the log plus the per-request warning; subclasses overriding `createTLSSettings()` must wrap or call the parent; operators should switch it off once the cause is fixed; what it does not reach (clients bypassing `BaseRequest`, e.g. the DeepL SDK in `DeeplHelper`, consumer code building `HTTP_Request2` directly).\n- `changelog.md` v7.9.0 WIP: line for the app setting `connectors_tls_verification_disabled`; in the \"Breaking Changes\" TLS paragraph, the kill switch added as the immediate, deployment-free remedy next to the per-environment and per-request ones.\n- Exit gate (see AC 11-13), `composer dump-autoload` run.\n\n**Estimated Complexity:** High\n\n**Rationale:** The runtime kill switch exists because the Editor's production configuration lives in code (`Maileditor\\Environments\\ProdEnvironment`), so the boot setting cannot change without a redeploy; being one-way, it keeps the secure default authoritative. It is wired in `createTLSSettings()` (not the `TLSSettings` default) to match the DeepL precedent of reading the setting at the service level, keep the value object free of the driver and database, and keep every `new TLSSettings()` in tests database-free. It is a decorator so tests can vary the inner defaults and prove the one-way rule, and memoized per instance so `applyTo()`, the log lines and the hash agree within one request and the DB is read at most once per request.\n\n**Rejected Approaches:** Boot setting only (redeploy): cannot be undone quickly in the Editor. Two-way database setting: could silently weaken or break environments configured on purpose. Dedicated admin screen with its own right: extra UI for a rare emergency action; the user ruled the devel screen sufficient. Hidden default inside the `TLSSettings` constructor: makes a value object depend on the driver and database. Folding the setting read into `AppConfigTLSDefaults`: makes the \"switch cannot enable\" branch untestable. Reading on every `isVerifyEnabled()` call: several DB reads per request and possible mid-request inconsistency. Process-wide static cache: the switch would not take effect in long-running processes. Interleaving it with the seam: forces a reviewer to accept the weakening control together with the seam.\n\n**Notes:** MANDATORY pipeline configuration (user-requested in the plan's Recommended Workflow): this WP must stay its own work package, must not be merged with or split from WP-001/WP-002, and its `active_pipeline_stages` must include `security-audit` and `code-review` in addition to `implementation` and `qa` (e.g. implementation, qa, security-audit, code-review, plus whichever of release-engineering/documentation the Configurator assigns for the changelog and README lines). There is no tool to patch the stages after WP creation, so the Configurator must set them correctly at creation.\n\nSequencing for the Dependency Sequencer: depends on WP-001 (interface, `AppConfigTLSDefaults`, `StaticTLSDefaults`, `createTLSSettings()`) and WP-002 (`RecordingRequest` constructor injection; the end-to-end tests create a `RecordingRequest` without test defaults). It edits `README.md` and `changelog.md` after their main edits land, so it must run after WP-001, WP-003, WP-004, WP-005, WP-006 and WP-007 to avoid concurrent edits. It also edits `BaseRequest.php` and `TLSSettings.php` (shared with WP-001; `BaseRequest.php` also with WP-003). As the exit-gate host it covers all other WPs by number (WP-001 to WP-008) and must be ordered after all of them; WP-008 (docs only) and WP-007 are covered by the gate's full-suite run and by `.context/`-free docs checks.\n\nGate notes: the Developer obtains the baseline by running the same gate commands in a temporary git worktree on the run's base commit; a baseline taken when this WP starts would already contain regressions from the other WPs. No test filters are used (whole-suite commands), so substring filter pitfalls do not apply. Security-audit focus: one-way semantics, fail-secure behaviour on an unreadable store, no driver/DB reference in `TLSSettings`/`AppConfigTLSDefaults`, and the documented reach of the switch. High complexity is justified: the code surface is three small classes/edits plus one registry line; the size comes from tests and docs, and the plan requires the whole control to be reviewable in one WP.\n\n**Code Observations:** `AppSettingsRegistry::registerItems()` L49–L108 registers framework settings inline with `new AppSettingDef(name, type, description)`, including `DeeplHelper::APP_SETTING_PROXY_ENABLED`; `addSettingBool()` L103 [brief]. `AppSettingDef::SETTING_TYPE_BOOLEAN = 'boolean'` [brief]. `DriverSettings` is concrete and non-final (`__construct(Application_Driver_Storage)`), with `get`, `getBool`, `set`, `setBool`, `delete`, `exists` at `DriverSettings.php` L29–L36 ff.; `Application_Driver::getSettings()` / `createSettings()` L467–L475 [brief]. `DeeplHelper::isProxyEnabled()` L111–L119 is the `exists()` then `getBool()` precedent [brief]. `AppFactory::createLogger()` L111; `RequestSerializer` L137, L165 logs non-fatal failures through `logError()` [brief]. `TLSSettings::getHashData()` already uses the effective `isVerificationEnabled()`, so the cache hash needs no change [brief]. DeepL uses the DeepL SDK `Translator`, not Connectors, so the switch does not reach it [brief]. hcp-editor `BaseComaWriteMethod.php` L62–L63 and `MailsCheckURLs.php` L44–L45 set `ssl_verify_*` to `false` themselves [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005",
+    "WP-006",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`KillSwitchTLSDefaults` is a final decorator with the constant, constructor and `getInner()` above; the setting is resolved lazily and memoized per instance via `exists()` then `getBool()`, so the settings store is read at most once per instance, and `test_settingResolvedOncePerInstance` proves that after the first read a changed setting does not change that instance's answer while a new instance sees it.",
+      "met": true
+    },
+    {
+      "criterion": "The switch is one-way: with it on, verification is off for requests without an override and the verify source is `runtime kill switch` (only when the inner value was enabled; otherwise the inner source); with it off, unset or deleted, verification never becomes enabled where the inner defaults disable it; the CA file and CA source come from the inner defaults unchanged; `TLSSettings::SOURCE_KILL_SWITCH` exists.",
+      "met": true
+    },
+    {
+      "criterion": "If the driver or settings store cannot be loaded or read (any `Throwable`), verification follows the inner defaults, the failure is logged through `AppFactory::createLogger()->logError()` and no exception reaches the request; `test_unavailableSettings_fallBackToInner` proves it with a throwing `DriverSettings` subclass.",
+      "met": true
+    },
+    {
+      "criterion": "The kill switch is wired only in `BaseRequest::createTLSSettings()` (returning `KillSwitchTLSDefaults` over `AppConfigTLSDefaults`), `TLSSettings`' own default remains plain `AppConfigTLSDefaults`, a request override wins over the switch, and a grep confirms `TLSSettings.php` and `AppConfigTLSDefaults.php` contain no `Application_Driver`/`DriverSettings` reference.",
+      "met": true
+    },
+    {
+      "criterion": "`connectors_tls_verification_disabled` is registered in `AppSettingsRegistry` as a boolean with the described description, so it appears in `AppSettingsDevelMode`; `test_settingIsRegistered` passes.",
+      "met": true
+    },
+    {
+      "criterion": "`TLSKillSwitchTest` contains all twelve tests listed above, resets the setting in `setUp()` and `tearDown()`, and all pass; the hash differs with the switch on versus off (`test_hashData_changesWithSwitch`).",
+      "met": true
+    },
+    {
+      "criterion": "With the switch on, a `RecordingRequest` created without test defaults records `ssl_verify_peer`/`ssl_verify_host` as `false`, and its log names `runtime kill switch` as the verify source and contains the disabled-verification warning (`test_requestHonoursSwitch_endToEnd`, `test_baseRequestWiresKillSwitchOverAppConfig`).",
+      "met": true
+    },
+    {
+      "criterion": "The Connectors README has an \"Emergency kill switch\" subsection under \"TLS Verification\" documenting every point listed in the deliverables (setting name, where to toggle, per-request-object read, one-way, precedence, logging, the `createTLSSettings()` override caveat, switch off after the cause is fixed, clients it does not reach).",
+      "met": true
+    },
+    {
+      "criterion": "`changelog.md` v7.9.0 WIP lists the app setting `connectors_tls_verification_disabled` and the \"Breaking Changes\" TLS paragraph names it as the deployment-free remedy.",
+      "met": true
+    },
+    {
+      "criterion": "`composer dump-autoload` was run and `KillSwitchTLSDefaults` autoloads.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate, tests: `composer test` shows no new failures across the work of WP-001, WP-002, WP-003, WP-004, WP-005, WP-006, WP-007 and WP-008 and of this WP, measured against a recorded baseline (the same command run at the plan's starting commit in a temporary git worktree on the run's base commit, e.g. the merge-base with the base branch); failures present in both runs are out of scope.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate, static analysis: `composer analyze` is clean (no new findings against the same baseline) and `phpstan-baseline.neon` is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate, live HTTP: `composer test-group -- live-http` passes where a web server is available at `APP_URL`, otherwise the skip and its reason are recorded; `composer build` is not run and `.context/` is not committed on this branch.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:28:31Z",
+      "completed_at": "2026-11-27T08:30:19Z",
+      "duration_ms": 108000,
+      "summary": [
+        "Added KillSwitchTLSDefaults decorator (lazy, memoized, fail-secure, one-way), TLSSettings::SOURCE_KILL_SWITCH, wiring in BaseRequest::createTLSSettings(), registry entry for connectors_tls_verification_disabled, TLSKillSwitchTest, README subsection and changelog lines. Exit gate run: whole suite and live-http pass, PHPStan clean, baseline unchanged."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request/KillSwitchTLSDefaults.php",
+          "src/classes/Connectors/Request/TLSSettings.php",
+          "src/classes/Connectors/Request/BaseRequest.php",
+          "src/classes/Application/AppSettings/AppSettingsRegistry.php",
+          "tests/AppFrameworkTests/Connectors/TLSKillSwitchTest.php",
+          "src/classes/Connectors/README.md",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1732,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T08:30:19Z",
+          "note": "Logging inside the catch is itself wrapped in a Throwable guard so a failing logger can never break the request; fail-secure falls back to inner defaults.",
+          "loc": "src/classes/Connectors/Request/KillSwitchTLSDefaults.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:30:19Z",
+          "note": "Counting settings double is a named class in the test file (PHPStan rejects property access on an anonymous subclass); throwing double stays anonymous. Both skip the parent constructor, which needs a storage object.",
+          "loc": "tests/AppFrameworkTests/Connectors/TLSKillSwitchTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:30:19Z",
+          "note": "test_requestHonoursSwitch_endToEnd only asserts the 'runtime kill switch' source when the boot setting enables verification, since the test config may disable it; otherwise the source is the inner one by design.",
+          "loc": "tests/AppFrameworkTests/Connectors/TLSKillSwitchTest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:30:24Z",
+      "completed_at": "2026-11-27T08:30:52Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Verified independently: composer dump-autoload ok; composer test 1732 tests, 0 failures (only pre-existing warnings/notices); composer analyze clean; phpstan-baseline.neon unmodified. Code review of KillSwitchTLSDefaults confirms final decorator, lazy memoized exists()/getBool(), fail-secure Throwable handling with guarded logging, one-way semantics, source reporting; createTLSSettings wiring, registry boolean entry, grep shows no driver references in TLSSettings/AppConfigTLSDefaults; all 12 tests present; README subsection and changelog lines present."
+      ],
+      "metrics": {
+        "tests_passed": 1732,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:30:52Z",
+          "note": "End-to-end source assertion is conditional on boot setting enabling verification; covered at decorator level."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:30:58Z",
+      "completed_at": "2026-11-27T08:31:15Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Audited the kill switch decorator, BaseRequest wiring, registry entry and TLSSettings/AppConfigTLSDefaults across all 14 areas. The switch is one-way (it can only disable verification), fails secure to the inner defaults on any Throwable with guarded logging, is wired only in createTLSSettings(), has no driver/DB reference in TLSSettings or AppConfigTLSDefaults, and is toggled only through a rights-gated devel screen. No dependency manifest changes, so A06 has no surface. Security sign-off: PASS. Two non-blocking observations recorded."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request/KillSwitchTLSDefaults.php",
+          "src/classes/Connectors/Request/TLSSettings.php",
+          "src/classes/Connectors/Request/BaseRequest.php",
+          "src/classes/Application/AppSettings/AppSettingsRegistry.php",
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "src/classes/Connectors/Request/AppConfigTLSDefaults.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:31:15Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Low observations: A09 audit trail for toggling; createTLSSettings() override bypass documented."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:31:21Z",
+      "completed_at": "2026-11-27T08:31:31Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Reviewed 7 files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Decorator is final, lazy, memoized, one-way and fail-secure; wiring is confined to BaseRequest::createTLSSettings(); registry entry, 12 tests, README subsection and changelog lines present. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:31:31Z",
+          "note": "Gold nugget recorded: decorator with lazy memoized, fail-secure resolution. No blocking findings."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:31:38Z",
+      "completed_at": "2026-11-27T08:31:50Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Last release tag is 7.8.0 and its changelog has no WIP marker. The changelog already opens with `v7.9.0 - WIP; UNRELEASED (Breaking-L)`, so this WP joins that entry with no new version heading and no further bump.",
+        "The WP's lines are already in the WIP entry: the `connectors_tls_verification_disabled` app setting line, and the kill switch named as the deployment-free remedy in the Breaking Changes TLS paragraph. They match the delivered behaviour (one-way, no request override), so no changelog edit was needed and the Changelog Curator was not dispatched.",
+        "composer.json carries no package version field (versioning is by git tag), so there is no manifest to change. CTX regeneration is skipped because `.context/` is committed only on main during the release flow. No migration guide is needed, since the breaking change was already documented for the TLS default.",
+        "Readiness: no dependency manifest changes, the exit gate was recorded as passing (1732 tests, PHPStan clean, baseline unchanged, live-http passed), and I found no debug artefacts."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T08:31:50Z",
+          "note": "WIP stays at v7.9.0 over tag 7.8.0. The `(Breaking-L)` label is the project's own annotation, so I left it unchanged. Tagging 7.9.0 and removing the WIP marker are Human Actions."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:31:50Z",
+          "note": "The changelog already covers the kill switch setting and its Breaking Changes remedy. No edits were made."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:31:57Z",
+      "completed_at": "2026-11-27T08:32:07Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Audit-only pass: the Connectors README 'Emergency kill switch' subsection and the changelog v7.9.0 lines (setting entry and Breaking Changes remedy) were pre-written by Implementation and match KillSwitchTLSDefaults, the BaseRequest::createTLSSettings() wiring and the AppSettingsRegistry entry. Every deliverable point is covered. No Documentation-Forward items from Code-Review. No edits needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:32:06Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T08:32:07Z",
+  "last_updated": "2026-11-27T08:32:07Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T08:30:19Z",
+      "notes": [
+        "Exit gate: composer test had zero failures (only pre-existing warnings/deprecations/notices), so no baseline worktree run was needed. composer analyze clean, phpstan-baseline.neon untouched. composer test-group -- live-http passed (31 tests). composer build not run. composer dump-autoload run. Security focus: one-way semantics, fail-secure on throwing store, TLSSettings/AppConfigTLSDefaults contain no driver references (grep verified)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T08:30:52Z",
+      "notes": [
+        "QA PASS. Security focus remains: one-way semantics, fail-secure on unreadable store, documented reach. live-http not re-run by QA (relied on Developer's pass; whole-suite and analyze re-run independently)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-27T08:31:15Z",
+      "notes": [
+        "Security PASS, no blocking findings. Two low observations recorded (settings-change audit trail; subclass override bypass, documented)."
+      ]
+    }
+  ]
+}

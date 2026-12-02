@@ -1,0 +1,174 @@
+{
+  "work_package_id": "WP-006",
+  "title": "ProblemDetail value object",
+  "description": "**Plan Context:** This rework namespaces the remaining legacy Connectors classes under a hard rename, makes TLS verification on by default, adds an RFC 9457 `ProblemDetail` type, makes failure-path timing readable, and closes the four deferred QA gaps of the parent write-requests plan.\n\n**Description:** Implement the immutable RFC 9457 `Connectors\\Response\\ProblemDetail` value object with lenient parsing, together with its unit tests.\n\n**Scope:**\n- `src/classes/Connectors/Response/ProblemDetail.php` (new)\n- `tests/AppFrameworkTests/Connectors/ProblemDetailTest.php` (new)\n\n**Deliverables:**\n- `ProblemDetail` with constants `MEDIA_TYPE = 'application/problem+json'`, `KEY_TYPE`, `KEY_TITLE`, `KEY_STATUS`, `KEY_DETAIL`, `KEY_INSTANCE`, `TYPE_ABOUT_BLANK = 'about:blank'`.\n- Factories `fromArray(array $data, ?int $httpStatus = null)`, `fromJSON(string $body, ?int $httpStatus = null, bool $requireStandardMember = true): ?self` and `fromHTTPResponse(HTTP_Request2_Response $response): ?self`. For `application/problem+json` (case-insensitive, parameters such as `; charset=utf-8` ignored) any JSON object is accepted; otherwise a JSON object with a valid string `type` or `title`.\n- Accessors `getType()` (`about:blank` when absent), `getTitle()`, `getDetail()`, `getInstance()` (`''` when absent), `getStatus(): ?int` (member, else the HTTP status passed in), `getExtensions()`, `getExtension(string)`, `hasExtension(string)`, `toArray()`.\n- `hasProblemType(string $slug)` matching the full type exactly or the suffix after the last `:` or `/`, never for an empty slug; `getUserMessage()` following the `ComaErrorResponse::getUserMessage()` title/detail rule.\n- Uses `AppUtils\\ConvertHelper::json2array()` with `JSONConverterException` caught to `null`, and `AppUtils\\ArrayDataCollection` for typed reads. `composer dump-autoload` run.\n- `ProblemDetailTest` with `test_fromHTTPResponse_problemJsonMediaType`, `test_fromHTTPResponse_plainJsonWithTitle`, `test_fromHTTPResponse_returnsNull` (provider: HTML body, JSON array, JSON scalar, plain JSON without `type`/`title`), `test_defaultsAndTypeRules`, `test_extensions`, `test_hasProblemType` (provider: exact, URN suffix, URI path suffix, partial non-match, empty slug), `test_getUserMessage` (provider: four title/detail cases).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A value object lets callers reach the problem from wherever they hold the failure. The lenient fallback for plain `application/json` keeps the type usable for CoMa and Pigeon, which send problem bodies without asserting the content type. Parsing is lenient and returns `null` instead of throwing (insight 7d13934f, \"shit in, shit out\").\n\n**Rejected Approaches:** Media-type-only detection was rejected because it would miss services labelling problems `application/json`. Accepting any JSON object was rejected because it would turn ordinary error payloads into empty problems.\n\n**Notes:** Depends on WP-002 (the `Response/` namespace layout and autoload). Must land before WP-007. The Editor's parsers (`ComaErrorResponse`, `PigeonErrorResponse`) stay untouched; moving them onto this type is out of scope. README and manifest documentation for problem details is carried by WP-007.\n\n**Code Observations:** The behaviour generalises `hcp-editor` `ComaErrorResponse` (`fromResponseBody`, `hasProblemType()` URN-suffix match, `getUserMessage()` rules) and `PigeonErrorResponse` [brief]. `Connectors/Response/` already holds `ResponseError`, `ResponseEndpointError` and `ResponseSerializer` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`fromHTTPResponse()` parses `application/problem+json` bodies, including with media-type parameters, and accepts an object with only extension members, asserted by `test_fromHTTPResponse_problemJsonMediaType`.",
+      "met": true
+    },
+    {
+      "criterion": "`fromHTTPResponse()` parses plain `application/json` bodies that have a valid `type` or `title` (`test_fromHTTPResponse_plainJsonWithTitle`) and returns `null` for HTML bodies, JSON arrays, JSON scalars and plain JSON without a standard member (`test_fromHTTPResponse_returnsNull`).",
+      "met": true
+    },
+    {
+      "criterion": "`type` defaults to `about:blank`, wrongly typed members (non-string `title`, non-int `status`) are ignored, `getStatus()` falls back to the HTTP status, and extension members are exposed separately from the standard members, asserted by `test_defaultsAndTypeRules` and `test_extensions`.",
+      "met": true
+    },
+    {
+      "criterion": "`hasProblemType()` matches exact types and URN/URI suffixes, rejects partial matches and never matches an empty slug (`test_hasProblemType`); `getUserMessage()` follows the title/detail combination rules (`test_getUserMessage`).",
+      "met": true
+    },
+    {
+      "criterion": "The class is immutable (no setters), non-parseable input never throws from `fromJSON()`/`fromHTTPResponse()`, `composer dump-autoload` was run, and `composer analyze` passes with the baseline unchanged and empty.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:09:02Z",
+      "completed_at": "2026-11-25T13:09:54Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Added immutable Connectors Response ProblemDetail with lenient fromArray/fromJSON/fromHTTPResponse factories, accessors, hasProblemType and getUserMessage; added ProblemDetailTest; dump-autoload run."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Response/ProblemDetail.php",
+          "tests/AppFrameworkTests/Connectors/ProblemDetailTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T13:09:54Z",
+          "note": "fromJSON requires the trimmed body to start with a left brace, because json2array cannot tell an empty JSON object from an empty array and JSON arrays must be rejected. Also rejects non-empty list arrays. A valid title or type must be a non-blank string.",
+          "loc": "src/classes/Connectors/Response/ProblemDetail.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:09:54Z",
+          "note": "Typed member reads use ArrayDataCollection::getKey() plus is_string/is_int checks instead of getString()/getInt(), since those cast wrongly typed values rather than ignoring them. Verification: ProblemDetailTest passes, composer analyze clean.",
+          "loc": "src/classes/Connectors/Response/ProblemDetail.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:11:05Z",
+      "completed_at": "2026-11-25T13:11:23Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Lint clean; ProblemDetailTest 19 tests pass, Connectors suite passes (101). Composer analyze clean (run for WP-004 on same tree, no errors, empty baseline). Ad-hoc edge checks (empty object, malformed JSON, BOM, string status, empty body) never throw."
+      ],
+      "metrics": {
+        "tests_passed": 101,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:11:23Z",
+          "note": "UTF-8 BOM-prefixed problem body returns null; untested."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:14:20Z",
+      "completed_at": "2026-11-25T13:14:30Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Audited ProblemDetail.php and its test across all 14 areas. The class is a pure, immutable parser with no interpreter, filesystem, network, or authz sink. It decodes JSON through a library call with exceptions caught, applies strict type checks, and never throws on bad input. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Response/ProblemDetail.php",
+          "tests/AppFrameworkTests/Connectors/ProblemDetailTest.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:14:30Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:14:50Z",
+      "completed_at": "2026-11-25T13:15:01Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed ProblemDetail.php (and its test via QA results). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Final immutable value object with private constructor, lenient null-returning factories, strict type checks on members, documented edge cases, no behavior beyond spec. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Response/ProblemDetail.php",
+          "tests/AppFrameworkTests/Connectors/ProblemDetailTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:15:01Z",
+          "note": "Lenient-parse value object pattern with up-front object-notation check; reusable for other remote-document parsers."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-25T13:15:23Z",
+      "completed_at": "2026-11-25T13:15:29Z",
+      "duration_ms": 6000,
+      "summary": [
+        "No documentation changes needed in this pass. The WP adds a new class and its tests only; README and manifest documentation for problem details is explicitly carried by WP-007 per the WP Notes. No Documentation-Forward items from code review. CTX regeneration left to the release flow on main."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-25T13:15:29Z",
+          "note": "ProblemDetail is not yet referenced in src/classes/Connectors/README.md; deferred to WP-007 by design. WP-007 should document the lenient-parse rules (problem+json any object; plain JSON needs string type/title; null on failure).",
+          "loc": "src/classes/Connectors/README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-25T13:15:29Z",
+  "last_updated": "2026-11-25T13:15:29Z"
+}

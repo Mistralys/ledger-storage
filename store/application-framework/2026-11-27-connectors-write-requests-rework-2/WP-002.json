@@ -1,0 +1,165 @@
+{
+  "work_package_id": "WP-002",
+  "title": "RecordingRequest constructor injection and RequestSendingTest rewrite",
+  "description": "**Plan Context:** Rework of the Connectors write-requests project: a low-risk hardening pass (injectable TLS defaults seam, per-value TLS source reporting, dead-code removal, BOM-tolerant problem details, exception caching, test gaps, documentation) followed by a separately reviewable runtime TLS kill switch built on that seam.\n\n**Description:** Let `RecordingRequest` receive test TLS defaults at construction time, rewrite `test_tls_appSettingDisabled` without reflection, add a log-sources test, and document the constructor-time injection variant of the factory pattern.\n\n**Scope:**\n- `tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php`\n- `tests/AppFrameworkTests/Connectors/RequestSendingTest.php`\n- `docs/agents/project-manifest/testing.md` (\"Reusable test patterns\", overridable-factory bullet)\n\n**Deliverables:**\n- `RecordingRequest::__construct(ConnectorInterface $connector, string $url, array $postData = array(), array $getData = array(), ?string $id = null, ?TLSDefaultsInterface $tlsDefaults = null)` storing the defaults in a private property before `parent::__construct()`; `createTLSSettings()` override returning `new TLSSettings(null, null, $this->tlsDefaults)` when defaults were given, else `parent::createTLSSettings()`; class docblock explaining why injection happens at construction time.\n- `RequestSendingTest::createRecordingRequest()` gets an optional `?TLSDefaultsInterface $tlsDefaults = null` parameter passed through.\n- `test_tls_appSettingDisabled` (L351–L378) rewritten with `StaticTLSDefaults(false, '')`, second half (request override wins on the same object) kept; `ReflectionProperty` usage and its import removed, and the `BaseRequest` import if unused.\n- New `RequestSendingTest::test_tls_logReportsBothSources` (clears the logger, sends a request with a CA file override and no verify override, asserts the log names `request override` for the CA file and `app setting` for verify; enables logging for its duration if disabled and restores the previous state).\n- `testing.md` overridable-factory bullet extended with `BaseRequest::createTLSSettings()` / `RecordingRequest` as a second example and the constructor-time variant (optional trailing constructor parameter stored before `parent::__construct()`, because a setter would run too late).\n\n**Estimated Complexity:** Low\n\n**Rationale:** `createTLSSettings()` runs inside `BaseRequest::__construct()`, so a post-construction setter would run too late; taking the collaborator as a constructor parameter avoids the ordering problem and copying of overrides.\n\n**Rejected Approaches:** (a) A post-construction setter that re-runs the factory and copies overrides: puts override-copying logic into a test double where a mistake silently weakens dependent tests. (b) A public `BaseRequest::setTLSSettings()`: grows the production API with a mutator no consumer needs.\n\n**Notes:** Depends on the seam and `StaticTLSDefaults` from WP-001. `testing.md` is also edited by WP-006 (live-HTTP row) and WP-008 (guard patterns); distinct sections. WP-009's `TLSKillSwitchTest` relies on a `RecordingRequest` created without test defaults, which this WP preserves.\n\n**Code Observations:** `RecordingRequest` has no constructor of its own and inherits `BaseRequest::__construct(ConnectorInterface, string, array, array, ?string)` at L120; `URLRequest` declares none; settings are built at L136, so a subclass property assigned before `parent::__construct()` is visible to the factory [brief]. Only two `new RecordingRequest(` call sites, both with two arguments [brief]. `test_tls_appSettingDisabled` sends the same request twice (`getData()` before and after `setVerify(true)`) [brief]. `Application_Logger::clearLog()` L193, `getLog()` L568 [brief]. `testing.md` L46 describes the factory pattern with a `setXxx()` injection [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`RecordingRequest` has the optional trailing `?TLSDefaultsInterface` constructor parameter stored before `parent::__construct()` and a `createTLSSettings()` override (returning `new TLSSettings(null, null, $this->tlsDefaults)` when defaults were given, else the parent's result), and its class docblock explains why injection happens at construction time; it has no setter or other post-construction mechanism that rebuilds the TLS settings; the existing two-argument call sites (`RequestSendingTest` L384, `ProblemDetailAccessTest` L40) are unchanged and pass.",
+      "met": true
+    },
+    {
+      "criterion": "`test_tls_appSettingDisabled` injects `StaticTLSDefaults` through the `RecordingRequest` constructor, still asserts that a request override wins over the app setting on the same request object, and no Connectors test uses reflection to replace `BaseRequest`'s TLS settings (verified by grep for `ReflectionProperty` in `tests/AppFrameworkTests/Connectors/`).",
+      "met": true
+    },
+    {
+      "criterion": "`test_tls_logReportsBothSources` passes and asserts that the log entries name both sources; it leaves the logging state as it found it.",
+      "met": true
+    },
+    {
+      "criterion": "`testing.md` lists `BaseRequest::createTLSSettings()` / `RecordingRequest` as a factory example and documents the constructor-time injection variant with its reason.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:26:44Z",
+      "completed_at": "2026-11-27T08:27:32Z",
+      "duration_ms": 48000,
+      "summary": [
+        "RecordingRequest takes optional trailing TLSDefaultsInterface in its constructor, stored before parent::__construct(), with createTLSSettings() override.",
+        "test_tls_appSettingDisabled rewritten with StaticTLSDefaults, no reflection; added test_tls_logReportsBothSources; testing.md updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php",
+          "tests/AppFrameworkTests/Connectors/RequestSendingTest.php",
+          "docs/agents/project-manifest/testing.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:27:32Z",
+          "note": "Kept the ReflectionProperty import: getPostParams() still uses it on HTTP_Request2 postParams, unrelated to TLS settings. Only the BaseRequest tlsSettings reflection was removed. BaseRequest import still used.",
+          "loc": "tests/AppFrameworkTests/Connectors/RequestSendingTest.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:27:32Z",
+          "note": "test_tls_logReportsBothSources enables logging before creating the request because Loggable caches the logging state per instance; the previous logger state is restored in finally.",
+          "loc": "tests/AppFrameworkTests/Connectors/RequestSendingTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:27:32Z",
+          "note": "No other observations - touched files are otherwise clean and consistent.",
+          "loc": "src/classes/Connectors/Request/BaseRequest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:27:39Z",
+      "completed_at": "2026-11-27T08:27:52Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Connectors suite: OK (133 tests, 429 assertions).",
+        "Verified RecordingRequest constructor/override/docblock, no TLS reflection (remaining ReflectionProperty at L108 targets postParams only), two-arg call sites unchanged, log test restores logging state in finally, testing.md updated."
+      ],
+      "metrics": {
+        "tests_passed": 133,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:27:52Z",
+          "note": "test_tls_logReportsBothSources asserts on log string fragments ('(source: app setting), CA file:'), which is coupled to the log message format; a format tweak will break it.",
+          "loc": "tests/AppFrameworkTests/Connectors/RequestSendingTest.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:27:57Z",
+      "completed_at": "2026-11-27T08:28:09Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Reviewed 3 files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Constructor-time injection is minimal, well-documented, and avoids the rejected setter/mutator approaches; the test rewrite removes TLS reflection and restores logger state in finally."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:28:09Z",
+          "note": "Constructor-time collaborator injection for a factory invoked from the parent constructor (property set before parent::__construct()) with documented rationale; reusable for other test doubles.",
+          "loc": "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:28:09Z",
+          "note": "test_tls_logReportsBothSources asserts on log message fragments, coupling it to the log format (as QA noted); acceptable given it verifies exactly that format.",
+          "loc": "tests/AppFrameworkTests/Connectors/RequestSendingTest.php"
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:33:40Z",
+          "note": "Constructor-time collaborator injection for a factory invoked from the parent constructor: store the optional trailing parameter in a private property before parent::__construct(), then override the factory to return it. The docblock explains why a setter would run too late. Reusable for other test doubles.",
+          "loc": "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:28:15Z",
+      "completed_at": "2026-11-27T08:28:22Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Audit only: testing.md's overridable-factory bullet (BaseRequest::createTLSSettings()/RecordingRequest example and constructor-time variant with reason) was pre-written by Implementation and matches RecordingRequest.php (private property set before parent::__construct(), createTLSSettings() override, docblock).",
+        "No Documentation-Forward items from Code-Review; no other README references to RecordingRequest needed changes."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:28:22Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T08:28:22Z",
+  "last_updated": "2026-11-27T08:33:40Z"
+}

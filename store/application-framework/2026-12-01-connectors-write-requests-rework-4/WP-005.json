@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Stable message-log order via opt-in primary-key tie-breaker",
+  "description": "**Plan Context:** Remedial rework closing the deferred items of the Connectors write-requests rework-3 synthesis in the application framework: a PHP 9-bound constant warning in the PHPStan bootstrap, a canonical connector cache key, tighter app-setting audit logging, a stable message-log order, an encapsulated `AppSettingDef`, and a testable devel-screen edit form.\n\n**Description:** Lifts the Media module's primary-key tie-breaker into `DBHelper_BaseFilterCriteria` as an opt-in hook, has `MediaFilterCriteria` and the message log opt in, and documents the feature.\n\n**Scope:**\n- `src/classes/DBHelper/BaseFilterCriteria.php`\n- `src/classes/Application/Media/Collection/MediaFilterCriteria.php`\n- `src/classes/Application/Messagelogs/FilterCriteria.php`\n- `tests/AppFrameworkTests/Application/MessagelogsTest.php`\n- `tests/AppFrameworkTests/DBHelper/FilterCriteriaTest.php`\n- `src/classes/Application/Media/README.md` (L32–L37)\n- `src/classes/DBHelper/Docs/dbhelper-record-collections.md` (\"The Filter Criteria\")\n- `changelog.md` (shared file, see Notes)\n\n**Deliverables:**\n- `DBHelper_BaseFilterCriteria`: `protected function isPrimaryKeyTieBreakerEnabled(): bool { return false; }` with a docblock (purpose, when to opt in), and a `buildOrderby()` override that calls the parent and keeps its result; when the hook returns `false` it returns that result untouched as the first check (before any other inspection), also returns it unchanged when it is `''` or when `getOrderField()` equals `$this->recordPrimaryName`, otherwise appends `', '.$this->resolveTableSelector().'.`'.$this->recordPrimaryName.'` '.$this->getOrderDir()`. The explanatory docblock is carried over from `MediaFilterCriteria::buildOrderby()`.\n- `MediaFilterCriteria`: `buildOrderby()` override removed, `isPrimaryKeyTieBreakerEnabled()` returns `true`; `getColPrimary()` stays (used by `getCountColumn()`); generated `ORDER BY` compared against the previous one (`getQuery()` output for a default and a primary-key order) and equivalent apart from identifier quoting.\n- `Application_Messagelogs_FilterCriteria`: `isPrimaryKeyTieBreakerEnabled()` returns `true`.\n- `MessagelogsTest`: `test_sameDateOrderedByIDDescending`, `test_sameDateOrderedByIDAscending`, `test_orderByPrimaryKeyHasNoDuplicateTieBreaker`.\n- `FilterCriteriaTest::test_orderByWithoutTieBreakerOptInIsSingleField`.\n- Docs: Media README says the tie-breaker is now the DBHelper base feature enabled by `MediaFilterCriteria` through `isPrimaryKeyTieBreakerEnabled()`; the DBHelper record-collections doc \"The Filter Criteria\" gains a short paragraph on the opt-in tie-breaker, when to enable it (order fields with duplicates, e.g. second-resolution dates) and that Media and the message log use it; `changelog.md` v7.9.0 WIP line for the opt-in hook with Media and message log using it (stable message-log order).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The message log needs exactly what Media already does, and a second copy would be the duplication the Justified Structure rule forbids. Enabling it for every DBHelper collection would change the SQL of every list and grouped query in the framework and its applications; opt-in gives two current consumers and a named growth path (any date-sorted collection, e.g. changelogs) without that blast radius.\n\n**Rejected Approaches:** (a) Copying Media's override into the message log: duplicates logic. (b) Tie-breaker on by default for all DBHelper criteria: alters every collection query. (c) A microsecond `date` column: a schema migration for an ordering problem the primary key already solves.\n\n**Notes:**\n- Shared-file overlap: `changelog.md` is also edited by WP-002, WP-004, WP-006 and WP-007. The Sequencer should order the edits so they do not run concurrently.\n- Changes shared DBHelper SQL generation; the plan asks for its own code review stage for this WP.\n- The hook must be checked first so the SQL of non-opted collections stays byte-identical.\n- `MessagelogsTest` is a plain `TestCase` with a manual transaction and one test (`test_addLog`); the new tests add three entries inside a transaction, set their `date` to one identical value with `DBHelper::update()` and fetch through a new `getFilterCriteria()` (default DESC; `setOrderBy('date', ASC)` for the ascending case).\n\n**Code Observations:**\n- `Messagelogs.php`: `PRIMARY_NAME = 'log_id'` L41, default sort `date` DESC L58–L66, entries stamped `date('Y-m-d H:i:s')` L176 (second resolution). [brief]\n- `Messagelogs/FilterCriteria.php` extends `DBHelper_BaseFilterCriteria` and only has `prepareQuery()` and selectors. [brief]\n- `Application_FilterCriteria_Database::buildOrderby()` L1210–L1240 orders by one field, returns `''` for count queries or when no order field is set; `renderQuery()` L1068–L1071 is public. [brief]\n- `BaseFilterCriteria.php`: constructor stores `$this->recordPrimaryName` L63–L75, `resolveTableSelector()` L163–L166; no other `buildOrderby()` override in the framework besides `Application_FilterCriteria_Database` and `MediaFilterCriteria` (Plan Auditor, unverified). [brief]\n- `MediaFilterCriteria.php` L66–L95 holds the precedent override; covered by `MediaFilterCriteriaOrderTest` (ascending, descending, no duplicates/gaps, no duplicate tie-breaker). [brief]\n- `NewsFilterCriteria.php` L16 has no `buildOrderby()` override, default sort `COL_LABEL`, primary `news_id`; `FilterCriteriaTest` already builds `AppFactory::createNews()->getFilterCriteria()` in `setUp()`. [brief]\n- `MessageLogDevelMode.php` L78 lists through `getFilterCriteria()`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`DBHelper_BaseFilterCriteria::isPrimaryKeyTieBreakerEnabled()` exists, defaults to `false`, is documented, and its `buildOrderby()` override returns the parent's result untouched as its first check when the hook is `false`.",
+      "met": true
+    },
+    {
+      "criterion": "`MediaFilterCriteria` no longer overrides `buildOrderby()` and opts in via `isPrimaryKeyTieBreakerEnabled()`; `MediaFilterCriteriaOrderTest` passes unchanged, and the generated `ORDER BY` for default and primary-key orders is equivalent to the previous one apart from identifier quoting.",
+      "met": true
+    },
+    {
+      "criterion": "`Application_Messagelogs_FilterCriteria` opts in, and `test_sameDateOrderedByIDDescending` and `test_sameDateOrderedByIDAscending` pass: three entries forced to an identical `date` come back in `log_id` order matching the order direction.",
+      "met": true
+    },
+    {
+      "criterion": "`test_orderByPrimaryKeyHasNoDuplicateTieBreaker` passes: ordering by `log_id` produces a query with `log_id` once in its `ORDER BY`.",
+      "met": true
+    },
+    {
+      "criterion": "`FilterCriteriaTest::test_orderByWithoutTieBreakerOptInIsSingleField` passes: on the existing non-opted `NewsFilterCriteria`, `renderQuery()` contains an `ORDER BY` with exactly one field and no `news_id`, so the SQL of non-opted collections is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "The Media README, the DBHelper record-collections doc and the v7.9.0 WIP changelog entry describe the opt-in tie-breaker as specified in the deliverables, and the changelog keeps the `WIP; UNRELEASED` marker.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:51:03Z",
+      "completed_at": "2026-12-01T08:52:01Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Added opt-in isPrimaryKeyTieBreakerEnabled() hook and buildOrderby() override to DBHelper_BaseFilterCriteria (hook checked first, SQL of non-opted collections untouched).",
+        "MediaFilterCriteria drops its own override and opts in; message log criteria opts in. Media default ORDER BY compared before and after: identical apart from identifier quoting (media.media_id now quoted).",
+        "New tests for message log order, no duplicate tie-breaker and non-opted single-field order; DBHelper, Media, Messagelogs tests pass, composer analyze clean. Media README, DBHelper doc and changelog updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/DBHelper/BaseFilterCriteria.php",
+          "src/classes/Application/Media/Collection/MediaFilterCriteria.php",
+          "src/classes/Application/Messagelogs/FilterCriteria.php",
+          "tests/AppFrameworkTests/Application/MessagelogsTest.php",
+          "tests/AppFrameworkTests/DBHelper/FilterCriteriaTest.php",
+          "src/classes/Application/Media/README.md",
+          "src/classes/DBHelper/Docs/dbhelper-record-collections.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-01T08:52:01Z",
+          "note": "Media ORDER BY before: `media_date_added` ASC, `media`.media_id ASC; after: `media`.`media_id` ASC as tie-breaker (quoting only). Primary-key order is unchanged: `media_id` ASC.",
+          "loc": "src/classes/DBHelper/BaseFilterCriteria.php"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:52:01Z",
+          "note": "Application_Messagelogs_FilterCriteria has untouched TODO stubs in _registerStatementValues()/_registerJoins() and untyped selectCategory()/selectType() return docs; MessagelogsTest is a plain TestCase with manual transactions.",
+          "loc": "src/classes/Application/Messagelogs/FilterCriteria.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:53:42Z",
+      "completed_at": "2026-12-01T08:54:06Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Reviewed diff: hook defaults to false and is the first check in BaseFilterCriteria::buildOrderby(); Media override removed and opts in; Messagelogs criteria opts in; only two buildOrderby definitions remain in src.",
+        "Tests: DBHelper dir 86 OK (2 pre-existing DisposingTest incompletes), MessagelogsTest 4 OK, Media dir 145 OK (2 pre-existing ImageHelper deprecations, unrelated). composer analyze: No errors.",
+        "Docs verified: Media README, DBHelper record-collections doc section, changelog line present."
+      ],
+      "metrics": {
+        "tests_passed": 235,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:54:06Z",
+          "note": "Tie-order tests force an identical date, but MySQL may return ties in PK order regardless, so they guard behaviour rather than prove the hook necessary; a SQL-string assertion on the opted-in ORDER BY (as done for the non-opted case) would be a stronger guard.",
+          "loc": "tests/AppFrameworkTests/Application/MessagelogsTest.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:57:06Z",
+      "completed_at": "2026-12-01T08:57:18Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Audited the BaseFilterCriteria buildOrderby() tie-breaker hook across all 14 areas. The appended SQL fragment is built only from the collection's primary key name and table selector (developer-defined) and the order direction, which is whitelisted by requireValidOrderDir(). No user input reaches the new SQL, there is no new dependency, and non-opted collections return the parent SQL unchanged. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/DBHelper/BaseFilterCriteria.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:57:18Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:57:40Z",
+      "completed_at": "2026-12-01T08:57:49Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Reviewed BaseFilterCriteria, MediaFilterCriteria and Messagelogs FilterCriteria. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "Hook defaults to false and is checked right after the parent call, so non-opted SQL is unchanged; the primary-key and empty-order guards avoid duplicate or stray tie-breakers; Media's duplicated override is removed and the docblock carried over."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:57:49Z",
+          "note": "Non-blocking: QA's note stands: the same-date tests may pass even without the hook if MySQL returns ties in PK order; a SQL-string assertion for the opted-in ORDER BY would be a stronger guard."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:58:07Z",
+      "completed_at": "2026-12-01T08:58:12Z",
+      "duration_ms": 5000,
+      "summary": [
+        "Joins existing v7.9.0 WIP entry (last tag 7.8.0); the DBHelper opt-in tie-breaker line is already present and the WIP marker is kept. No version raise needed.",
+        "Media README and DBHelper record-collections doc verified; PHP lint clean. No composer version field; tagging left to the user. CTX regeneration skipped (.context committed on main only)."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:58:12Z",
+          "note": "Backwards-compatible opt-in hook; non-opted collections' SQL is unchanged. Media ORDER BY differs only in identifier quoting."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-01T08:58:29Z",
+      "completed_at": "2026-12-01T08:58:37Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Audit-only pass: the Media README paragraph, the DBHelper record-collections 'Opt-in primary key tie-breaker' section and the changelog v7.9.0 WIP line were pre-written by Implementation and match the code (protected isPrimaryKeyTieBreakerEnabled() defaulting to false in BaseFilterCriteria; Media and Messagelogs criteria opt in). No other docs reference buildOrderby or the tie-breaker. No Documentation-Forward items from Code-Review. CTX regeneration left to the release flow on main."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T08:58:37Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-01T08:58:37Z",
+  "last_updated": "2026-12-01T08:58:37Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-01T08:52:01Z",
+      "notes": [
+        "Reviewer: shared DBHelper SQL generation changed, hook is checked first. The tie-order tests rely on a forced identical date; MySQL may order ties by PK anyway, so they guard behaviour rather than proving the hook is necessary."
+      ]
+    }
+  ]
+}

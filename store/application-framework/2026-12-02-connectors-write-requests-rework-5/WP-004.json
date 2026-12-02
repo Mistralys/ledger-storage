@@ -1,0 +1,190 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Devel screen uses deleted names, escapes keys, distinguishes stale selection",
+  "description": "**Plan Context:** Final remedial rework of the Connectors write-requests lineage: six deferred rework-4 items (message-log count tests, `deleteMany()` return shape and devel-screen key naming/escaping, `AppSettingsEditForm::build()` idempotency, `delete()` test coverage, changelog cleanup) are closed before the v7.9.0 release.\n\n**Description:** Make `AppSettingsDevelMode` name the key `deleteMany()` actually deleted, escape every setting key it embeds in HTML redirect messages through one private helper, and report a stale selection differently from an empty one.\n\n**Scope:**\n- `src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php`\n- `changelog.md` (v7.9.0 section, the `AppSettingsEditForm` line)\n\n**Deliverables:**\n- New private `escapeKey(string $key) : string` returning `htmlspecialchars($key, ENT_QUOTES)`, with a one-line docblock (keys are operator input, redirect messages are HTML)\n- `handle_multiDelete()`: `$deleted = (new AppSettingWriter())->deleteMany(array_map('strval', $ids));` single-key message naming `$this->escapeKey($deleted[0])` when `count($deleted) === 1`; count message with `count($deleted)` when greater than 1; `$ids[0]` no longer read\n- Zero-deleted fall-through keeps the `<b>No settings deleted:</b>` prefix; `$ids === array()` selects `t('No settings were selected.')`, otherwise the new `t('None of the selected settings exist anymore.')`\n- The two add/overwrite messages' `$result->getKey()` passed through `$this->escapeKey()`\n- Changelog: the `AppSettingsEditForm` line states that the screen escapes setting keys in its messages and that a bulk delete of settings that no longer exist is reported as such instead of as an empty selection\n\n**Estimated Complexity:** Low\n\n**Rationale:** The screen is the only place that turns keys into HTML, so escaping at the point of output in one private helper keeps the flags in one method and does not change message-layer behaviour for other callers. Once the writer skips missing names, an empty result no longer implies an empty selection, so a second wording is needed; it costs one `t()` string and no catalogue edit (no committed catalogue holds this screen's strings).\n\n**Rejected Approaches:** (a) Inline `htmlspecialchars()` at each of the three placements — repeats the call and flags, a fourth message site can forget it. (b) Escaping centrally in the UI message layer — changes behaviour for every screen that deliberately passes HTML (this screen's own info message uses `<b>`). Keeping the single \"No settings were selected.\" wording for every zero result — misreports the stale-selection case.\n\n**Notes:** Plan step 4 plus part of step 7. Depends on WP-003 (return type of `deleteMany()`). The screen cannot be executed in CLI (redirects exit), so ACs 1-3 are verified by static analysis and code review; the browser check is Human Action 1. Overlap: `changelog.md` v7.9.0 `AppSettingsEditForm` line is also edited by WP-005 (and WP-003 edits the neighbouring `deleteMany()` line); coordinate wording so both clauses end up in the one line. Baseline WP-001 must be captured first.\n\n**Code Observations:**\n- [brief] `handle_multiDelete()` L264-L297; add/overwrite redirects L93-L118 pass `$result->getKey()` unescaped; the screen has no private helpers today except `private createDatagrid()`.\n- [brief] `Skeleton::redirectWithSuccessMessage()` / `redirectWithInfoMessage()` pass messages through unchanged (HTML); `Action::executeCallback()` passes the grid selection unconditionally, so the callback must handle an empty selection.\n- [brief] None of the screen's message strings appears in any committed translation catalogue.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`handle_multiDelete()` names the deleted key taken from `deleteMany()`'s result when one setting was deleted and reports `count()` of that result when several were; `$ids[0]` is not read anywhere in the file.",
+      "met": true
+    },
+    {
+      "criterion": "Every setting key embedded in an `AppSettingsDevelMode` redirect message (both add/overwrite messages and the single-delete message) is passed through the private `escapeKey()` helper, which applies `htmlspecialchars(..., ENT_QUOTES)` and is the file's only `htmlspecialchars()` call.",
+      "met": true
+    },
+    {
+      "criterion": "When `deleteMany()` returns no names, the screen shows \"No settings were selected.\" only for an empty selection (`$ids === array()`) and \"None of the selected settings exist anymore.\" for a non-empty selection; the zero-deleted message is the method's fall-through after both success redirects.",
+      "met": true
+    },
+    {
+      "criterion": "`composer analyze` is clean at the `deleteMany()` call site, and `phpstan-baseline.neon` is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "The v7.9.0 changelog `AppSettingsEditForm` line mentions key escaping in the screen's messages and the stale-selection message, and the `WIP; UNRELEASED` marker is untouched.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:24:19Z",
+      "completed_at": "2026-12-02T08:24:34Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Devel screen now names the key deleteMany() returned, escapes all embedded keys via private escapeKey(), and distinguishes stale from empty selection; changelog line updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:24:34Z",
+          "note": "No observations - code in the touched files is clean and consistent."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:24:41Z",
+      "completed_at": "2026-12-02T08:24:53Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Static verification: php -l clean; composer analyze reports no errors; phpstan-baseline.neon unmodified. handle_multiDelete uses $deleted[0]/count($deleted), no $ids[0]; escapeKey is the only htmlspecialchars (ENT_QUOTES) and wraps all three key placements; zero-deleted fall-through picks wording by $ids === array(); changelog line updated with WIP marker intact. Screen cannot run in CLI (redirects); browser check is a human action per WP notes."
+      ],
+      "metrics": {
+        "tests_passed": 0,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:24:53Z",
+          "note": "AppSettingsDevelMode redirect/escaping logic has no automated test (redirects exit in CLI); consider extracting message building into a testable method.",
+          "loc": "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:25:02Z",
+      "completed_at": "2026-12-02T08:25:13Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited AppSettingsDevelMode.php, AppSettingWriter::deleteMany and changelog across all 14 areas. Stored-XSS vector via setting keys in HTML redirect messages is closed: all three key placements go through escapeKey (htmlspecialchars ENT_QUOTES, only call in file). deleteMany returns a list so $deleted[0] is valid. No dependency changes, no new inputs/SSRF/auth surface. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "src/classes/Application/AppSettings/AppSettingWriter.php",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:25:13Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:25:22Z",
+      "completed_at": "2026-12-02T08:25:31Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Reviewed 2 files (AppSettingsDevelMode.php, changelog.md) plus deleteMany() contract. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. escapeKey is the sole htmlspecialchars call and wraps all three key placements; handle_multiDelete uses count/$deleted[0] (valid since deleteMany returns a list); zero-deleted wording split by $ids === array(); changelog line updated. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:25:31Z",
+          "note": "No blocking findings; design is minimal and durable."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:25:40Z",
+      "completed_at": "2026-12-02T08:25:47Z",
+      "duration_ms": 7000,
+      "summary": [
+        "No version change: the changelog already opens with v7.9.0 WIP; UNRELEASED (last tag 7.8.0), and the VERSION file reads 7.9.0. The WP's change is already merged into the AppSettingsEditForm line (key escaping, stale-selection message); the WIP marker is untouched and appears once. No migration guide or CTX changes needed; no debug artefacts in the changed files."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:25:47Z",
+          "note": "Bump measured against tag 7.8.0; v7.9.0 WIP entry already carries a breaking-level marker, WP adds no larger bump. VERSION=7.9.0 matches. Tagging/publishing is left to the user."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:25:54Z",
+      "completed_at": "2026-12-02T08:26:00Z",
+      "duration_ms": 6000,
+      "summary": [
+        "Audit only: changelog v7.9.0 AppSettingsEditForm line (written by Implementation) accurately describes key escaping and stale-selection reporting, verified against AppSettingsDevelMode.php (escapeKey, fall-through wording). WIP marker intact. No other markdown references the screen; no Documentation-Forward items from code review. No edits needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:26:00Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-02T08:26:00Z",
+  "last_updated": "2026-12-02T08:26:00Z"
+}

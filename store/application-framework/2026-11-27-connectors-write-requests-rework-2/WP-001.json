@@ -1,0 +1,221 @@
+{
+  "work_package_id": "WP-001",
+  "title": "TLS defaults seam (production code, TLSSettings tests)",
+  "description": "**Plan Context:** Rework of the Connectors write-requests project: a low-risk hardening pass (injectable TLS defaults seam, per-value TLS source reporting, dead-code removal, BOM-tolerant problem details, exception caching, test gaps, documentation) followed by a separately reviewable runtime TLS kill switch built on that seam.\n\n**Description:** Introduce `TLSDefaultsInterface` and its production implementation `AppConfigTLSDefaults`, make `TLSSettings` read fallbacks and fallback sources from it, and give `BaseRequest` an overridable `createTLSSettings()` factory. The `TLSSettings` unit tests and the `StaticTLSDefaults` test fixture land with it.\n\n**Scope:**\n- `src/classes/Connectors/Request/TLSDefaultsInterface.php` (new)\n- `src/classes/Connectors/Request/AppConfigTLSDefaults.php` (new)\n- `src/classes/Connectors/Request/TLSSettings.php`\n- `src/classes/Connectors/Request/BaseRequest.php` (constructor call, new `createTLSSettings()`, log line)\n- `tests/application/assets/classes/TestDriver/Connectors/StaticTLSDefaults.php` (new)\n- `tests/AppFrameworkTests/Connectors/TLSSettingsTest.php`\n- `src/classes/Connectors/README.md` (\"TLS Verification\" seam, sources, trust-boundary note)\n- `changelog.md` (v7.9.0 WIP lines for seam and per-value sources)\n\n**Deliverables:**\n- `TLSDefaultsInterface` with `isVerifyEnabled(): bool`, `getCAFile(): string` (`''` = none), `getVerifySource(): string`, `getCAFileSource(): string`.\n- `final class AppConfigTLSDefaults` delegating to `AppConfig::isConnectorsTLSVerifyEnabled()` / `AppConfig::getConnectorsTLSCAFile()`, both sources `TLSSettings::SOURCE_APP`.\n- `TLSSettings::__construct(?bool $verify = null, ?string $caFile = null, ?TLSDefaultsInterface $defaults = null)`, `getDefaults()`, `getVerifySource()` (renamed from `getSource()`), new `getCAFileSource()`; class docblock names the interface and states there is no driver/database dependency.\n- `protected BaseRequest::createTLSSettings(): TLSSettings` (returns `new TLSSettings()` in this WP), called from the constructor, with a docblock naming it the single place production TLS wiring is decided; adapter-configuration log line reports both sources.\n- `TestDriver\\Connectors\\StaticTLSDefaults` (constructor-supplied values, both sources `SOURCE_APP`).\n- `TLSSettingsTest`: existing `getSource()` assertions replaced by `getVerifySource()`; new tests `test_defaults_appSettingDisabled`, `test_defaults_appCAFile`, `test_caFileSource_requestOverride`, `test_sources_delegateToDefaults`, `test_defaultsImplementationIsAppConfig`, `test_hashData_followsDefaults`.\n- README \"TLS Verification\" updated: interface and per-value sources, `AppConfigTLSDefaults`, `createTLSSettings()` as subclass/test seam and wiring point (overrides wrap or call the parent), `getVerifySource()`/`getCAFileSource()` and the log line, trust-boundary note on serialized requests.\n- `changelog.md` v7.9.0 WIP lines for the seam and the per-value sources (no line for the `getSource()` rename); `WIP; UNRELEASED` marker kept.\n- `composer dump-autoload` run.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The seam replaces a reflection write into a private property with the project's documented overridable-factory pattern and makes the app-setting and app-CA-file fallback branches testable. An interface (not a subclassable `TLSSettings`) keeps the fallback logic in one tested place while only the value source varies; it is symmetric so any later implementation can name its own origin for either value.\n\n**Rejected Approaches:** (a) Keep reflection: breaks silently on renames. (b) Static global override on `TLSSettings`: leaks state between tests. (c) Only a `BaseRequest` factory with `TLSSettings` subclasses in tests: tests would still re-implement fallback logic. Verify-source-only interface: leaves the CA origin hard-coded as `SOURCE_APP` and misattributes it in the log for any non-boot implementation. A `TLSDefaults` value object: adds a type for four scalars. Keeping `getSource()` plus a combined \"verify: request, CA: app\" string: invites parsing; the rename is free because 7.9.0 is unreleased.\n\n**Notes:** Touches `BaseRequest.php` (also WP-003 removes `requireResponse()` there, and WP-009 changes the body of `createTLSSettings()`), `TLSSettings.php` (WP-009 adds the `SOURCE_KILL_SWITCH` constant), `src/classes/Connectors/README.md` (also WP-004, WP-005, WP-006, WP-007, WP-009) and `changelog.md` (also WP-003, WP-004, WP-005, WP-009); these are distinct regions/lines, ordering is for the Sequencer. WP-002 and WP-009 consume `StaticTLSDefaults` and the interface from this WP. The plan constraint that `TLSSettings` and `AppConfigTLSDefaults` stay free of driver/database references is an AC here. This WP must be acceptable independently of the kill switch (WP-009).\n\n**Code Observations:** `TLSSettings.php` L29–L183: constants, `isVerificationEnabled()` L76–L79 and `getCAFile()` L85–L94 hard-wired to `AppConfig`, `getSource()` L100–L107 reports only the verify origin [brief]. `BaseRequest.php` constructs `new TLSSettings()` at L136 and logs at L1022–L1033 [brief]. `new TLSSettings(` callers: `BaseRequest` L136, `TLSSettings::fromArray()` L178 (used by `RequestSerializer` to read overrides only), `TLSSettingsTest` [brief]. `getSource()` has no consumers outside the framework (hcp-editor checked) [brief]. `TLSSettingsTest` asserts `getSource()` at L32, L44, L56 [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`TLSDefaultsInterface` declares exactly `isVerifyEnabled()`, `getCAFile()`, `getVerifySource()`, `getCAFileSource()`; `AppConfigTLSDefaults` is final, delegates to the two `AppConfig` statics and returns `SOURCE_APP` for both sources.",
+      "met": true
+    },
+    {
+      "criterion": "`TLSSettings` takes an optional third constructor argument defaulting to `AppConfigTLSDefaults`, exposes `getDefaults()`, `getVerifySource()` and `getCAFileSource()` (each `SOURCE_REQUEST` when its own override is non-null, else the defaults' source), and no longer has `getSource()`; neither `TLSSettings.php` nor `AppConfigTLSDefaults.php` contains a reference to `Application_Driver`, `DriverSettings` or the database (verified by grep); the `TLSSettings` class docblock names `TLSDefaultsInterface` as the fallback and states there is no driver/database dependency.",
+      "met": true
+    },
+    {
+      "criterion": "`BaseRequest` builds its settings through `protected function createTLSSettings(): TLSSettings` called from its constructor, its docblock names it as the single place production TLS wiring is decided (overrides wrap or call the parent), and the adapter-configuration log line contains both the verify source and the CA file source.",
+      "met": true
+    },
+    {
+      "criterion": "`StaticTLSDefaults` exists and `TLSSettingsTest` contains the six new tests plus the `getSource()` to `getVerifySource()` replacements, all passing.",
+      "met": true
+    },
+    {
+      "criterion": "The app-setting-disabled and app-CA-file branches of `TLSSettings` are covered through `StaticTLSDefaults`, including `applyTo()` (`ssl_verify_peer`/`ssl_verify_host` false; `ssl_cafile` set) and `getHashData()` differing with different defaults.",
+      "met": true
+    },
+    {
+      "criterion": "The Connectors README \"TLS Verification\" section documents the interface and per-value sources, `createTLSSettings()` as wiring point, the log line and the serialized-request trust boundary; `changelog.md` v7.9.0 WIP lists the seam (`TLSDefaultsInterface`, `createTLSSettings()`) and the per-value sources.",
+      "met": true
+    },
+    {
+      "criterion": "`composer dump-autoload` was run and the new classes autoload.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:19:14Z",
+      "completed_at": "2026-11-27T08:20:02Z",
+      "duration_ms": 48000,
+      "summary": [
+        "Added TLSDefaultsInterface and final AppConfigTLSDefaults; TLSSettings now takes injectable defaults, exposes getDefaults(), getVerifySource() (renamed from getSource()) and getCAFileSource().",
+        "BaseRequest builds settings via protected createTLSSettings(); log line reports both sources.",
+        "Added StaticTLSDefaults fixture, six new TLSSettingsTest tests, README and changelog updates; composer dump-autoload run."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request/TLSDefaultsInterface.php",
+          "src/classes/Connectors/Request/AppConfigTLSDefaults.php",
+          "src/classes/Connectors/Request/TLSSettings.php",
+          "src/classes/Connectors/Request/BaseRequest.php",
+          "tests/application/assets/classes/TestDriver/Connectors/StaticTLSDefaults.php",
+          "tests/AppFrameworkTests/Connectors/TLSSettingsTest.php",
+          "src/classes/Connectors/README.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:20:02Z",
+          "note": "StaticTLSDefaults is non-final so tests can subclass it to vary source strings. Verification: TLSSettingsTest and full Connectors test directory pass; phpstan on touched files reports only pre-existing unmatched-ignore-pattern noise from the partial-path run."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:21:46Z",
+      "completed_at": "2026-11-27T08:22:09Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Autoload dumped; TLSSettingsTest 13 tests/43 assertions pass; full tests/AppFrameworkTests/Connectors 132 tests/427 assertions pass.",
+        "Verified interface, final AppConfigTLSDefaults, TLSSettings per-value sources, no getSource(), no driver/DB references in code, createTLSSettings() factory + docblock, two-source log line, StaticTLSDefaults, six new tests, README and changelog."
+      ],
+      "metrics": {
+        "tests_passed": 132,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:22:09Z",
+          "note": "The BaseRequest adapter-configuration log line (both sources) and the createTLSSettings() override path have no dedicated test; verified by code inspection only. Consider a small test subclassing BaseRequest to override createTLSSettings() with StaticTLSDefaults (likely covered by WP-002/WP-009)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:23:01Z",
+      "completed_at": "2026-11-27T08:23:16Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited the TLS defaults seam (interface, AppConfigTLSDefaults, TLSSettings, BaseRequest factory, test fixture) across all 14 areas. The effective TLS policy is unchanged: the override falls back to AppConfig, and verification stays on by default (fail-closed). No new inputs, dependencies, or network surface. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request/TLSDefaultsInterface.php",
+          "src/classes/Connectors/Request/AppConfigTLSDefaults.php",
+          "src/classes/Connectors/Request/TLSSettings.php",
+          "src/classes/Connectors/Request/BaseRequest.php",
+          "tests/application/assets/classes/TestDriver/Connectors/StaticTLSDefaults.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:23:16Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded (fromArray override trust boundary)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:23:29Z",
+      "completed_at": "2026-11-27T08:23:44Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed 6 code files plus changelog. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Clean interface/final-impl seam, per-value sources, overridable createTLSSettings() factory, no driver/DB references, getSource() fully removed. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request/TLSDefaultsInterface.php",
+          "src/classes/Connectors/Request/AppConfigTLSDefaults.php",
+          "src/classes/Connectors/Request/TLSSettings.php",
+          "src/classes/Connectors/Request/BaseRequest.php",
+          "tests/application/assets/classes/TestDriver/Connectors/StaticTLSDefaults.php",
+          "tests/AppFrameworkTests/Connectors/TLSSettingsTest.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:23:44Z",
+          "note": "QA's coverage gap (log line and createTLSSettings() override path untested) remains; WP-002/WP-009 should cover it."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:24:33Z",
+      "completed_at": "2026-11-27T08:24:41Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Last release tag is 7.8.0; the changelog already opens with `## v7.9.0 - **WIP; UNRELEASED**`, so this WP joins that entry. No version change is needed: the entry already carries a larger bump, and WIP v7.9.0 stays.",
+        "The changelog already lists the TLS defaults seam (`TLSDefaultsInterface`, `AppConfigTLSDefaults`, `createTLSSettings()`) and the per-value sources (`getVerifySource()`, `getCAFileSource()`), with no line for the `getSource()` rename. The WIP marker is kept, so no Changelog Curator run was needed.",
+        "The repo has no composer `version` field (versioning is by Git tag only), there is no CTX update (no signature changes needing it beyond new classes already autoloaded), and no migration guide is needed (the existing Breaking Changes section is unaffected). Tagging is left as a Human Action."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:24:41Z",
+          "note": "Base release 7.8.0 (git tag). WIP v7.9.0 already exists and carries the larger bump, so it is unchanged. The `getSource()` removal is internal to the unreleased 7.9.0, so it is not a breaking change against 7.8.0."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:24:41Z",
+          "note": "Changelog lines for the seam and the per-value sources were verified present and accurate."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T08:25:08Z",
+      "completed_at": "2026-11-27T08:25:22Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Audited the Connectors README 'TLS Verification' section and the changelog v7.9.0 WIP lines against TLSSettings, TLSDefaultsInterface and BaseRequest (createTLSSettings(), two-source log line); all matched the code. No stale getSource() references remain.",
+        "Fixed a typo in the README ('Breaking-L change'). No Documentation-Forward items from Code-Review. CTX regeneration left to the release flow on main, per this repo's convention."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-27T08:25:22Z",
+          "note": "constraints.md TLS bullet does not mention the defaults seam; consider a pointer once WP-009 lands.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T08:25:22Z",
+  "last_updated": "2026-11-27T08:25:22Z"
+}

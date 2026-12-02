@@ -1,0 +1,207 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Request serialization, cache hash, and plan-wide verification gate",
+  "description": "**Plan Context:** The Connectors module gains complete support for write requests — PATCH, body-carrying transport, exact expected response codes, live sends during simulation, transport failures as `ConnectorException`, and faithful serialization — so the HCP Editor can move its CoMa writes onto this framework's request flow instead of bypassing it.\n\n**Scope:**\n- `src/classes/Connectors/Request.php` (`getConfiguredBody()`, `getHashData()`)\n- `src/classes/Connectors/Request/Method.php` (`getMethodVar()`)\n- `src/classes/Connectors/Request/RequestSerializer.php` (new keys, serialize/restore)\n- `tests/AppFrameworkTests/Connectors/RequestSerializerTest.php` (new)\n- `tests/AppFrameworkTests/Connectors/RequestTest.php` (extend — cache-hash assertions)\n- `changelog.md` (new top-level \"Breaking-XS\" entry; this WP contributes the serializer/cache-hash bullets and finalizes the entry's completeness once every other WP has added its own)\n\n**Deliverables:**\n- `Connectors_Request::getConfiguredBody(): string` returns the body set via `setBody()`/`setBodyJSON()` (the existing `getBody()` keeps returning the body of the sent `HTTP_Request2`).\n- `getHashData()` adds the configured body and the effective expected codes (`getExpectedResponseCodes()`), with an inline comment explaining why the codes are hashed (cached responses are not revalidated against the codes in force when they are fetched — Approach §6).\n- `Connectors_Request_Method::getMethodVar()` (new getter alongside the existing `setMethodVar()`).\n- `RequestSerializer`: new `KEY_BODY`, `KEY_EXPECTED_CODES` (holding only the explicit per-request codes, empty when unset), and for method requests `KEY_METHOD_NAME`/`KEY_METHOD_VAR`; `unserialize()` restores a method request with its real API method name, body, expected codes and `methodVar`; a method-request payload missing `KEY_METHOD_NAME` (an older-version payload, always restored wrongly) returns `null`, logging why, the same as the existing missing-type branch; a URL-request payload missing the new keys restores with defaults.\n- `RequestSerializerTest.php`: URL and method requests round-trip body, HTTP method (including PATCH), expected codes, API method name and `methodVar`; a legacy method payload without a method name restores as `null`; a legacy URL payload restores with defaults.\n- `RequestTest.php` assertions that two requests differing only in body, or only in expected response codes, have different `getCacheHash()` values.\n- `changelog.md`'s shared top-level entry, marked \"Breaking-XS\", gains this WP's lines: serializer keeps body and method name; cache hash includes body and expected codes; plus the corresponding *Breaking Changes* bullets (cached method requests from older versions are discarded once).\n- Plan-wide exit-gate verification (final AC below): `composer test-filter -- Connectors`, `composer test-group -- live-http`, and `composer analyze` passing against the committed `phpstan-baseline.neon`, with the regenerated baseline (if needed) compared against `phpstan-baseline-before.neon` from WP-001.\n\n**Estimated Complexity:** High — beyond its own serializer/cache-hash scope, this WP hosts the plan's cross-cutting exit gate (full regression suite, live-HTTP suite, and PHPStan baseline comparison across every other WP's changes), which cannot be split into a separate WP per the project's rule against check-only work packages.\n\n**Rationale:** The serializer has to learn the body and `PATCH` regardless, so the pre-existing restore bug (cached method requests losing their API method name) is fixed in the same pass rather than left for a later plan. Hashing the expected codes is deliberate, not symmetry: `getData()` returns a cached response without re-validating its status, and a response is only ever stored after passing the codes in force when it was fetched — without the codes in the hash, a request with looser defaults could populate the cache with a 200, and a later request requiring exactly 201 would silently receive that cached 200 as success.\n\n**Rejected Approaches:** For hashing expected codes: (a) not hashed, body only — rejected because a cached response is returned without validation, so a request requiring 201 could receive a cached 200 as success; (b) not hashed, but cached responses revalidated on fetch — rejected because it requires deciding what a failed revalidation does (throw, or silently refetch) on a path that is opt-in and rarely used for writes; hashing is correct by construction, at the cost of separate cache entries per code set (rare in practice, since caching is opt-in per request and writes are not normally cached). For the legacy restore bug: best-effort restore using the HTTP method as the API method name — rejected because the old payload never contained the method name, so a restored request would still be wrong, which is today's bug.\n\n**Notes:** This WP is last in the explicit `Request.php` edit sequence (`Step 2 → 3 → 5 → 6 → 7` per the plan's Dependencies section) and depends on WP-004's expected-codes API existing to hash. `RequestTest.php` is also extended by WP-003 and WP-007 — disjoint test methods per WP. The plan-wide verification gate's dependency on WP-001's `phpstan-baseline-before.neon` and on every implementation WP (WP-002–WP-007) having landed is a scheduling concern for the Dependency Sequencer; this WP must run last among the implementation WPs regardless of the registry/serializer boundary that otherwise defines its own scope. `changelog.md`'s entry header (version number, \"Breaking-XS\" marker) is shared, first-written scope — whichever WP the Sequencer orders first among WP-001 through WP-008 creates the header, and every other WP (including this one) only appends its own bullets; flag this ordering concern for the Sequencer and Pipeline Configurator.\n\n**Code Observations:** `{conn}/Request.php` L971–978 `getBody()` returns the sent-request body only, no configured-body accessor; L1008–1018 `getHashData()` currently covers payload, HTTP method, headers, URL — not the body [brief, research-brief.md Area \"Request model\"]. `{conn}/Request/RequestSerializer.php` L48–60 `serialize()` omits body, API method name and method variable; `unserialize()` passes the stored HTTP method as the constructor's API-method-name argument for `REQUEST_TYPE_METHOD`, losing the real name, `methodVar` and body [brief, research-brief.md Area \"Request persistence\"]. `{conn}/Request/Method.php` has `setMethodVar()` but no getter; `_getHashData()` already returns method and methodVar [brief]. `{conn}/Response/ResponseSerializer.php` L41 embeds the request's own `serialize()` output; `{conn}/Request/Cache.php` L39–47 caching is opt-in per request; cached responses are stored (L102/L124) only after `createResponse()` validates them, and fetched (L135) without re-validation [brief]. `changelog.md` currently tops out at `v7.7.0`; latest git tag is `7.8.0` [brief, research-brief.md Area \"Tests and documentation\"].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`RequestSerializer` round-trips URL and method requests with body, HTTP method (including PATCH), expected codes, API method name and `methodVar`; a legacy method-request payload without a method name restores as `null`; a legacy URL-request payload restores with defaults.",
+      "met": true
+    },
+    {
+      "criterion": "Two requests differing only in configured body have different `getCacheHash()` values; the same holds for two requests differing only in expected response codes.",
+      "met": true
+    },
+    {
+      "criterion": "`changelog.md`'s shared top-level entry is marked \"Breaking-XS\" and contains this WP's feature lines and *Breaking Changes* bullet.",
+      "met": true
+    },
+    {
+      "criterion": "**Plan-wide verification gate, covering the work of WP-001 through WP-008 (no new failures against a recorded baseline):** `composer test-filter -- Connectors` and `composer test-group -- live-http` pass; `composer analyze` exits 0 against the committed `phpstan-baseline.neon` (PHPStan itself fails on any new error — a new error in this plan's own files is fixed in code, never added to the baseline). If `composer analyze` fails only because baselined errors no longer occur, run `composer analyze-baseline`, then confirm the regenerated `phpstan-baseline.neon` only loses entries or lowers `count` values for pre-existing files and contains no entry for a new source file, compared against `phpstan-baseline-before.neon` (WP-001); then re-run `composer analyze`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:38:20Z",
+      "completed_at": "2026-11-23T15:42:16Z",
+      "duration_ms": 236000,
+      "summary": [
+        "Completed the final WP of the Connectors write-requests plan: Request.php gained getConfiguredBody() and getHashData() now includes the configured body and effective expected response codes in the cache hash; Method.php gained getMethodVar(); RequestSerializer now persists and restores body, expected-codes override, and (for method requests) the real API method name and methodVar, fixing the pre-existing bug where a cached method request's API method name was silently replaced by its HTTP method on restore. Added RequestSerializerTest.php and extended RequestTest.php with cache-hash differentiation assertions. Updated the shared changelog.md WIP v7.9.0 entry with this WP's feature lines, Breaking-XS marker, and Breaking Changes bullets. Ran the plan-wide exit gate: composer test-filter -- Connectors, composer test-group -- live-http, and composer analyze all pass clean against the committed phpstan-baseline.neon with no regeneration needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request.php",
+          "src/classes/Connectors/Request/Method.php",
+          "src/classes/Connectors/Request/RequestSerializer.php",
+          "tests/AppFrameworkTests/Connectors/RequestSerializerTest.php",
+          "tests/AppFrameworkTests/Connectors/RequestTest.php",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:42:16Z",
+          "note": "Request.php getHashData(): added getConfiguredBody() and getExpectedResponseCodes() to the hashed data array, with an inline comment explaining why expected codes are hashed even though they are not part of the wire request."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:42:16Z",
+          "note": "Added Request.php getExpectedResponseCodesOverride(): ?array as a minimal new accessor alongside getExpectedResponseCodes(), since the serializer needs the raw nullable per-request override, not the always-resolved effective list."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-23T15:42:16Z",
+          "note": "RequestSerializer.php unserialize(): fixed the pre-existing bug where REQUEST_TYPE_METHOD requests had the stored HTTP method passed as the constructor's API-method-name argument. A legacy payload missing KEY_METHOD_NAME now logs and returns null, same as the missing-type branch, instead of restoring with a method name that was never correct."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:42:16Z",
+          "note": "No further observations: the 3 PHPUnit notices seen in the broader `test-filter -- Request` run are pre-existing mock-expectation notices in AppFrameworkTests/API/OpenAPI/MethodConverterTest.php, unrelated to Connectors and not a regression from this WP."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:42:25Z",
+      "completed_at": "2026-11-23T15:43:38Z",
+      "duration_ms": 73000,
+      "summary": [
+        "Full Verification Stack executed for WP-008 (final WP of the Connectors write-requests plan). All 4 ACs verified met: RequestSerializer round-trips body/HTTP method/expected codes/method name/methodVar and correctly discards legacy method payloads missing the method name while restoring legacy URL payloads with defaults; getCacheHash() differentiates by body and by expected response codes; changelog.md's shared v7.9.0 Breaking-XS entry contains this WP's feature and breaking-change bullets; the plan-wide exit gate (composer test-filter -- Connectors, composer test-group -- live-http, composer analyze) all pass clean, with phpstan-baseline.neon unchanged (empty) relative to phpstan-baseline-before.neon from WP-001, so no regeneration was needed."
+      ],
+      "metrics": {
+        "tests_passed": 70,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:43:38Z",
+          "note": "Checked that setExpectedResponseCodes() requires at least one code (variadic signature prevents an empty-array override), so getExpectedResponseCodesOverride() is always null-or-nonempty — matching the serializer's `?? array()` fallback design with no unhandled empty-array case."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:43:38Z",
+          "note": "No regressions found in the full Connectors suite (70 tests/175 assertions), the live-http group (23 tests/138 assertions), or PHPStan (0 errors). Test infrastructure and coverage for the verified scope are adequate."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:43:49Z",
+      "completed_at": "2026-11-23T15:44:53Z",
+      "duration_ms": 64000,
+      "summary": [
+        "Reviewed all 6 declared files (Request.php, Request/Method.php, Request/RequestSerializer.php, RequestSerializerTest.php, RequestTest.php additions, changelog.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. The new getConfiguredBody()/getExpectedResponseCodesOverride() accessors are minimal, well-documented, and correctly distinguish configured-vs-sent and override-vs-effective state. RequestSerializer's new KEY_BODY/KEY_EXPECTED_CODES/KEY_METHOD_NAME/KEY_METHOD_VAR persistence correctly fixes the pre-existing legacy-restore bug (silently wrong API method name) by discarding such payloads and logging, matching the existing missing-type branch pattern. getHashData()'s inclusion of configured body and effective expected codes is correctly justified with an inline comment addressing the cache-revalidation hazard. Tests in RequestSerializerTest.php and RequestTest.php directly match the acceptance criteria (round-trip, legacy-payload discard/defaults, cache-hash differentiation by body and by codes). changelog.md's shared v7.9.0 Breaking-XS entry contains this WP's feature and breaking-change bullets cleanly appended alongside the other WPs' entries."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request.php",
+          "src/classes/Connectors/Request/Method.php",
+          "src/classes/Connectors/Request/RequestSerializer.php",
+          "tests/AppFrameworkTests/Connectors/RequestSerializerTest.php",
+          "tests/AppFrameworkTests/Connectors/RequestTest.php",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:44:53Z",
+          "note": "No blocking issues, no fix-forward edits applied, no documentation gaps identified — implementation, tests, and changelog are complete and consistent with the WP scope."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:45:09Z",
+      "completed_at": "2026-11-23T15:47:06Z",
+      "duration_ms": 117000,
+      "summary": [
+        "Finalized the plan's shared changelog entry at WIP v7.9.0 (minor bump above the last released tag 7.8.0, Breaking-XS per project convention). No manifest version field exists in this repo (version is git-tag-only, per established convention) and composer.json's own diff is limited to the WP-001 PHPStan tooling script swap, not a version field. No migration guide required (no major-bump breaking API removal — all breaking changes are narrow, individually documented, Breaking-XS items). CTX Generator docs (.context/modules/connectors/*, module-context.yaml) were already kept in sync by earlier WPs and verified to already reference getCacheHash()/KEY_BODY and the PATCH description, so no further CTX Architect delegation was needed. Delegated changelog finalization review to the Changelog Curator sub-agent, which re-diffed every touched file across all 8 WPs against the 9 feature bullets and 5 Breaking Changes paragraphs and confirmed full, accurate coverage with no dropped or garbled content — no edits were needed. Deployment readiness confirmed: no debug artifacts, no stray local path-repo composer overrides, PHPStan baseline (phpstan-baseline.neon) is empty and matches WP-001's phpstan-baseline-before.neon snapshot (no new entries), and the plan-wide exit gate (composer test-filter -- Connectors, composer test-group -- live-http, composer analyze) already passed clean per QA/code-review. Release (git tag) remains a Human Action per the plan's own Human Actions table — not performed here."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-23T15:47:06Z",
+          "note": "v7.9.0 confirmed as the correct WIP version: last released tag is 7.8.0 (git describe --tags --abbrev=0, matching changelog.md's own ## v7.8.0 heading), and the plan's changes (multiple new features plus several narrow Breaking-XS items, no wholesale API removal requiring a major bump) justify exactly one minor bump above it. No newer unreleased heading existed to mistakenly treat as the baseline."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:47:06Z",
+          "note": "Changelog Curator sub-agent re-diffed all 8 WPs' touched files against the v7.9.0 entry's 9 feature bullets and 5 Breaking Changes paragraphs; confirmed complete and accurate, no edits made."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:47:06Z",
+          "note": "CTX Generator docs under .context/modules/connectors/ and src/classes/Connectors/module-context.yaml already reflect this plan's new methods (getCacheHash(), KEY_BODY, PATCH support) from earlier WPs' own CTX Architect delegation; no further regeneration needed for this WP."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:47:06Z",
+          "note": "No stray local path-repo composer.json/composer.lock overrides found in this working tree at release-engineering time."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:47:16Z",
+      "completed_at": "2026-11-23T15:48:15Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Pure-audit pass, consistent with this plan's established pattern (WP-003 through WP-007): Implementation, QA, Code-Review, and Release-Engineering had already written and confirmed all doc-facing deliverables for this final WP (README.md's existing cache-hash forward reference at lines 197-200, and changelog.md's v7.9.0 Breaking-XS entry with this WP's feature/Breaking-Changes bullets). Cross-checked every claim against the actual code: Request.php's getConfiguredBody()/getHashData(), RequestSerializer.php's new KEY_BODY/KEY_EXPECTED_CODES/KEY_METHOD_NAME/KEY_METHOD_VAR constants and the legacy-payload-discard fix, and Method.php's getMethodVar() — all match the documented behavior exactly, including the now-resolved forward reference from WP-004 (cache hash now genuinely includes expected codes). Zero Documentation-Forward items were flagged by Code-Review. No edits needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:48:15Z",
+          "note": "No documentation observations surfaced during this pass — adjacent documentation (README.md, changelog.md, testing.md, constraints.md) is current and consistent with this WP's and the whole plan's final state."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-23T15:48:15Z",
+  "last_updated": "2026-11-23T15:48:15Z"
+}

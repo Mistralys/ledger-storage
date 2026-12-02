@@ -1,0 +1,286 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Audited and validated app-setting writes",
+  "description": "**Plan Context:** Rework of the Connectors write-requests project that audits and validates app-setting writes, adds `HEAD` to the method registry, single-sources the TLS log line, makes the connector factory cache by resolved class, fills remaining test gaps and documents the trust-boundary reasoning.\n\n**Description:** Introduces `AppSettingWriter` and `AppSettingValueRule` so every change made through `AppSettingsDevelMode` is recorded in the message log and typed values are validated, with a declarative `warnWhenEnabled` flag on `AppSettingDef` for the TLS kill switch.\n\n**Scope:**\n- `src/classes/Application/AppSettings/AppSettingDef.php`\n- `src/classes/Application/AppSettings/AppSettingsRegistry.php` (`registerItems()` L88–L92, `addSetting()`/`addSettingBool()`)\n- `src/classes/Application/AppSettings/AppSettingWriter.php` (new)\n- `src/classes/Application/AppSettings/Admin/AppSettingValueRule.php` (new)\n- `src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php`\n- `src/classes/Application/AppSettings/AppSettingsFilterCriteria.php` (docblocks only)\n- `tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php` (new), `AppSettingValueRuleTest.php` (new), `AppSettingTest.php`\n- `src/classes/Connectors/README.md` (\"Emergency kill switch\", L462–L488)\n- `changelog.md` (v7.9.0 WIP)\n\n**Deliverables:**\n- `AppSettingDef` with an optional fourth constructor parameter `bool $warnWhenEnabled = false`, a stored property and `isWarnWhenEnabled(): bool`; docblock stating it is meaningful for boolean settings only and that a change to `true` through the writer is then logged as a warning.\n- `AppSettingsRegistry` passing `true` for `warnWhenEnabled` on the `KillSwitchTLSDefaults::APP_SETTING_DISABLE_VERIFICATION` registration, and an optional trailing `bool $warnWhenEnabled = false` on `addSetting()` and `addSettingBool()` passed through; no other registration changes; docblocks describe the flag.\n- `AppSettingWriter` with `validateValue(string $name, string $value): ?string`, `write(string $name, string $value): bool` (whether the setting existed) and `delete(string $name): void`; optional `?DriverSettings` and `?AppSettingsRegistry` constructor parameters for tests; category `t('Application settings')`; requires an open transaction (`DBHelper::requireTransaction()`); registry lookup via `idExists()` before `getByID()`; validation only for registered boolean (`'true'`/`'false'`), integer and float settings, with messages naming the expected format.\n- Message-log entries for every write and delete, attributed to the current user, stating key, action (added, changed, deleted) and old/new values only for boolean, integer and float settings; warning severity when a registered boolean setting with `isWarnWhenEnabled()` is set to `'true'`, info otherwise; the writer references no individual setting constant.\n- `AppSettingWriter::delete()` reading the old value, then performing both deletions that `AppSettingsFilterCriteria::deleteSetting()` performs: `DriverSettings::delete($name)` on its injectable instance and `DBHelper::deleteRecords(AppSettingsFilterCriteria::TABLE_NAME, array(AppSettingsFilterCriteria::COL_DATA_KEY => $name))`; docblock names `deleteSetting()` as the mirrored behaviour.\n- `AppSettingValueRule::applyTo(Application_Interfaces_Formable $formable, HTML_QuickForm2_Element $keyElement, HTML_QuickForm2_Element $valueElement): HTML_QuickForm2_Rule_Callback`, a closure reading `(string)$keyElement->getValue()` at validation time (trimmed key), calling `validateValue()` and on a non-null result calling `$rule->setMessage()` and returning `false`.\n- `AppSettingsDevelMode`: `createEditForm()` applying the rule, `_handleActions()` calling `AppSettingWriter::write()` inside its existing transaction and using the return value for the \"added\"/\"overwritten\" message, `handle_multiDelete()` calling `delete()` per key; the write remains inside the `isFormValid()` gate.\n- Docblock note on `AppSettingsFilterCriteria::addSetting()`/`deleteSetting()` pointing to `AppSettingWriter` as the audited path; no behaviour change.\n- Tests listed in the Acceptance Criteria; `composer dump-autoload` run.\n- README \"Emergency kill switch\" *Audit trail* bullet (every change through `AppSettingsDevelMode` logged in the message log with user and old/new value; enabling logged as a warning because the definition is registered with `warnWhenEnabled`; non-boolean values rejected; only `true` or `false` accepted).\n- Changelog lines for the audited and validated devel-screen writes and for the optional `warnWhenEnabled` flag on `AppSettingDef` / `AppSettingsRegistry::addSettingBool()`.\n\n**Estimated Complexity:** High\n\n**Rationale:** The audit sits in a small service because the admin screen cannot be unit-tested and the service can; the typed validation lives there so a future API or CLI write path reuses audit and validation. Severity is a declarative `warnWhenEnabled` flag on `AppSettingDef` rather than a constant check, so the generic writer needs no Connectors dependency and applications can opt in. The form binding is its own class so the \"nothing stored\" guarantee is testable.\n\n**Rejected Approaches:** Auditing only the kill switch: a special case that leaves the DeepL overrides unaudited. Auditing inside `DriverSettings::set()`/`delete()`: logs counters, caches and test writes and leaks secrets. Logger file only: not persisted or user-attributed. A new audit table: duplicates the UI-visible message log. Logging every value: leaks the DeepL API key; never logging values: loses the old/new state. No validation: leaves the silent `1`-is-off trap; validating every setting against a schema: invents a schema for free-text settings. Putting the logic in the screen: untestable. Making `AppSettingsFilterCriteria::addSetting()` audit: puts audit on a query object called without a user context. A constant check in the writer for severity, or always `addInfo()`: the first is the special case rejected above and couples the writer to a Connectors constant, the second loses the severity field. Validating in `_handleActions()` after `isFormValid()`, or a rule on `key` reading `value`: both leave the binding in untestable screen code and a second error path.\n\n**Notes:** Deliberately kept as one WP (High) because the plan names it as a single security-relevant unit that changes who can silently disable TLS verification and what is logged; splitting would cut the writer from its only consumer and from the rule that guards the write. The plan requires QA, security-audit and code-review stages for this WP; the Pipeline Configurator must include `security-audit` in `active_pipeline_stages` at creation (a canonical set such as implementation, qa, security-audit, code-review, release-engineering, documentation), since the stages cannot be patched afterwards. Shares `README.md` with WP-001, WP-002 and WP-003 and `changelog.md` with WP-001 and WP-002 (different sections and lines); the Dependency Sequencer should order these edits. The README bullet should be written after the screen behaviour exists, as it documents it. Unregistered and string settings accept any value by design. `AppSettingsFilterCriteria::deleteSetting()` deletes twice (driver, then raw `DELETE`); that is carried over, not removed. Tests: `cleanUpTables` for `app_settings` and a transaction per test; follow `MessagelogsTest.php` and `UI/Forms/Validation/MinMaxInteger.php` patterns; use named test doubles. Message-log entries must never contain values of string or unregistered settings. The plan's Knowledge Base Reconciliation row (insight `97f39643`) is executed later by the Ledger Knowledge Curator, not by this WP. Do not run `composer build`.\n\n**Code Observations:**\n- `AppSettingsDevelMode.php` L79–L121 writes via `AppSettingsFilterCriteria::addSetting()` inside `startTransaction()`/`endTransaction()`; write only inside `isFormValid()` (L90); `handle_multiDelete()` L273–L313 [brief].\n- `AppSettingsFilterCriteria.php` L59–L87: `deleteSetting()` calls `DriverSettings::delete()` and a raw `DBHelper::deleteRecords('app_settings', …)`; constants `TABLE_NAME` and `COL_DATA_KEY` (L26–L27) [brief].\n- `AppSettingDef.php` has `$name`, `$type`, `$description` only, and no `new AppSettingDef(` exists outside `AppSettingsRegistry` in `src/` or `tests/` [brief].\n- `AppSettingsRegistry.php` already imports `KillSwitchTLSDefaults` (L12, L88–L92); no caller of `addSetting*` helpers exists in `src/` or `tests/` [brief].\n- `Application_Messagelogs` `addInfo()`/`addWarning()` take `(message, category, ?user)`, default to `Application::getUser()`, need a transaction [brief].\n- `Formable::addRuleCallback()` (L819) callback receives value, custom arguments, then the rule; dynamic message pattern in `APIKeyRecordSettings.php` L160–L177; `Node::getValue()` applies filters [brief].\n- `DBHelper::requireTransaction()` at L1890 [brief, unverified by the Planner].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`AppSettingWriter::write()` stores the value and adds one message-log entry in category \"Application settings\" naming the key, the action and the current user; `AppSettingWriter::delete()` removes the setting (`DriverSettings::exists()` false), logs it, and leaves no row in `app_settings` for that `data_key` (parity with `AppSettingsFilterCriteria::deleteSetting()`); proven by `test_write_addsAndLogs` and `test_delete_logsAndRemoves`.",
+      "met": true
+    },
+    {
+      "criterion": "The writer fails fast without an open transaction (`test_write_requiresTransaction`), and `AppSettingsDevelMode` calls it inside its existing transaction for submit and multi-delete so the setting and its audit entry commit together.",
+      "met": true
+    },
+    {
+      "criterion": "Log entries contain old and new values only for boolean, integer and float settings; the registered DeepL key string setting and unregistered keys never have their value logged; proven by `test_write_changeLogsOldAndNewValue` and `test_write_stringSettingNeverLogsValue`.",
+      "met": true
+    },
+    {
+      "criterion": "Enabling a boolean setting registered with `warnWhenEnabled` (the TLS kill switch) logs type `warning`, setting it back to `false` logs `info`, and enabling the unflagged DeepL proxy boolean logs `info` (`test_write_killSwitchEnableLogsWarning`, `test_write_unflaggedBooleanEnableLogsInfo`); `AppSettingWriter` references no individual setting constant.",
+      "met": true
+    },
+    {
+      "criterion": "`AppSettingDef::isWarnWhenEnabled()` is true for the kill-switch definition, false for the DeepL proxy definition, and false for a definition constructed without the flag (`AppSettingTest::test_definition_warnWhenEnabled`); `addSetting()` and `addSettingBool()` accept and pass the flag through.",
+      "met": true
+    },
+    {
+      "criterion": "`validateValue()` rejects `1`, `TRUE`, `yes` and an empty string for a registered boolean setting and accepts `true` and `false`, rejects non-numeric values for integer and float settings, and accepts anything for unregistered and string settings (`test_validateValue_booleanRejectsNonTrueFalse`, `test_validateValue_numericSettings`, `test_validateValue_unregisteredAndStringAcceptAnything`).",
+      "met": true
+    },
+    {
+      "criterion": "`AppSettingValueRuleTest` passes on a real form from `createTestFormable()` with a trimming `key` element: an invalid boolean value fails with the writer's own message (`test_booleanKeyRejectsInvalidValue`), `true` passes (`test_booleanKeyAcceptsTrue`), a whitespace-padded key is still resolved so `yes` fails (`test_keyIsReadTrimmed`), and an unregistered key accepts `yes` (`test_unregisteredKeyAcceptsAnything`).",
+      "met": true
+    },
+    {
+      "criterion": "`AppSettingsDevelMode` applies `AppSettingValueRule` to its `key` and `value` elements and writes only inside the `isFormValid()` gate, so a rejected value is not stored; the screen's \"added\"/\"overwritten\" message is chosen from the return value of `AppSettingWriter::write()` and `handle_multiDelete()` calls `AppSettingWriter::delete()` once per selected key; `AppSettingsFilterCriteria::addSetting()`/`deleteSetting()` keep their behaviour and carry a docblock pointer to `AppSettingWriter`.",
+      "met": true
+    },
+    {
+      "criterion": "The README \"Emergency kill switch\" section has the *Audit trail* bullet, and the v7.9.0 WIP changelog lists the audited and validated writes and the `warnWhenEnabled` flag; `composer dump-autoload` has been run and `composer analyze` is clean for the changed files with `phpstan-baseline.neon` unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:30:01Z",
+      "completed_at": "2026-11-27T13:31:56Z",
+      "duration_ms": 115000,
+      "summary": [
+        "Added AppSettingWriter (validate, write, delete, with message-log audit) and AppSettingValueRule (form binding); AppSettingsDevelMode now writes and deletes through the writer inside its existing transactions, with the rule applied to key and value.",
+        "AppSettingDef gained warnWhenEnabled/isWarnWhenEnabled(); registry passes it for the TLS kill switch and through addSetting()/addSettingBool(). FilterCriteria docblocks point to the writer.",
+        "Tests added for writer, rule and definition flag; README audit trail bullet and changelog lines written. Full phpunit suite passes and PHPStan is clean with the baseline unchanged."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/AppSettingDef.php",
+          "src/classes/Application/AppSettings/AppSettingsRegistry.php",
+          "src/classes/Application/AppSettings/AppSettingWriter.php",
+          "src/classes/Application/AppSettings/Admin/AppSettingValueRule.php",
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "src/classes/Application/AppSettings/AppSettingsFilterCriteria.php",
+          "tests/AppFrameworkTests/AppSettings/AppSettingWriterTest.php",
+          "tests/AppFrameworkTests/AppSettings/AppSettingValueRuleTest.php",
+          "tests/AppFrameworkTests/AppSettings/AppSettingTest.php",
+          "src/classes/Connectors/README.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:31:56Z",
+          "note": "Log message wording is plain English (not translated), since message-log entries are an audit record; only the category and validation messages use t(). Writing the same value again is still logged as 'changed'.",
+          "loc": "src/classes/Application/AppSettings/AppSettingWriter.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:31:56Z",
+          "note": "delete() of a key that does not exist is still logged as a deletion (without a value), keeping every delete action on record.",
+          "loc": "src/classes/Application/AppSettings/AppSettingWriter.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:31:56Z",
+          "note": "Default log sort is by date only, so entries created within the same second have no stable order; tests sort by log ID instead.",
+          "loc": "src/classes/Application/Messagelogs/Messagelogs.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:31:56Z",
+          "note": "Screen still has an unused filterCriteria->settingExists/addSetting path no more; the screen only uses filterCriteria for listing. Other callers of AppSettingsFilterCriteria::addSetting/deleteSetting remain unaudited by design.",
+          "loc": "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:32:50Z",
+      "completed_at": "2026-11-27T13:33:16Z",
+      "duration_ms": 26000,
+      "summary": [
+        "AppSettings tests: 16 OK (writer, rule, definition flag), all named tests present and passing. Full phpunit suite: 1752 tests, no failures or errors (only pre-existing warnings, deprecations, notices, 3 skipped, 2 incomplete). composer analyze: no errors.",
+        "Source inspection: writer requires transaction, logs values only for bool/int/float registered settings, warning only for warnWhenEnabled boolean true, delete mirrors deleteSetting(); screen applies the rule, writes inside isFormValid() within a transaction, multi-delete uses the writer; key and value both trimmed so validated and stored values match. README audit bullet and changelog lines present.",
+        "The devel screen itself was not browser-tested (not run in this session); covered by source inspection and the rule's form-level tests."
+      ],
+      "metrics": {
+        "tests_passed": 1752,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:33:16Z",
+          "note": "AppSettingsDevelMode (isFormValid gate, write()/delete() wiring, added/overwritten message) has no automated test; verified by inspection only. A rejected value not being stored is guaranteed by the gate, not by a test.",
+          "loc": "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:33:16Z",
+          "note": "Writing an unchanged value is logged as 'changed'; delete() of a non-existent key is logged as a deletion. Documented by Developer; not covered by tests.",
+          "loc": "src/classes/Application/AppSettings/AppSettingWriter.php"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:33:16Z",
+          "note": "Integer validation accepts arbitrarily long digit strings (no overflow check) and float accepts forms like '1e3'; acceptable but untested.",
+          "loc": "src/classes/Application/AppSettings/AppSettingWriter.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:35:20Z",
+      "completed_at": "2026-11-27T13:35:46Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Audited AppSettingWriter, AppSettingValueRule and AppSettingsDevelMode across all 14 areas. Values are logged only for registered boolean, integer and float settings, so string secrets such as the DeepL key and unregistered keys are never logged. Writes require an open transaction and sit behind the isFormValid() gate. The boolean check is strict, so there is no loose-equality bypass. The TLS kill-switch enable is logged as a warning. No new queries are built from input (DBHelper::deleteRecords is parameterised). No dependency changes. Two Low observations were recorded. Security sign-off: PASS. The screen was not browser-tested, since the audit rests on source review."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/AppSettings/AppSettingWriter.php",
+          "src/classes/Application/AppSettings/Admin/AppSettingValueRule.php",
+          "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php",
+          "src/classes/Application/AppSettings/AppSettingDef.php",
+          "src/classes/Application/AppSettings/AppSettingsRegistry.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:35:46Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:36:11Z",
+      "completed_at": "2026-11-27T13:36:26Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed writer, rule, definition flag, registry and devel screen. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Clean layering: audit and validation live in a testable service, severity is declarative via warnWhenEnabled (no Connectors coupling), form binding is a separate class, writes sit behind isFormValid() inside the existing transaction. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 1752,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:36:26Z",
+          "note": "Declarative warnWhenEnabled flag on AppSettingDef keeps the generic AppSettingWriter free of setting-specific constants; a reusable pattern for opt-in behaviour on registry definitions.",
+          "loc": "src/classes/Application/AppSettings/AppSettingDef.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:36:26Z",
+          "note": "AppSettingsDevelMode submit and multi-delete wiring has no automated test (QA coverage-gap); the rejected-value-not-stored guarantee rests on the isFormValid() gate. Consider a screen-level test later. AppSettingDef public properties could be made private with the getters, as a later cleanup.",
+          "loc": "src/classes/Application/AppSettings/Admin/Screens/AppSettingsDevelMode.php"
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:36:58Z",
+      "completed_at": "2026-11-27T13:37:07Z",
+      "duration_ms": 9000,
+      "summary": [
+        "WIP v7.9.0 entry already exists above last tag 7.8.0 and already carries a Breaking Changes section, so no bump is needed; WP-004 joins it.",
+        "Changelog already contains the audited/validated app-setting write line and the warnWhenEnabled line; diff against the file is pure additions, so no content was lost. No changes made by Release Engineering.",
+        "No composer version field exists (Git-tag versioning); no migration guide needed (no new breaking change); no context.yaml regeneration needed (no module path changes beyond the Connectors module-context already touched). Tagging/publishing left to the user."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:37:07Z",
+          "note": "Last tag 7.8.0; WIP v7.9.0 (minor, with breaking-changes section from earlier WPs) retained. This WP's additive changes need no larger bump."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:37:07Z",
+          "note": "Human Action: tag 7.9.0 after finalizing the WIP marker; not done by Release Engineering."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:37:14Z",
+      "completed_at": "2026-11-27T13:37:22Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Audit-only pass: the README Emergency kill switch Audit trail bullet and the two v7.9.0 changelog lines (audited/validated writes; warnWhenEnabled flag) written by Implementation were cross-checked against AppSettingWriter, AppSettingDef and AppSettingsRegistry (method signatures, optional flag on addSetting()/addSettingBool(), category) and match. Zero Documentation-Forward items from Code-Review. No edits needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:37:22Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T13:37:22Z",
+  "last_updated": "2026-11-27T13:37:22Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T13:31:56Z",
+      "notes": [
+        "Security-audit stage applies: review AppSettingWriter value-logging rules (string/unregistered never logged) and the validation gate in AppSettingsDevelMode. Not browser-tested: the screen cannot be unit-tested, QA may verify manually. Full phpunit suite and composer analyze pass."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T13:33:16Z",
+      "notes": [
+        "QA PASS for WP-004. Security-audit points: value logging restricted to bool/int/float registered types (string/unregistered never logged); validation gate in AppSettingsDevelMode. Screen not browser-tested."
+      ]
+    }
+  ]
+}

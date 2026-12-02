@@ -1,0 +1,224 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Live sends in simulation and transport failures as `ConnectorException`",
+  "description": "**Plan Context:** The Connectors module gains complete support for write requests — PATCH, body-carrying transport, exact expected response codes, live sends during simulation, transport failures as `ConnectorException`, and faithful serialization — so the HCP Editor can move its CoMa writes onto this framework's request flow instead of bypassing it.\n\n**Scope:**\n- `src/classes/Connectors/Request.php` (`setLiveInSimulation()`, `isLiveRequest()`, `getData()` branch, new `executeHTTPRequest()` seam, private `sendLive()`, `ERROR_TRANSPORT_FAILURE`)\n- `tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php` (new)\n- `tests/AppFrameworkTests/Connectors/RequestSendingTest.php` (extend — simulation/transport assertions)\n- `src/classes/Connectors/README.md` (*Simulation mode* and *Transport failures* sections)\n- `docs/agents/project-manifest/testing.md` (§Reusable test patterns entry)\n- `changelog.md` (shared top-level \"Breaking-XS\" entry; this WP contributes the *live requests in simulation* and *transport failures* feature lines and the `339009` `Breaking Changes` bullet)\n\n**Deliverables:**\n- `Connectors_Request::setLiveInSimulation(bool $enabled = true)` marks the request to be sent live even when its connector is simulating.\n- `isLiveRequest(): bool` is `liveInSimulation || connector->isLiveRequestsEnabled()`; `getData()` branches on it instead of on `isLiveRequestsEnabled()` directly; `createRequest()`'s log lines record the flag.\n- A new protected seam `executeHTTPRequest(HTTP_Request2 $request): HTTP_Request2_Response` (default `return $request->send();`), called from a new private `sendLive()` that `getData()` now calls instead of invoking `send()` inline.\n- `sendLive()` converts `HTTP_Request2_ConnectionException` and `HTTP_Request2_MessageException` into `ConnectorException` with new code `ERROR_TRANSPORT_FAILURE` (`339009`), the PEAR exception as `previous`, the URL/method/timeout in the developer details, and `setRequest($this)`; it also records the elapsed time on failure (`handleRequestCompleted()`). Every other throwable (`HTTP_Request2_LogicException`, `HTTP_Request2_NotImplementedException`, anything else) propagates unchanged. `getData()`'s `@throws` tags are updated accordingly.\n- `tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php`: a `Connectors_Request_URL` subclass overriding `executeHTTPRequest()` to record the `HTTP_Request2` it receives and return a canned `HTTP_Request2_Response`, or throw a configured exception.\n- `RequestSendingTest.php` assertions: simulation without live → transport not called; `setLiveInSimulation()` → called; live connector → called; `ConnectionException`/`MessageException` → `339009` with previous exception and request attached; `LogicException` propagates unchanged.\n- `README.md`'s new *Simulation mode* section (simulated responses, `setLiveInSimulation()`, skipping in the method via `isLiveRequestsEnabled()`) and *Transport failures* section (`ERROR_TRANSPORT_FAILURE`, what is and is not wrapped).\n- `testing.md` §Reusable test patterns: `RecordingRequest` documented as an instance of the overridable-seam test pattern.\n- `changelog.md`'s shared top-level entry gains this WP's feature lines (\"Connectors: live requests in simulation\"; \"Connectors: transport failures as `ConnectorException`\") and its *Breaking Changes* bullet (\"transport exceptions are now `ConnectorException` `339009`\").\n\n**Estimated Complexity:** High — bundles two related but distinct capabilities (the simulation-live flag and the transport-failure seam) because both require the same `executeHTTPRequest()` extraction from `getData()`'s inline `send()` call, and splitting them would mean extracting that seam twice; justified further by this WP owning the only test double (`RecordingRequest`) the rest of the plan's unit-level transport tests depend on.\n\n**Rationale:** One flag on the request keeps a single send path for simulation and live, following the project's existing preference for routing side effects through one implementation rather than per-caller copies, and avoids a framework-level enum of simulation modes that would only encode what a method can already decide for itself via `isLiveRequestsEnabled()`. Wrapping only transport exceptions preserves the distinction the Editor's own `BaseComaGetMethod` already draws between a connector failure and a programming error, so consumers can drop their hand-written copies of this translation.\n\n**Rejected Approaches:** For live-in-simulation: (a) a connector-level flag — rejected as too coarse, since the same CoMa connector has methods that must send and methods that must not; (b) a three-mode simulation policy constant — rejected because it adds a \"skip\" mode the method already decides via `isLiveRequestsEnabled()`, with no framework consumer needing it. For transport failures: (a) wrap every `HTTP_Request2_Exception` — rejected because it hides programming errors (`LogicException`) behind a connector failure; (b) leave unwrapped and document the gap — rejected because it keeps forcing every consumer to translate, which is the duplication this plan removes.\n\n**Notes:** `RequestSendingTest.php` is created by WP-003 and extended by WP-004 and this WP — disjoint test methods per WP. WP-007's live-HTTP closed-port assertion (AC-04/AC-11, code `339009`) depends on this WP's `ERROR_TRANSPORT_FAILURE` wrapping — flag for the Dependency Sequencer. This WP's `executeHTTPRequest()` seam is the pattern `testing.md` calls the overridable-factory test pattern. `README.md` is also edited by WP-002, WP-003, WP-007, WP-004 and WP-006 — each a disjoint section. `testing.md` is also edited by WP-007 (§Live-HTTP Tests row) — disjoint section, this WP only touches §Reusable test patterns. WP-003's *Connectors* section in `constraints.md` names `339009`, defined here — flagged there for the Sequencer/Pipeline Configurator. `changelog.md` is a shared top-level entry also edited by WP-001, WP-003, WP-007, WP-004, WP-008 and WP-006, each appending its own feature/Breaking-Changes lines — flagged for the Sequencer and Pipeline Configurator alongside WP-008's header-ownership note.\n\n**Code Observations:** `{conn}/Request.php` L514–553 `getData()`: cache check → `createRequest()` → `if (!isLiveRequestsEnabled()) simulateResponse() else $request->send()` (L538–543, unwrapped, no seam) [brief, research-brief.md Area \"Request model\"]. `{conn}/Connector/BaseConnector.php` L48–55 `isLiveRequestsEnabled()`: true outside simulation, else follows the `live-requests` request parameter [brief]. The Editor's `BaseComaGetMethod` class doc states `getData()` \"calls `HTTP_Request2::send()` unwrapped, so without this translation the raw PEAR exception would bypass the `catch (ConnectorException)`\", and it deliberately leaves `HTTP_Request2_LogicException`/`HTTP_Request2_NotImplementedException` untranslated — the exact boundary this WP adopts [brief, research-brief.md Area \"Why the Editor's CoMa writes bypass the framework\"]. `src/classes/Application/Traits/Simulatable.php::setSimulation(bool)` lets `StubConnector` toggle simulation directly in tests [brief, added by Plan Auditor, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "With the connector in simulation and live requests off, `getData()` does not invoke the transport and returns a simulated response; with `setLiveInSimulation()` set, it invokes the transport; with live requests already on, behaviour is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "An `HTTP_Request2_ConnectionException` or `HTTP_Request2_MessageException` raised while sending surfaces to the caller as `ConnectorException` with code `339009`, the PEAR exception set as `previous`, and the request attached; an `HTTP_Request2_LogicException` propagates unwrapped.",
+      "met": true
+    },
+    {
+      "criterion": "`RecordingRequest` correctly records the `HTTP_Request2` passed to `executeHTTPRequest()` and can both return a canned response and throw a configured exception on demand, enabling the above two criteria to be tested without a network; `composer dump-autoload` has been run so the new namespaced `TestDriver` class resolves.",
+      "met": true
+    },
+    {
+      "criterion": "`README.md` carries *Simulation mode* and *Transport failures* sections naming `setLiveInSimulation` and `ERROR_TRANSPORT_FAILURE`; `testing.md` §Reusable test patterns names `RecordingRequest`; `changelog.md`'s shared top-level entry contains this WP's feature lines and its `339009` `Breaking Changes` bullet.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:12:51Z",
+      "completed_at": "2026-11-23T15:17:38Z",
+      "duration_ms": 287000,
+      "summary": [
+        "Implemented live-sends-in-simulation and transport-failure wrapping for Connectors_Request, with the RecordingRequest test double, extended RequestSendingTest coverage, and README/testing.md/changelog documentation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request.php",
+          "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php",
+          "tests/AppFrameworkTests/Connectors/RequestSendingTest.php",
+          "src/classes/Connectors/README.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 61
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:17:38Z",
+          "note": "Added ERROR_TRANSPORT_FAILURE = 339009 as a plain class constant following the existing error-code pattern in Connectors_Request (coordinated with WP-003's constraints.md note naming this exact code), rather than requesting a new error-code base."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:17:38Z",
+          "note": "getData() dispatches live sends through a new private sendLive(), which calls a single new protected executeHTTPRequest() seam (default: return $request->send()). This one extraction point serves both the live-in-simulation flag and the transport-exception wrapping, avoiding a second seam extraction."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:17:38Z",
+          "note": "RecordingRequest test double (tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php) and the extended RequestSendingTest.php assertions — no issues found; both follow the project's documented overridable-protected-factory test pattern and AC-NN region grouping convention."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:17:38Z",
+          "note": "README.md Simulation Mode / Transport Failures sections, testing.md Reusable test patterns entry, and changelog.md feature/Breaking Changes lines — no issues found."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:19:02Z",
+      "completed_at": "2026-11-23T15:20:04Z",
+      "duration_ms": 62000,
+      "summary": [
+        "Verified live-in-simulation flag and transport-failure wrapping on Connectors_Request. Build/syntax clean (php -l on all 3 modified/created files); full Connectors test suite (63 tests, 155 assertions) and the targeted RequestSendingTest.php file (21 tests, 30 assertions) pass with no regressions. All 4 AC manually traced against Request.php (isLiveRequest()/setLiveInSimulation()/sendLive()/executeHTTPRequest()/ERROR_TRANSPORT_FAILURE=339009), RecordingRequest.php, and the AC-01/AC-02 regions of RequestSendingTest.php, and confirmed present: simulation-without-live skips transport, setLiveInSimulation() and live-connector both invoke it; ConnectionException/MessageException wrap to ConnectorException(339009) with previous exception and request attached; LogicException propagates unwrapped; RecordingRequest records the HTTP_Request2 and supports canned response/exception; composer dump-autoload resolves the new TestDriver\\\\Connectors\\\\RecordingRequest class. Documentation deliverables verified present and accurate: README.md Simulation Mode and Transport Failures sections, testing.md Reusable test patterns entry for RecordingRequest, and changelog.md feature lines plus the 339009 Breaking Changes bullet."
+      ],
+      "metrics": {
+        "tests_passed": 63,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:20:04Z",
+          "note": "The failure-path test for transport exceptions does not assert that handleRequestCompleted()/getTimeTaken() recorded elapsed time, even though sendLive() explicitly calls it before wrapping the exception. Non-blocking."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:20:45Z",
+      "completed_at": "2026-11-23T15:21:41Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Reviewed 3 code files (Request.php, RecordingRequest.php, RequestSendingTest.php) plus README.md, testing.md, and changelog.md documentation deliverables. 0 Blocking issues, 0 Fix-Forward edits applied, 0 Documentation-Forward gaps. The single executeHTTPRequest()/sendLive() seam cleanly serves both the live-in-simulation flag and transport-exception wrapping as the rationale intended; ConnectorException construction matches the actual constructor signature; the LogicException/NotImplementedException boundary matches the documented rationale; RecordingRequest and the test assertions are well-structured and verified against the actual codebase (StubConnector::setSimulation, ConnectorInterface::isLiveRequestsEnabled). Documentation sections (Simulation Mode, Transport Failures, Reusable test patterns entry, changelog feature/Breaking Changes lines) are all present and accurately named. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Connectors/Request.php",
+          "tests/application/assets/classes/TestDriver/Connectors/RecordingRequest.php",
+          "tests/AppFrameworkTests/Connectors/RequestSendingTest.php",
+          "src/classes/Connectors/README.md",
+          "docs/agents/project-manifest/testing.md",
+          "changelog.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:21:41Z",
+          "note": "No blocking findings. The seam/sendLive design, exception translation boundary, and documentation are all consistent with the WP's stated rationale and rejected-approaches reasoning."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:22:18Z",
+      "completed_at": "2026-11-23T15:24:00Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Confirmed WIP version v7.9.0 (minor bump, correctly ahead of last tag 7.8.0 per `git describe`) carries this WP's changelog lines accurately. No manifest version field exists in this repo (git-tag-only versioning) so no version bump action was needed beyond confirming the changelog heading. No migration guide required (no major bump). Regenerated CTX Generator docs via `composer build-docs`; confirmed `.context/modules/connectors/architecture-core.md` and `overview.md` now correctly reflect `setLiveInSimulation()`, `isLiveRequest()`, and `ERROR_TRANSPORT_FAILURE = 339009` — no `context.yaml`/`module-context.yaml` structural changes were needed since `Request.php` was already covered by existing sourcePaths. Ran `php -l` on all 3 touched/created files and re-ran `RequestSendingTest.php` (21 tests, 30 assertions, green) as a deployment-readiness spot-check. No debug artefacts found; pre-existing uncommitted `.context/` diffs across other modules are expected mid-plan state (per project convention, CTX output is only committed on main at release time) and are not this WP's concern."
+      ],
+      "artifacts": {
+        "files_modified": [
+          ".context/modules/connectors/overview.md",
+          ".context/modules/connectors/architecture-core.md",
+          ".context/modules/connectors/architecture-request-response.md",
+          ".context/modules/connectors/class-tree.md",
+          ".context/generated-at.txt"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-23T15:24:00Z",
+          "note": "WIP version v7.9.0 (minor) already opened by a prior WP's release-engineering pass in this shared changelog.md entry; this WP's bump requirement (new public API: setLiveInSimulation/isLiveRequest, no breaking removal of its own) does not exceed minor, so the existing WIP heading was left as-is per the WIP Changelog Version rule."
+        },
+        {
+          "type": "breaking-change",
+          "priority": "high",
+          "timestamp": "2026-11-23T15:24:00Z",
+          "note": "Confirmed the changelog's Breaking Changes bullet for code 339009 (transport-level ConnectorException wrapping) is present, accurate, and includes migration instructions (catch ConnectorException, check getCode() === Connectors_Request::ERROR_TRANSPORT_FAILURE). This is a genuine breaking change for any caller that previously caught the raw PEAR HTTP_Request2_ConnectionException/MessageException directly."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:24:00Z",
+          "note": "Both of this WP's feature lines (\"Connectors: Live requests in simulation can be forced per-request with `setLiveInSimulation()`.\" and \"Connectors: Transport failures are now surfaced as `ConnectorException`.\") are present verbatim in the v7.9.0 WIP entry, placed as a clean append (not a section merge), so no content-loss risk per the known changelog-merge gotcha."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:24:00Z",
+          "note": "CTX Generator docs were stale for this WP's additions prior to this pipeline (no mention of setLiveInSimulation/ERROR_TRANSPORT_FAILURE in .context/modules/connectors/*.md). Ran `composer build-docs` to regenerate; verified the new public API now appears correctly in architecture-core.md and overview.md. No context.yaml/module-context.yaml edits were needed since Request.php was already in-scope for the existing CTX sourcePaths."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:24:00Z",
+          "note": "Actual git tagging, publishing, and the composer analyze-save→analyze-baseline migration for consumers remain Human Actions per this repo's git-tag-only versioning convention — not performed here."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-23T15:24:41Z",
+      "completed_at": "2026-11-23T15:25:13Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Audit pass only — no changes needed. Implementation's pipeline already wrote all doc-facing deliverables; cross-checked each against the actual code. README.md's Simulation Mode section correctly describes setLiveInSimulation()/isLiveRequest() and the method-level isLiveRequestsEnabled() skip path matching Request.php L558-574/611-615. Transport Failures section correctly names ERROR_TRANSPORT_FAILURE=339009, getPrevious()/getRequest() usage, and the LogicException/NotImplementedException propagate-unchanged boundary, matching sendLive()/executeHTTPRequest() (L649-702) exactly. testing.md's Reusable test patterns entry for the overridable-seam pattern accurately names RecordingRequest's executeHTTPRequest()/setCannedResponse()/setExceptionToThrow()/getRecordedRequest() methods, verified against the actual RecordingRequest.php file. changelog.md's v7.9.0 WIP entry carries both feature lines verbatim and the 339009 Breaking Changes bullet with correct migration guidance. No gaps found; no Documentation-Forward items were flagged by Code-Review for this WP."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T15:25:13Z",
+          "note": "No documentation observations surfaced during this pass — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-23T15:25:13Z",
+  "last_updated": "2026-11-23T15:25:13Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-23T15:17:38Z",
+      "notes": [
+        "Live-in-simulation and transport-failure wrapping are implemented on Connectors_Request. WP-007's live-HTTP closed-port assertion (AC-04/AC-11, code 339009) depends on this WP's ERROR_TRANSPORT_FAILURE wrapping and the sendLive()/executeHTTPRequest() seam. constraints.md's Connectors section (owned by WP-003) already names 339009 — no further coordination needed from this WP."
+      ]
+    }
+  ]
+}
