@@ -1,6 +1,6 @@
 {
   "version": "2.0.0",
-  "last_updated": "2026-09-28T13:15:01Z",
+  "last_updated": "2026-12-02T08:39:33Z",
   "insights": [
     {
       "id": "bfb4b4c4-21dc-4b6c-9a71-9caa8a30e5e4",
@@ -85,7 +85,7 @@
       "repository_name": "paralizer",
       "origin_plan": "2026-09-28-workspace-index-files-rework-1",
       "title": "path-guard.ts's isLexicallyContained() permits equality with the root — wrong contract for delete-path guards",
-      "content": "`src/utils/path-guard.ts` exports `isLexicallyContained`, `bestEffortRealpath`, `resolveRootRealPath`, `escapesRootViaRealpath`, and `isDirectoryShaped`, extracted verbatim from the write-guard chain. When WP-005 hardened the repository-delete path (`deleteRepositoryGlobally()`), it deliberately imported only `resolveRootRealPath`/`escapesRootViaRealpath` and did NOT reuse `isLexicallyContained` — that function's contract permits the target path to equal the root itself (needed for the write-guard's own semantics), which is exactly wrong for a delete guard where \"resolves to the root itself\" must be rejected, not allowed. The pre-existing, stricter bespoke lexical check for the delete path was kept instead. Before reusing any function from `path-guard.ts` at a new call site, verify its exact boundary contract (equality-permitting vs. equality-rejecting) matches that call site's semantics — do not assume all \"containment\" checks in this module behave identically.",
+      "content": "`src/utils/path-guard.ts` exports `isLexicallyContained`, `bestEffortRealpath`, `resolveRootRealPath`, `escapesRootViaRealpath`, and `isDirectoryShaped`, extracted verbatim from the write-guard chain. When WP-005 (2026-09-28-workspace-index-files-rework-1) hardened the repository-delete path (`deleteRepositoryGlobally()`), it deliberately imported only `resolveRootRealPath`/`escapesRootViaRealpath` and did NOT reuse `isLexicallyContained` — that function's contract permits the target path to equal the root itself (needed for the write-guard's own semantics), which is exactly wrong for a delete guard where \"resolves to the root itself\" must be rejected, not allowed. The pre-existing, stricter bespoke lexical check for the delete path was kept instead. Before reusing any function from `path-guard.ts` at a new call site, verify its exact boundary contract (equality-permitting vs. equality-rejecting) matches that call site's semantics — do not assume all \"containment\" checks in this module behave identically. CONFIRMED PATTERN (2026-11-20, WP-001 of 2026-11-20-repository-workspace-sync-m2-files): the new `guardedFileTarget(root, relativePath)` composite helper correctly applies this lesson by explicitly rejecting `target === resolvedRoot` on top of `isLexicallyContained()`'s equality-permitting result, closing the gap for its write/delete use case.",
       "category": "architecture",
       "tags": [
         "path-guard",
@@ -96,7 +96,122 @@
       ],
       "source": "synthesis (WP-005, 2026-09-28-workspace-index-files-rework-1)",
       "created_at": "2026-09-28T13:15:01Z",
+      "updated_at": "2026-11-20T18:36:52Z",
+      "confidence": 0.85
+    },
+    {
+      "id": "18d6e176-e110-40f6-9d06-af20adf2bb02",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-11-20-repository-workspace-sync-m1-info",
+      "title": "CHANGELOG keeps a single bare \"Unreleased\" heading; package.json version does not track it",
+      "content": "This repository's CHANGELOG.md maintains one bare \"Unreleased\" heading with no version number until a release is actually cut — new entries during active development merge into that existing heading rather than opening a new dated/versioned section. Separately, package.json's version field has never tracked the CHANGELOG's release tags (confirmed via `git log -p` across multiple prior releases). A future agent adding a CHANGELOG entry or finishing a milestone should follow both conventions as-is rather than \"fixing\" them by adding a version header or bumping package.json — that would be a deviation from established practice, not a correction.",
+      "category": "workflow",
+      "tags": [
+        "changelog",
+        "release-engineering",
+        "versioning",
+        "convention"
+      ],
+      "source": "synthesis (release-engineering, WP-015)",
+      "created_at": "2026-11-20T17:38:12Z",
+      "confidence": 0.8
+    },
+    {
+      "id": "7d549adf-a6ac-4f2d-88cc-c80e5639c00c",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-11-20-repository-workspace-sync-m2-files",
+      "title": "RepositoryFileManager.removeStore() must independently validate repoId — other methods' existence guard cannot be assumed",
+      "content": "`src/models/repository/repository-file.manager.ts`'s `removeStore(repoId)` deliberately skips the `assertRepositoryExists()` guard that every other `RepositoryFileManager` method uses, because the deletion cascade (WP-010) may call it either before or after the repository record is removed. This made it the only method in the class building a filesystem path directly from an unsanitised `repoId`, and security audit found it vulnerable to path traversal (CWE-22/CWE-73) via a crafted repoId. It was remediated with `isValidKebabCase()` + `isLexicallyContained()` checks, kept silent-no-op on failure to preserve the class's \"no-op when absent\" contract. When adding or modifying any method in this manager that is deliberately exempt from the standard existence guard (because it must work regardless of record lifecycle ordering), it must independently sanitize any ID-derived path input rather than relying on the guard used elsewhere in the same class.",
+      "category": "security",
+      "tags": [
+        "path-traversal",
+        "repository-file-manager",
+        "security-audit",
+        "input-validation"
+      ],
+      "source": "WP-002 security-audit",
+      "created_at": "2026-11-20T21:51:47Z",
+      "confidence": 0.7
+    },
+    {
+      "id": "f368f6d7-82ef-4893-a1c4-ad55d3c14732",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-11-23-repository-workspace-sync-m2-files-rework-1",
+      "title": "Destination-creation path guards must mkdir before computing the realpath containment check",
+      "content": "`resolveRootRealPath()`/`bestEffortRealpath()` in `path-guard.ts` lexically falls back when the root does not yet exist, which disagreed with the destination's actual realpath resolution the very first time a repository's managed clone was created (root folder not yet on disk). Extracting `removeManagedClone()`'s destination guard into `guardedManagedFolderDestination()` and reusing it in `createManagedClone()` exposed this latent bug immediately, since `createManagedClone()` is the one call site where the root is guaranteed not to exist yet. Fixed via an `ensureRootExists` flag, used only by `createManagedClone()`, that creates the root directory before the guard computes its realpath comparison — verified by Developer, QA, and Reviewer independently (including an end-to-end clone through a symlinked `storageFolder`) as avoiding a TOCTOU gap, since the mkdir completes before any guard check runs rather than being interleaved with it. When extracting a shared path guard for reuse by a \"first write\" caller, always check whether the guard's realpath logic assumes the destination already exists.",
+      "category": "security",
+      "tags": [
+        "path-traversal",
+        "realpath",
+        "symlink",
+        "toctou",
+        "typescript",
+        "repository-sync"
+      ],
+      "source": "synthesis (WP-007)",
+      "created_at": "2026-11-23T11:07:56Z",
       "confidence": 0.75
+    },
+    {
+      "id": "e82f2caa-c69c-4a24-ac5b-8a787aeba185",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-11-27-milestone-2-project-stores-rework-1",
+      "title": "Store trust/unavailable refusals: throw typed orchestrator errors, let REST and CLI translate",
+      "content": "The store orchestrator throws StoreTrustRequiredError and StoreUnavailableError; REST maps them (e.g. unavailable store -> 409 on materialize/regenerate) and the CLI handles them in its storage commands, with no pre-check in the caller. Reason: only the orchestrator knows whether an edit is a real re-point of a store path (the trust gate), and a pre-check in REST or CLI duplicated that logic and drifted (unavailable stores previously returned an empty 200). Use UNAVAILABLE_STORE_STATUSES / isUnavailableStoreStatus as the single definition of unavailability, and new gates should follow the same typed-error pattern. Known leftover: moveToStore still hand-resolves locate plus the unavailable throw instead of using requireLocatedBackend.",
+      "category": "architecture",
+      "tags": [
+        "typescript",
+        "stores",
+        "orchestrator",
+        "rest",
+        "cli",
+        "error-handling"
+      ],
+      "source": "synthesis",
+      "created_at": "2026-11-27T14:16:09Z",
+      "confidence": 0.75
+    },
+    {
+      "id": "e30cb04e-acf1-4842-8c07-8c58fc30dc20",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-11-27-milestone-2-project-stores-rework-1",
+      "title": "CLI terminal safety: sanitise at the output sink (runStorageCommand), not per call site; known gaps remain",
+      "content": "runStorageCommand wraps the CLI output sink once with toTerminalSafe so store-derived strings (names, paths, marker text) cannot inject escape sequences. Other CLI groups are not yet covered: custom-files show and repo-files show still print file content raw. toTerminalSafe also leaves U+2028/U+2029 and bidi overrides (U+202E) unescaped, with no test pinning that intent and no note in constraints.md. When adding or touching a CLI command group, route it through the sanitising sink rather than escaping at individual print calls, and decide the Unicode line-separator/bidi question explicitly with a pinning test.",
+      "category": "security",
+      "tags": [
+        "typescript",
+        "cli",
+        "terminal",
+        "sanitisation",
+        "unicode"
+      ],
+      "source": "synthesis (WP-011)",
+      "created_at": "2026-11-27T14:16:12Z",
+      "confidence": 0.7
+    },
+    {
+      "id": "84a8f451-7644-4571-b735-cd86e5eec569",
+      "scope": "repository",
+      "repository_name": "paralizer",
+      "origin_plan": "2026-12-02-milestone-2-project-stores-rework-2",
+      "title": "CLI sink is now fail-closed: terminalSafeWriters() required in every deps-based group, stdoutIsTerminal is a required field",
+      "content": "Rework 2 closed the gaps listed in the Rework 1 sink entry: terminalSafeWriters() (src/cli/terminal-safe-io.ts) now wraps deps at the run*Command entry of every deps-based CLI group, and the escaped set was extended to U+2028/U+2029 and bidi overrides. writeContent is verbatim only when stdoutIsTerminal === false, so a missing flag means escaped. stdoutIsTerminal is a required field on the deps interfaces so unwired groups fail at compile time (same trick as required `locations` on FolderProjectStore, pinned by a @ts-expect-error test). Not covered: src/cli/docs.ts and the interactive TUI (menu.ts, setup.ts, terminal-ui.ts). New CLI groups must wrap deps at entry; known repetition is the per-group SafeDeps alias (candidate WithSafeWriters<T>).",
+      "category": "security",
+      "tags": [
+        "typescript",
+        "cli",
+        "terminal",
+        "sanitisation",
+        "unicode"
+      ],
+      "source": "synthesis",
+      "created_at": "2026-12-02T08:39:33Z",
+      "confidence": 0.8
     }
   ]
 }
