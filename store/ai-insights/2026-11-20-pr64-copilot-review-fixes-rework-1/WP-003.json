@@ -1,0 +1,172 @@
+{
+  "work_package_id": "WP-003",
+  "title": "File-lock test seam and fast-lock test adoption",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Add a test-only retry-policy seam to `withLock` (characterized first, since it is legacy code) so error-code concurrency tests no longer pay production lock backoff, then adopt the seam in the slow in-process and cross-process tests.\n\n**Scope:**\n- `mcp-server/src/storage/file-lock.ts`\n- `mcp-server/tests/storage/file-lock.test.ts` (new)\n- `mcp-server/tests/error-codes/fixtures/concurrent-allocation-worker.ts`\n- `mcp-server/tests/error-codes/fixtures/run-workers.ts`\n- `mcp-server/tests/error-codes/temporary-codes.test.ts`\n- `mcp-server/tests/error-codes/file-provider.test.ts`\n- `mcp-server/tests/error-codes/config-store.test.ts`\n\n**Deliverables:**\n- Characterization tests written first in `file-lock.test.ts`, pinning current `withLock` behaviour (callback result returned, lock released after a throw, two contending calls serialize, `ELOCKED` message format) before any production code changes.\n- `DEFAULT_LOCK_OPTIONS` exported as an `Object.freeze`d constant equal to today's private `LOCK_OPTIONS` (including nested `retries`), plus a module-level `activeLockOptions` initialised from it.\n- `__setLockRetryForTesting({ minTimeout, maxTimeout })` deriving `retries = Math.ceil(DEFAULT_LOCK_OPTIONS.stale / minTimeout)`, rejecting `minTimeout < 1` or `maxTimeout < minTimeout`.\n- `__resetLockOptionsForTesting()` restoring the defaults.\n- `ELOCKED` message updated to quote `activeLockOptions.retries.retries`; both new functions marked `@internal`/test-only in JSDoc.\n- `concurrent-allocation-worker.ts` accepts an optional leading `--fast-lock` flag that calls `__setLockRetryForTesting({ minTimeout: 5, maxTimeout: 25 })` before any work, with the usage comment updated.\n- `run-workers.ts` gains an optional `{ fastLock?: boolean }` parameter on `runWorker`/`runWorkers` that prepends the flag.\n- `temporary-codes.test.ts`, `file-provider.test.ts`, `config-store.test.ts` install the fast policy in `beforeEach`, reset it in `afterEach`, pass `fastLock: true` to cross-process tests, and have their raised per-test timeouts lowered or removed where a local run shows the default is now sufficient (cross-process tests keep an explicit timeout for process-spawn variance).\n\n**Estimated Complexity:** High\n\n**Rationale:** The seam is set from inside each process (an in-process setter; the worker calls it via a CLI flag) so no production environment variable is read, meaning a stray environment variable can never weaken production locking. `withLock` is legacy code with no dedicated test file today, so characterization tests are written first per the Decision Matrix in `mcp-server/AGENTS.md`.\n\n**Rejected Approaches:** An optional third `withLock` parameter was rejected because it would have to be threaded through every store API. An environment variable read by `file-lock.ts` was rejected because it becomes a production knob. `vi.useFakeTimers` was rejected because fake timers do not reach worker processes or `proper-lockfile`'s own internal timers.\n\n**Notes:** Not split further despite touching seven files: the fixtures, the three slow test files, and the new characterization test file all depend on the same seam existing first, and partial delivery (e.g. the seam without fixture adoption) would leave the synthesis follow-up this WP addresses — contested `withLock` costing ~350–850 ms per acquisition in tests (insight `271fefef-6868-4efc-bc7c-d96c23b69c1d`) — unresolved. Cross-process tests run real worker processes, so the in-process setter alone does not reach them without the fixture/flag change, which is why both ship together. No source or test outside this WP's scope depends on `LOCK_OPTIONS`'s private name.\n\n**Code Observations:** `file-lock.ts` L11–L18 confirmed as the sole definition site of `LOCK_OPTIONS`; `withLock` L31–L76 confirmed with no dedicated test file today, imported directly by `tests/tools/cancelled-status.test.ts` and `tests/integration/full-workflow.test.ts` (both out of this WP's scope — unaffected since defaults are unchanged) `[brief]`. Slow tests confirmed: `temporary-codes.test.ts` (parallel, timeout 30000; cross-process, 60000), `file-provider.test.ts` (parallel, 20000; cross-process, 60000), `config-store.test.ts` L244 (ten concurrent updates) `[brief]`. `run-workers.ts`'s `runWorker`/`runWorkers` signatures and the worker fixture's two modes (`file-provider`, `temporary-codes`) confirmed `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "withLock with default options behaves as before: all characterization tests (callback result, lock release on throw, serialization of contending calls, ELOCKED message) pass unchanged. (AC-03)",
+      "met": true
+    },
+    {
+      "criterion": "DEFAULT_LOCK_OPTIONS equals { stale: 10000, retries: { retries: 50, minTimeout: 200, maxTimeout: 1000 } } and is frozen. (AC-03)",
+      "met": true
+    },
+    {
+      "criterion": "__setLockRetryForTesting produces a retry window at least as long as the stale timeout, rejects minTimeout < 1 and maxTimeout < minTimeout, and __resetLockOptionsForTesting restores the exact defaults. (AC-04)",
+      "met": true
+    },
+    {
+      "criterion": "The error-code concurrency tests (in-process and cross-process) run under the fast lock policy and still assert unique, consecutive values. (AC-05)",
+      "met": true
+    },
+    {
+      "criterion": "The wall-clock duration of tests/error-codes/ is measured and reported before and after this WP's change. (AC-05)",
+      "met": true
+    },
+    {
+      "criterion": "afterEach resets the fast policy in every test file that installs it, and file-lock.test.ts asserts the reset actually restores the defaults.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:49:06Z",
+      "completed_at": "2026-11-20T18:55:39Z",
+      "duration_ms": 393000,
+      "summary": [
+        "Added a test-only withLock retry-policy seam: DEFAULT_LOCK_OPTIONS (frozen, including nested retries) plus a module-level activeLockOptions that withLock now reads, and __setLockRetryForTesting/__resetLockOptionsForTesting to swap it wholesale with validation (minTimeout>=1, maxTimeout>=minTimeout) and a derived retries count that always keeps the window at or above the stale timeout. Wrote characterization tests in the new tests/storage/file-lock.test.ts pinning withLock's existing behaviour (callback result, lock release on throw, serialization, ELOCKED message) before making any production change, plus tests for the new seam and its defaults. Gave concurrent-allocation-worker.ts an optional leading --fast-lock flag and run-workers.ts an optional { fastLock } option that prepends it, then adopted the seam (beforeEach/afterEach install/reset, fastLock:true on cross-process calls) in temporary-codes.test.ts, file-provider.test.ts, and config-store.test.ts, removing their raised per-test timeouts for the in-process tests and lowering the cross-process ones. Measured tests/error-codes wall-clock duration: 57.24s before, 1.75s after."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/file-lock.ts",
+          "mcp-server/tests/storage/file-lock.test.ts",
+          "mcp-server/tests/error-codes/fixtures/concurrent-allocation-worker.ts",
+          "mcp-server/tests/error-codes/fixtures/run-workers.ts",
+          "mcp-server/tests/error-codes/temporary-codes.test.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/tests/error-codes/config-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4610,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:55:39Z",
+          "note": "activeLockOptions is always replaced wholesale, never mutated in place, so DEFAULT_LOCK_OPTIONS and its nested retries object stay frozen without needing a defensive copy on read.",
+          "loc": "mcp-server/src/storage/file-lock.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:55:39Z",
+          "note": "The derived retry window is deliberately always at least as long as the stale timeout (~10s) regardless of minTimeout/maxTimeout, so a real ELOCKED-exhaustion wait would make the characterization test itself take ~10s. Stubbed proper-lockfile's lock() to reject with an ELOCKED-coded error immediately for that one test instead, isolating the assertion to withLock's own error-wrapping behaviour.",
+          "loc": "mcp-server/tests/storage/file-lock.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:55:39Z",
+          "note": "tests/error-codes wall-clock duration measured at 57.24s before the seam and 1.75s after (226 tests, 12 files unchanged in count); all raised in-process timeouts (20000/30000ms) were removed, cross-process timeouts lowered to 20000ms.",
+          "loc": "mcp-server/tests/error-codes"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:01:11Z",
+      "completed_at": "2026-11-20T19:01:57Z",
+      "duration_ms": 46000,
+      "summary": [
+        "Verified the file-lock test seam and fast-lock adoption. Build clean, full regression suite passes (167 files, 4614 tests, 0 failures). Reproduced the claimed speedup directly: tests/error-codes/ plus file-lock.test.ts run in 1.76s (13 files, 237 tests), matching the implementation's reported 1.75s post-change duration vs 57.24s before. All six AC verified: characterization tests pin withLock's pre-existing behavior unchanged; DEFAULT_LOCK_OPTIONS matches the documented defaults and is deep-frozen; __setLockRetryForTesting validates inputs and derives a window that always covers the stale timeout; the three error-codes test files adopt the seam with fastLock:true on cross-process calls; wall-clock improvement confirmed; and afterEach resets plus a dedicated restoration test are present in every adopting file."
+      ],
+      "metrics": {
+        "tests_passed": 4614,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:01:57Z",
+          "note": "No additional test observations beyond those logged incrementally during verification."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:04:31Z",
+      "completed_at": "2026-11-20T19:05:04Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Reviewed file-lock.ts, file-lock.test.ts, concurrent-allocation-worker.ts, run-workers.ts, and the three adopting test files (temporary-codes, file-provider, config-store). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Characterization-first discipline correctly followed for legacy withLock code. DEFAULT_LOCK_OPTIONS frozen, activeLockOptions swapped wholesale (never mutated), input validation on the test seam, retry window invariant (>= stale) preserved under the fast policy. All three adopting test files correctly install/reset in beforeEach/afterEach and pass fastLock:true to cross-process calls. Ran tests/storage/file-lock.test.ts + tests/error-codes/: 13 files, 237 tests pass in 1.82s, matching claimed speedup (57.24s -> 1.75s). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/file-lock.ts",
+          "mcp-server/tests/storage/file-lock.test.ts",
+          "mcp-server/tests/error-codes/fixtures/concurrent-allocation-worker.ts",
+          "mcp-server/tests/error-codes/fixtures/run-workers.ts",
+          "mcp-server/tests/error-codes/temporary-codes.test.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/tests/error-codes/config-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:05:04Z",
+          "note": "No blocking issues found. The seam design (in-process setter, no env var knob, characterization-first) is a strong template worth reusing for future slow-legacy-code test work — captured as a gold-nugget observation."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:07:47Z",
+      "completed_at": "2026-11-20T19:09:09Z",
+      "duration_ms": 82000,
+      "summary": [
+        "Documented the new withLock test-only fast-lock seam: added a \"Slow Lock-Contention Tests Use the withLock Fast-Lock Test Seam\" convention section (with Contents entry) to constraints-testing.md describing __setLockRetryForTesting/__resetLockOptionsForTesting and the cross-process fastLock flag; updated api-surface.md's withLock() entry with DEFAULT_LOCK_OPTIONS and the seam's behaviour/invariants; updated file-tree.md's file-lock.ts annotation and added the new file-lock.test.ts entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:09:09Z",
+          "note": "This was a genuine doc-gap: withLock's manifest entry previously said nothing about retry options, so the new test seam would have been undiscoverable from the manifest without this update."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:09:09Z",
+  "last_updated": "2026-11-20T19:09:09Z"
+}

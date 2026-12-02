@@ -1,0 +1,172 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Vitest coverage scope, worker warning suppression and exit gate",
+  "description": "**Plan Context:** Close the low-priority follow-ups of `2026-12-02-node-26-upgrade` (health-check edge-case tests, coverage scope, Vitest worker warning, command-reference docs, suite discoverability, superseded changelog line) without any production behaviour change.\n\n**Description:** Restrict the MCP server coverage report to production code, silence the Node 26 `localStorage` `ExperimentalWarning` in Vitest workers, document both in the MCP server manifest, and host the plan's exit gate.\n\n**Scope:**\n- `mcp-server/vitest.config.ts` (new `coverage` block and `test.execArgv`)\n- `vitest.config.ts` (root; changed only if the root suite shows the warning)\n- `mcp-server/docs/agents/project-manifest/constraints-testing.md`\n- `mcp-server/docs/agents/project-manifest/tech-stack.md` (`@vitest/coverage-v8` row)\n- Exit-gate runs across the work of WP-001, WP-002, WP-003 and WP-004\n\n**Deliverables:**\n- `coverage: { provider: 'v8', include: ['src/**', 'gui/**'] }` under `test` in `mcp-server/vitest.config.ts`, plus a targeted `coverage.exclude` for `gui/public/**` (with a one-line comment) only if browser scripts surface as uncovered noise.\n- Before/after counts of `localStorage` `ExperimentalWarning` lines for the `mcp-server` suite and the root suite.\n- `test.execArgv: ['--no-experimental-webstorage']` in `mcp-server/vitest.config.ts`, and the same key in `vitest.config.ts` only if the root run printed the warning. If `execArgv` has no effect or crashes a worker, the key is removed and the `NODE_OPTIONS` workaround is documented in `constraints-testing.md` instead, with the reason in the implementation notes.\n- `constraints-testing.md` and `tech-stack.md` updated to state the coverage scope and the warning handling as actually implemented.\n- A recorded exit-gate baseline and the gate results (see ACs).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** An explicit include list states what is production code once, whereas an exclude list needs a new entry per non-production directory. `gui/` holds server modules (`api*.ts`, `server.ts`, `route-guards.ts`) that the suite exercises and that belong in the report. `test.execArgv` is documented Vitest config that applies to every launcher (npm, `npx vitest`, IDE runners).\n\n**Rejected Approaches:** `coverage.include: ['src/**']` only (the synthesis wording) — would drop the `gui/` server modules. `coverage.exclude: ['tests/**']` — needs a new entry for every new non-production directory. `NODE_OPTIONS` in the `test` npm scripts — covers only that script and is a shell-syntax problem on Windows; a docs-only note is the fallback only if `execArgv` has no effect. Applying `execArgv` to both configs unconditionally — an option that does nothing is noise. A shared base Vitest config — rejected in the earlier plan: different `include`, `setupFiles` and server settings, and Vitest 5 no longer walks parent configs.\n\n**Notes:**\n- Exit gate covers the work of WP-001, WP-002, WP-003 and WP-004 (named here for the Dependency Sequencer so it runs after them). It is hosted on this WP because it is the last WP that changes code or configuration; WP-002, WP-003 and WP-004 are documentation-only.\n- The baseline must be taken at the run's base commit, not when this WP starts, so regressions caused by other WPs are not absorbed into it.\n- The orchestrator pytest invocation is not spelled out in the plan beyond \"through `orchestrator/.venv`\"; use the interpreter path that the orchestrator's commands documentation gives. The plan's earlier figures (root 606, `mcp-server` 5167 tests) are only reference points.\n- `test.execArgv` support in the default Vitest 5 pool is unverified (the docs do not name the supported pools), which is why the fallback exists.\n- Within this WP, the warning counts are taken before and after the `execArgv` change on the same config, after the coverage block is added.\n\n**Code Observations:**\n- `mcp-server/vitest.config.ts` holds `server.host`, `test.globals`, `test.testTimeout: 10000`, `test.setupFiles: ['./tests/gui/setup-gui-globals.ts']`; no `coverage` block, no `execArgv`. [brief]\n- `mcp-server/package.json` L20: `\"test:coverage\": \"vitest run --coverage\"`; `@vitest/coverage-v8` and `vitest` `^5.1.2`, `vite` `^8.4.1`. [brief]\n- `mcp-server/coverage/coverage-final.json` currently lists `tests/error-codes/...` keys alongside `src/` and `gui/`; the directory is git-ignored. [brief]\n- No coverage thresholds configured, so the include change cannot fail a run through a threshold. [brief]\n- Root `vitest.config.ts`: `globals: true`, `include: ['scripts/tests/**/*.test.{js,ts}']`, `environment: 'node'`. [brief]\n- `mcp-server/tests/gui/setup-gui-globals.ts` L95–L96 installs the `localStorage` stub through `Object.defineProperty` because the global is getter-only on Node 26. [brief]\n- `constraints-testing.md` already documents the `localStorage` getter-only fix; `tech-stack.md` L32–L37 holds the `@vitest/coverage-v8`, `vite`, `vitest` rows. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "After `npm run test:coverage` in `mcp-server/`, `mcp-server/coverage/coverage-final.json` has no key containing `/tests/` and still has keys under `src/` and `gui/`; the run writes only to `mcp-server/coverage/` and nothing under it is edited or committed.",
+      "met": true
+    },
+    {
+      "criterion": "`mcp-server/vitest.config.ts` contains an explicit `coverage.include` of `['src/**', 'gui/**']`, with no coverage thresholds added.",
+      "met": true
+    },
+    {
+      "criterion": "The before and after counts of `localStorage` `ExperimentalWarning` lines for the `mcp-server` suite and the root suite are recorded in the implementation notes. A full `mcp-server` test run and a full root test run print zero `localStorage` `ExperimentalWarning` lines, and the pass counts of each suite are unchanged by the `execArgv` change (counts taken before and after on the same tree) — or, where `execArgv` proves ineffective, the key is removed, `constraints-testing.md` documents the `NODE_OPTIONS` workaround, and the implementation notes say why.",
+      "met": true
+    },
+    {
+      "criterion": "The root `vitest.config.ts` carries `execArgv` only if the root run printed the warning before the change.",
+      "met": true
+    },
+    {
+      "criterion": "`mcp-server/docs/agents/project-manifest/constraints-testing.md` states the coverage scope and the warning handling as implemented, and the `@vitest/coverage-v8` row of `mcp-server/docs/agents/project-manifest/tech-stack.md` states the coverage scope.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate over the work of WP-001, WP-002, WP-003 and WP-004: no new failures against a recorded baseline. The baseline is the result of the same commands at the run's base commit, taken in a temporary git worktree (e.g. the merge-base with the base branch) with dependencies installed there. The commands are: root `npm test`; in `mcp-server/`, `npm run build`, `npm test` and `npm run test:coverage`; `node scripts/build-personas.js --check` (0 errors); `node scripts/validate-workflow-manifest.js`; and the orchestrator pytest suite run through `orchestrator/.venv`. Failures present in both baseline and final runs are out of scope; the baseline and final results are recorded in the implementation notes.",
+      "met": true
+    },
+    {
+      "criterion": "The gate commands run after the changes of WP-001, WP-002, WP-003 and WP-004 are in place, so cross-WP regressions are caught.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-02T14:33:45Z",
+      "completed_at": "2026-12-02T14:36:53Z",
+      "duration_ms": 188000,
+      "summary": [
+        "Added coverage block (v8, include src/** and gui/**, exclude gui/public/**) and test.execArgv to mcp-server/vitest.config.ts; coverage-final.json now has 0 /tests/ keys, 93 src, 25 gui keys.",
+        "Warning counts: localStorage ExperimentalWarning lines were 0 before and 0 after in both the mcp-server suite and the root suite, so the root config was left unchanged. The mcp-server execArgv is a guard: it crashed no worker and pass counts stayed at 5167, but its effect cannot be demonstrated since the warning never appeared.",
+        "Exit gate. Baseline (HEAD 6babf88b, temporary worktree, npm ci): root 568 passed/9 skipped, mcp build exit 0, mcp 5167 passed, coverage run passed, build-personas --check 0 errors, validate-workflow-manifest OK. Final: root 610 passed, mcp build exit 0, mcp 5167 passed, coverage run 5167 passed, personas 0 errors, manifest OK, orchestrator pytest 1187 passed/8 skipped (orchestrator has no changes against HEAD, so it was run once). No new failures.",
+        "Documented coverage scope and warning handling (with NODE_OPTIONS fallback) in constraints-testing.md and the coverage-v8 row of tech-stack.md. Temporary worktree removed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/vitest.config.ts",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md",
+          "mcp-server/docs/agents/project-manifest/tech-stack.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-02T14:36:53Z",
+          "note": "mcp-server/vitest.config.ts: execArgv kept as a guard although the warning never appeared (0 before/after in both suites); root config intentionally untouched. gui/public/** excluded because all browser scripts reported 0%.",
+          "loc": "mcp-server/vitest.config.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-02T14:37:00Z",
+      "completed_at": "2026-12-02T14:37:30Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Re-ran mcp-server test:coverage on Node 26.12.1: exit 0, 5167 passed, 0 localStorage ExperimentalWarning lines, coverage-final.json has 106 keys (93 src, 25 gui, 0 /tests/).",
+        "Root npm test: 610 passed. Config contains explicit coverage.include, no thresholds, no root execArgv; docs (constraints-testing.md, tech-stack.md) match the implementation.",
+        "Not independently re-run: baseline worktree, orchestrator pytest, build-personas and manifest validation (relied on the Developer's recorded results)."
+      ],
+      "metrics": {
+        "tests_passed": 5777,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-02T14:37:30Z",
+          "note": "The execArgv guard cannot be shown to suppress the warning because the warning never appears in either suite; its effect is unverifiable, only that it crashes no worker.",
+          "loc": "mcp-server/vitest.config.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-02T14:37:36Z",
+      "completed_at": "2026-12-02T14:37:49Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed 3 files (vitest.config.ts, constraints-testing.md, tech-stack.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "Config is minimal, commented and matches the WP rationale (explicit include allow-list, single targeted exclude, no thresholds, root config untouched). Docs match the implementation, including the NODE_OPTIONS fallback."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-02T14:37:49Z",
+          "note": "execArgv guard is unverifiable because the warning never appeared; revisit on the next Node/Vitest bump."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-02T14:37:55Z",
+      "completed_at": "2026-12-02T14:38:01Z",
+      "duration_ms": 6000,
+      "summary": [
+        "Verified constraints-testing.md (coverage scope, web-storage warning handling with NODE_OPTIONS fallback) and the tech-stack.md coverage-v8 row against mcp-server/vitest.config.ts; they match the implementation. No further edits needed; no reviewer documentation-forward items."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T14:38:01Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-02T14:38:01Z",
+  "last_updated": "2026-12-02T14:38:01Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-02T14:36:53Z",
+      "notes": [
+        "Warning was never observed before the change, so the execArgv effect is unverifiable; QA may confirm with a Node 26 worker that touches localStorage. Orchestrator pytest was run once since no orchestrator files differ from HEAD."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-02T14:37:30Z",
+      "notes": [
+        "QA PASS. Coverage scope, execArgv guard (no worker crash), docs and test counts (root 610, mcp-server 5167) verified. Orchestrator pytest and baseline worktree results taken from the Developer's notes."
+      ]
+    }
+  ]
+}

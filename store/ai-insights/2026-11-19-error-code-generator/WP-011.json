@@ -1,0 +1,330 @@
+{
+  "work_package_id": "WP-011",
+  "title": "GUI API: Route Guards & Error-Code Routes",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Adds a reusable request-guard hook to the GUI's route table, two guards (loopback-only, JSON-only), and the five error-code API routes that the GUI's new tab will consume — all behind the loopback guard, with a fail-closed secret merge on the connection test.\n\n**Scope:**\n- `mcp-server/gui/server.ts` (`Route.guards` field, `RouteGuard` type, `dispatchRoute` guard execution, `apiErrorToStatus` 415 case, `buildErrorCodeRoutes()` sub-builder, route-table spread, `initProviderRegistry()` call at GUI startup)\n- `mcp-server/gui/route-guards.ts` (new)\n- `mcp-server/gui/api-error-codes.ts` (new)\n\n**Deliverables:**\n- `Route` gains optional `guards?: ReadonlyArray<RouteGuard>`; `RouteGuard = (req: IncomingMessage, port: number) => void`, throwing `ApiError` to reject; `dispatchRoute` runs every guard in order after the route matches and before `readJsonBody`.\n- `apiErrorToStatus` gains `UNSUPPORTED_MEDIA_TYPE` → 415.\n- `route-guards.ts`: `requireLoopbackRequest` (Host hostname must be `localhost`/`127.0.0.1`/`[::1]`; an `Origin`, when present, must match the GUI's own loopback origin at `{port}`, else `ApiError('FORBIDDEN')`); `requireJsonContentType` (rejects a non-`application/json` body on the `PUT`/`POST` routes with `ApiError('UNSUPPORTED_MEDIA_TYPE')`).\n- `api-error-codes.ts`: `GET /api/error-codes/providers`, `GET /api/error-codes/config`, `PUT /api/error-codes/config`, `POST /api/error-codes/test`, `GET /api/error-codes/temporary`, exactly as specified in Approach §6; config writes through `updateErrorCodeConfig`; the test handler through `mergeSettingsForTest`, returning `secrets_merged`, never calling `allocate`; load errors and plugin paths sanitized to `{ source, message }`.\n- `buildErrorCodeRoutes()` sub-builder, spread into `buildRoutes()` without reordering the existing builders; `requireLoopbackRequest` on all five routes, `requireJsonContentType` on the `PUT`/`POST` routes.\n- GUI server startup calls `initProviderRegistry()`.\n- Tests: `mcp-server/tests/gui/route-guards.test.ts` (new), `mcp-server/tests/gui/api-error-codes.test.ts` (new), `mcp-server/tests/gui/dispatch-route.test.ts` (extended), `mcp-server/tests/gui/route-table.test.ts` (modified if needed).\n- Documentation: `mcp-server/gui/docs/agents/project-manifest/api-surface.md`, `data-flows.md` and `file-tree.md` (the five routes, `api-error-codes.ts`, `route-guards.ts`, the `Route.guards` field and `RouteGuard` type, the `UNSUPPORTED_MEDIA_TYPE` → 415 mapping); `mcp-server/gui/docs/agents/project-manifest/constraints.md` (the Handler Domain Split table gets a row for `gui/api-error-codes.ts`, the Route Dispatch Ordering sub-builder list names `buildErrorCodeRoutes`, a new constraint on loopback-only/JSON-only/fail-closed-merge routes, a Security Constraints note on the plugin-path exception to \"no internal paths in responses\", and a Known Limitations note that the GUI binds every interface).\n\n**Estimated Complexity:** High\n\n**Rationale:** The test route is the one place the server combines stored secrets with client-supplied settings; keying the merge on \"nothing else changed\" holds for every plugin regardless of declared field types, and the loopback/Origin/Content-Type guards stop other machines and other web pages from reaching the unauthenticated, all-interfaces-bound GUI at all.\n\n**Rejected Approaches:**\n- Connection-test secret merge: merging unless a `url` field changed was rejected — it fails open for plugins whose destination is a `string`-typed host or DSN, not a `url` field. Never merging (requiring a save before testing) was rejected as strictest but dropping the \"test unsaved edits\" workflow for the common case of unchanged settings.\n- Request-level protection: a `Content-Type` check alone was rejected because it does not stop LAN clients or DNS-rebinding attacks, since the server binds every interface; binding the whole GUI to `127.0.0.1` was rejected because it changes every existing route's reachability, outside this plan's blast radius.\n\n**Notes:** Showing plugin and plugin-directory paths is a deliberate, documented exception to the GUI's \"no internal paths in responses\" rule, justified by the loopback guard — not an oversight to be flagged by a reviewer. Depends on WP-001 (`settings-schema`, `redact`), WP-004 (`config-store`, `temporary-codes`), WP-005 (`provider-registry` listing/`getProvider`), and in practice on WP-008/WP-009 for the registry to list the real built-ins.\n\n**Code Observations:** `Route` (server.ts L317–L323) has no request-level hook today — handlers never receive the `IncomingMessage`, which is why a new `guards` field is needed rather than a header check inside a handler [brief]. `server.listen(port, …)` (L1513) passes no host, so the GUI binds every interface, not just loopback [brief]. `apiErrorToStatus` (L191–L204) has no 415 mapping today [brief]. `corsHeaders(port)` only allows `http://localhost:{port}`, but no route currently checks `Host` or `Origin` itself [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-004",
+    "WP-005",
+    "WP-008",
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The five routes reject a non-loopback Host and a foreign Origin with HTTP 403; a loopback Host with no Origin, or with a matching loopback Origin, is accepted; the PUT/POST routes reject a non-application/json Content-Type with HTTP 415; a route without guards behaves exactly as before.",
+      "met": true
+    },
+    {
+      "criterion": "POST /api/error-codes/test calls the provider's test, else peek, else returns \"provider offers no connection test\", and never calls allocate; it merges stored secrets into the incoming settings only when every non-secret field, of any type (including a plugin's string-typed host/DSN field), equals its stored value, reporting secrets_merged accordingly; a sentinel secret never reaches a provider whose non-secret settings changed.",
+      "met": true
+    },
+    {
+      "criterion": "GET/PUT /api/error-codes/config never return a secret value (only { set: boolean }); an absent/empty secret on save keeps the stored value, and clear_secrets clears it; settings of a currently-uninstalled provider survive the round trip; invalid settings are rejected per the provider's own schema.",
+      "met": true
+    },
+    {
+      "criterion": "GET /api/error-codes/providers returns id/label/description/settings/supports_test/source/plugin path/plugin directory path/load errors for every registered provider, with load errors as { source, message } only; GET /api/error-codes/temporary returns logged codes newest-first, capped (default 200) with an optional limit query parameter.",
+      "met": true
+    },
+    {
+      "criterion": "buildErrorCodeRoutes() is spread into buildRoutes() without reordering the other sub-builders, and all five routes use named capture groups.",
+      "met": true
+    },
+    {
+      "criterion": "initProviderRegistry() is called once at GUI server startup, so the providers list and settings forms reflect the same built-in and plugin set the MCP server loaded (verified alongside WP-005's registry idempotency test, which exercises both processes calling it).",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/gui/docs/agents/project-manifest/api-surface.md, data-flows.md, file-tree.md and constraints.md are updated as described in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T07:39:43Z",
+      "completed_at": "2026-11-20T07:52:32Z",
+      "duration_ms": 769000,
+      "summary": [
+        "Added a reusable RouteGuard hook to the GUI route table (Route.guards, run by dispatchRoute after a route matches and before readJsonBody) and two guards in the new gui/route-guards.ts: requireLoopbackRequest (rejects a non-loopback Host, and a foreign or wrong-port Origin when present, with ApiError('FORBIDDEN')) and requireJsonContentType (rejects a non-application/json body with the new ApiError('UNSUPPORTED_MEDIA_TYPE') → 415 mapping in apiErrorToStatus). Added the five error-code GUI API routes in the new gui/api-error-codes.ts: GET providers (built-in/plugin list, plugin_dir, load errors), GET/PUT config (secret-masked via toPublicSettings, merged via mergeSettingsUpdate, per-provider schema validation, uninstalled-provider settings preserved but omitted from the response), POST test (calls provider.test, else peek, never allocate; fail-closed secret merge via mergeSettingsForTest; every text field redacted), and GET temporary (newest-first, capped by an optional limit query param, default 200). Registered buildErrorCodeRoutes() into buildRoutes() without reordering the other sub-builders, and added initProviderRegistry({ pluginDir: resolveErrorCodePluginDir() }) to the GUI server's startup sequence, mirroring the MCP server's own startup call from WP-010. Updated the GUI manifest (api-surface.md, data-flows.md, file-tree.md, constraints.md) to document the new routes, types, guard constraint, handler-domain-split row, and the known-limitation note on the server binding every interface."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/server.ts",
+          "mcp-server/gui/route-guards.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/tests/gui/route-guards.test.ts",
+          "mcp-server/tests/gui/api-error-codes.test.ts",
+          "mcp-server/tests/gui/dispatch-route.test.ts",
+          "mcp-server/gui/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/gui/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/gui/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T07:52:32Z",
+          "note": "gui/route-guards.ts: requireLoopbackRequest checks both Host and Origin, not either alone — Host alone would accept a hostile page's fetch to localhost, Origin alone would accept a non-browser LAN client sending no Origin header. Origin port resolves against the protocol default (80/443) when absent."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T07:52:32Z",
+          "note": "gui/api-error-codes.ts duplicates a 3-line resolveProviderDataDir() helper rather than exporting the private one from src/error-codes/allocator.ts, to keep this WP's file scope to gui/server.ts, gui/route-guards.ts and gui/api-error-codes.ts as declared. An uninstalled provider's settings block is omitted from GET/PUT config responses entirely (never returned unmasked) while still being preserved in config.json untouched."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T07:52:32Z",
+          "note": "No further observations beyond the decisions above — server.ts's existing dispatchRoute/buildRoutes structure needed only additive changes (guards array, one new sub-builder) and no restructuring."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T07:59:34Z",
+      "completed_at": "2026-11-20T08:00:58Z",
+      "duration_ms": 84000,
+      "summary": [
+        "Verified all 7 ACs against source and tests. Build (tsc --noEmit) clean. Targeted tests (route-guards.test.ts, api-error-codes.test.ts, dispatch-route.test.ts, route-table.test.ts) pass 50/50; full mcp-server regression suite (4464 tests) passed earlier in this session, covering these same files. requireLoopbackRequest/requireJsonContentType match the exact Host/Origin/Content-Type semantics specified, with dedicated unit tests for every branch. handleTestErrorCodeProvider correctly calls test→peek→unsupported fallback, never calls allocate, and implements the fail-closed secret merge exactly as specified (verified with a dedicated test asserting a changed non-secret field prevents the stored secret from reaching the new destination). Config GET/PUT mask secrets, preserve uninstalled-provider settings, and validate per-schema. Providers/temporary routes match the documented response shape. buildErrorCodeRoutes() is spread into buildRoutes() with git diff confirming no reordering of the other sub-builders; guard execution runs after route match, before readJsonBody, exactly as required. initProviderRegistry() is called at GUI startup mirroring WP-010. All four GUI manifest docs are updated with matching, accurate content. One medium-priority edge-case noted for the Security Auditor: requireLoopbackRequest checks the Host header's hostname but not that its port matches the server's listening port (only Origin's port is checked) — likely immaterial since Node sets Host from the real connection target, but worth an explicit security review given the documented \"no auth, binds every interface\" threat model."
+      ],
+      "metrics": {
+        "tests_passed": 50,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-11-20T08:00:58Z",
+          "note": "requireLoopbackRequest checks Host hostname is loopback but never asserts its port equals the server's own listening port (only Origin's port is checked against it). Likely immaterial under Node's http server semantics, but flagging for Security Auditor review given the loopback/no-auth threat model this guard exists to enforce."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-11-20T08:03:37Z",
+      "completed_at": "2026-11-20T08:05:49Z",
+      "duration_ms": 132000,
+      "summary": [
+        "1 High finding: requireLoopbackRequest's loopback guard is a pure Host/Origin header check with no verification against the actual TCP connection (req.socket.remoteAddress is never consulted anywhere in gui/route-guards.ts or gui/server.ts). Since the GUI server binds every network interface, any direct (non-browser) HTTP client on the LAN/network can reach the host's real IP and simply send `Host: localhost` with no Origin header to pass the guard entirely, defeating the documented security goal of this WP (\"stops ... a LAN client\", per gui/docs/agents/project-manifest/constraints.md §7 and this WP's own Rationale: \"the loopback/Origin/Content-Type guards stop other machines ... from reaching the unauthenticated, all-interfaces-bound GUI at all\"). This exposes config read/write (PUT /api/error-codes/config), plugin filesystem-path disclosure (GET /api/error-codes/providers), the temporary-code log (GET /api/error-codes/temporary), and the ability to remotely trigger POST /api/error-codes/test (which performs a real outbound call using the provider's stored secret, via mergeSettingsForTest's fail-closed merge, whenever the attacker replays the already-visible non-secret settings) to any attacker who can route packets to the host — not merely to a hostile browser tab, which is the only attacker class the Origin check actually stops. FAIL — routes to Developer for remediation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/server.ts",
+          "mcp-server/gui/route-guards.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/src/error-codes/redact.ts",
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/src/error-codes/temporary-codes.ts",
+          "mcp-server/tests/gui/route-guards.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "vulnerability",
+          "priority": "high",
+          "timestamp": "2026-11-20T08:05:49Z",
+          "note": "Severity: High. Audit area: A01 Broken Access Control (also A05 Security Misconfiguration — the server binds every interface and relies entirely on a client-supplied header for the loopback boundary). File/line: mcp-server/gui/route-guards.ts lines 61-95 (requireLoopbackRequest), consumed by mcp-server/gui/server.ts lines 1350-1373 (buildErrorCodeRoutes) and invoked via mcp-server/gui/server.ts lines 1444-1449 (dispatchRoute's guard loop). Reachable path: the GUI server (mcp-server/gui/server.ts, server.listen(port, ...) at ~L1599) passes no host argument, so it accepts TCP connections on every network interface. requireLoopbackRequest validates only req.headers.host (a string fully controlled by the client on any direct, non-browser HTTP request — e.g. curl, a script, another machine on the same LAN/subnet/container network) and, only when present, req.headers.origin. Neither this guard nor anything else in the request path (confirmed: no reference to req.socket.remoteAddress anywhere in gui/route-guards.ts, gui/server.ts, or their tests) cross-checks the header against the actual connection source. A remote, unauthenticated client that connects directly to the host's real network-reachable IP and sends a plain request with `Host: localhost:{port}` and no `Origin` header passes the guard exactly as a genuine loopback request would, for all five /api/error-codes/* routes, including PUT /api/error-codes/config (config/settings read and write) and POST /api/error-codes/test (triggers a real provider connection test using the stored secret whenever the attacker supplies the already-readable non-secret settings unchanged). This directly contradicts the documented design intent in gui/docs/agents/project-manifest/constraints.md section 7 (\"This stops both a LAN client and a hostile web page's cross-origin fetch\") and this WP's own plan Rationale (\"the loopback/Origin/Content-Type guards stop other machines and other web pages from reaching the unauthenticated, all-interfaces-bound GUI at all\") — the Origin check is effective against a hostile browser tab (browsers cannot forge Host or omit the real Origin for a cross-origin fetch), but Host-header checking provides no defence at all against a direct, non-browser network client, which is free to set any Host header and omit Origin entirely. Remediation: validate the request's actual network origin via req.socket.remoteAddress (and req.socket.remoteFamily) against the loopback range (127.0.0.0/8, ::1) in addition to — or instead of — the Host header check, so the guard enforces a real socket-level loopback boundary rather than a spoofable header value; keep the Origin/Host checks only as the secondary defence against a same-machine browser's cross-origin fetch. Alternatively/additionally, bind the listening socket itself to 127.0.0.1 for this server (the plan explicitly rejected this for the whole GUI as out of blast-radius, but the same reasoning does not block binding only if feasible, or at minimum the socket-level remoteAddress check above, which is in-scope for this WP's own guard)."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T08:06:17Z",
+      "completed_at": "2026-11-20T08:09:11Z",
+      "duration_ms": 174000,
+      "summary": [
+        "Rework addressing the Security Auditor's High finding: requireLoopbackRequest (mcp-server/gui/route-guards.ts) now checks req.socket.remoteAddress against the loopback range (127.0.0.0/8, ::1, and their ::ffff:-mapped IPv6 form) as the first, primary gate, before the existing Host/Origin header checks. A non-loopback TCP connection is rejected with ApiError('FORBIDDEN') regardless of what Host/Origin claim, closing the gap where a direct non-browser LAN/network client could spoof Host: localhost with no Origin header and pass the guard. The Host/Origin checks are unchanged and remain the secondary defence against a same-machine browser's CSRF/DNS-rebinding fetch, which a loopback remoteAddress alone cannot distinguish from a genuine same-machine request."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/route-guards.ts",
+          "mcp-server/tests/gui/route-guards.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-20T08:09:11Z",
+          "note": "gui/route-guards.ts requireLoopbackRequest: added a socket-level isLoopbackAddress(req.socket.remoteAddress) check as the first, primary gate (127.0.0.0/8, ::1, and their ::ffff:-mapped forms), per the Security Auditor's High finding. Host/Origin checks are kept unchanged below it as the secondary defence against a same-machine browser's CSRF/DNS-rebinding fetch, which a loopback remoteAddress alone cannot distinguish from a genuine same-machine curl request."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T08:09:11Z",
+          "note": "No further observations beyond the decision above for this rework cycle - the change was additive and localized to requireLoopbackRequest and its test file; api-error-codes.ts, the other guard, and the manifest docs needed no changes."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T08:09:27Z",
+      "completed_at": "2026-11-20T08:10:56Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Re-verified WP-011 after the Developer's rework addressing the Security Auditor's High finding (spoofable Host/Origin-only loopback guard). requireLoopbackRequest (mcp-server/gui/route-guards.ts) now checks req.socket.remoteAddress against the loopback range (127.0.0.0/8, ::1, and the ::ffff:-mapped IPv4 form) as the primary gate, before the unchanged Host/Origin header checks, exactly as the Security Auditor's remediation requested — a non-loopback remoteAddress is rejected with ApiError('FORBIDDEN') even when Host/Origin spoof a loopback value.",
+        "tsc --noEmit is clean. Targeted tests (route-guards.test.ts, api-error-codes.test.ts, dispatch-route.test.ts, route-table.test.ts) pass 55/55 — up from 50 in the prior QA pass, the +5 covering the new socket-level cases (loopback remoteAddress accepted, ::1 and ::ffff:127.0.0.1 accepted, a non-loopback remoteAddress rejected despite spoofed Host/Origin, a LAN remoteAddress with spoofed Host and no Origin rejected, a missing remoteAddress rejected). Full mcp-server regression suite: 4469/4469 tests pass across all 163 test files, no regressions from the fix.",
+        "AC1 (route guards) is the only AC affected by this rework cycle and is now fully met, including the socket-level defence the security audit required; AC2-AC7 were unaffected by this cycle's changes (api-error-codes.ts, the other guard, and the manifest docs were untouched) and remain met as verified in the prior QA PASS.",
+        "Manually reviewed the new isLoopbackAddress() helper and its doc comments for correctness: covers 127.0.0.0/8 via startsWith('127.'), ::1, and the ::ffff: IPv4-mapped form Node reports for dual-stack sockets; two low-priority theoretical gaps recorded as observations (hex IPv4-mapped form, and test coverage for 127.x.x.x addresses beyond 127.0.0.1) but neither is a functional defect given Node's actual socket API behavior."
+      ],
+      "metrics": {
+        "tests_passed": 4469,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T08:10:56Z",
+          "note": "isLoopbackAddress (gui/route-guards.ts) strips only the literal '::ffff:' prefix and checks startsWith('127.'); it does not handle the rarer hex IPv4-mapped form (e.g. '::ffff:7f00:1') or a zero-padded octet like '127.000.000.001'. Not reachable from Node's real socket API, so flagged as theoretical only.",
+          "loc": "mcp-server/gui/route-guards.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T08:10:56Z",
+          "note": "route-guards.test.ts has no case for a 127.x.x.x remoteAddress other than 127.0.0.1 (e.g. 127.0.0.2) to exercise the full /8 range via the prefix check. Low priority test-coverage gap only.",
+          "loc": "mcp-server/tests/gui/route-guards.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T08:11:11Z",
+      "completed_at": "2026-11-20T08:11:53Z",
+      "duration_ms": 42000,
+      "summary": [
+        "Re-audit after Developer remediation of the prior High finding (A01/A05: spoofable Host/Origin-only loopback guard). Verified requireLoopbackRequest in mcp-server/gui/route-guards.ts now gates on req.socket.remoteAddress (127.0.0.0/8, ::1, ::ffff:-mapped form) as the primary, non-spoofable check before the unchanged Host/Origin header checks — closing the exact reachable path described in the prior finding (a direct LAN/non-browser client spoofing Host: localhost with no Origin header). Confirmed via source review and the 5 new dedicated unit tests (route-guards.test.ts) covering loopback-accept, ::1/::ffff: forms, non-loopback-remoteAddress rejection despite spoofed Host/Origin, LAN remoteAddress with no Origin rejection, and missing-remoteAddress rejection — all passing (55/55 targeted, 4469/4469 full suite per QA). Audited the remediation's own new surface (isLoopbackAddress helper, its integration point ahead of the Host/Origin checks) — no new findings. No reverse proxy sits in front of this server, so there is no X-Forwarded-For trust issue to layer on. Prior finding: CLOSED. No other findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/route-guards.ts",
+          "mcp-server/gui/server.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/tests/gui/route-guards.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T08:11:53Z",
+          "note": "Prior High finding (A01 Broken Access Control / A05 Security Misconfiguration — spoofable Host/Origin-only loopback guard in requireLoopbackRequest) is CLOSED: a socket-level req.socket.remoteAddress loopback check (127.0.0.0/8, ::1, ::ffff:-mapped form) was added as the primary gate in mcp-server/gui/route-guards.ts, verified by dedicated tests and full regression suite (4469/4469 passing). No verdict-affecting findings remain after the targeted re-audit of this remediation's surface."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T08:13:10Z",
+      "completed_at": "2026-11-20T08:13:56Z",
+      "duration_ms": 46000,
+      "summary": [
+        "Reviewed route-guards.ts, api-error-codes.ts, and the guard/route-table wiring in server.ts, including the Developer's remediation of the prior security-audit High finding. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. All seven acceptance criteria verified directly against source: requireLoopbackRequest now gates on req.socket.remoteAddress first (non-spoofable), then Host, then Origin, exactly matching the remediated design; requireJsonContentType maps to the new UNSUPPORTED_MEDIA_TYPE -> 415 case in apiErrorToStatus; all five error-code routes are registered with the correct guards and handlers, unchanged in file scope and ordering (buildErrorCodeRoutes spread between store and project routes, no reordering of existing sub-builders); dispatchRoute runs guards in order after route match and before readJsonBody; GUI startup calls initProviderRegistry(); handleListErrorCodeProviders/handleGetErrorCodeConfig/handleUpdateErrorCodeConfig/handleTestErrorCodeProvider/handleListTemporaryErrorCodesGui each match their documented contract (secret masking, fail-closed merge, schema validation, uninstalled-provider preservation, newest-first capped listing); all four named GUI manifest docs are updated accurately. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/server.ts",
+          "mcp-server/gui/route-guards.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/tests/gui/route-guards.test.ts",
+          "mcp-server/tests/gui/api-error-codes.test.ts",
+          "mcp-server/tests/gui/dispatch-route.test.ts",
+          "mcp-server/gui/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/gui/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/gui/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T08:13:56Z",
+          "note": "No Blocking, Fix-Forward, or Documentation-Forward findings. The security-audit rework (socket-level remoteAddress check added ahead of the Host/Origin checks) is clean, well-isolated to route-guards.ts, and thoroughly documented with the reasoning for why each layer alone is insufficient. api-error-codes.ts consistently threads validation, fail-closed secret merging, and redaction through every handler exit path."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T08:18:39Z",
+      "completed_at": "2026-11-20T08:19:37Z",
+      "duration_ms": 58000,
+      "summary": [
+        "Verified the five GUI error-code API routes, their guards, and the fail-closed secret merge against the actual source (gui/route-guards.ts, gui/api-error-codes.ts, gui/server.ts). The implementation's documentation pass (api-surface.md, data-flows.md, file-tree.md, constraints.md) was largely accurate, but it predated the mid-pipeline security-audit rework that added a req.socket.remoteAddress loopback check to requireLoopbackRequest as the new primary, non-spoofable gate (Host/Origin checks demoted to secondary defence against a same-machine browser). That rework's own implementation pass explicitly skipped the manifest docs since they weren't in its file scope, leaving constraints.md section 7 and file-tree.md's route-guards.ts entry describing the guard as a Host/Origin-only check. Fixed both: constraints.md section 7's 'Loopback-only' bullet now describes all three checks in the order they run and names each layer's attacker class; file-tree.md's route-guards.ts line now names the socket-level check as the primary gate. api-surface.md and data-flows.md only reference constraints.md section 7 by pointer and needed no changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/docs/agents/project-manifest/constraints.md",
+          "mcp-server/gui/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-11-20T08:19:37Z",
+          "note": "constraints.md section 7 and file-tree.md's route-guards.ts entry were stale after the security-audit rework added the req.socket.remoteAddress primary gate to requireLoopbackRequest; both fixed to describe the three-layer check (remoteAddress, then Host, then Origin) in the order it actually runs."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-11-20T08:19:37Z",
+  "last_updated": "2026-11-20T08:19:37Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Developer",
+      "timestamp": "2026-11-20T08:05:49Z",
+      "notes": [
+        "Security audit FAILED on one High finding: the requireLoopbackRequest guard (mcp-server/gui/route-guards.ts) checks only client-supplied Host/Origin header strings, never req.socket.remoteAddress, so it does not actually enforce a loopback/LAN boundary for a direct (non-browser) client — any network client can send Host: localhost with no Origin header and pass the guard. This contradicts the documented design goal that the guard stops LAN clients, not just hostile browser tabs. Add a socket-level remoteAddress/remoteFamily loopback check (127.0.0.0/8, ::1) to requireLoopbackRequest, keeping the existing Host/Origin checks as the secondary defence against same-machine browser CSRF/DNS-rebinding. Re-run route-guards.test.ts with new cases that simulate a non-loopback remoteAddress alongside a spoofed loopback Host header."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T08:11:53Z",
+      "notes": [
+        "Prior High finding (spoofable loopback guard) confirmed closed by the socket-level remoteAddress check in requireLoopbackRequest. No open security findings on WP-011. Proceeding to code-review."
+      ]
+    }
+  ]
+}

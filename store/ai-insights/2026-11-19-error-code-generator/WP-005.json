@@ -1,0 +1,180 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Plugin Loader & Provider Registry",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Builds the plugin-discovery and provider-registration layer: scanning the plugin directory for third-party providers, and merging them with the (initially empty) built-in list into one queryable registry.\n\n**Scope:**\n- `mcp-server/src/error-codes/plugin-loader.ts` (new)\n- `mcp-server/src/error-codes/provider-registry.ts` (new)\n\n**Deliverables:**\n- `plugin-loader.ts`: `loadPluginProviders(pluginDir)` scanning `*.mjs`/`*.js` files and folders (entry = `package.json` `main`, else `index.mjs`; no `exports`-map resolution) under the plugin directory, importing through `pathToFileURL(...).href`, validating each through `provider-validation.ts`; returns `{ providers, errors: { source, message }[] }`; never throws and never blocks startup on a broken plugin.\n- `provider-registry.ts`: `BUILTIN_PROVIDERS` (empty in this WP, populated by WP-008/WP-009), `initProviderRegistry({ pluginDir })` (built-ins win on an id clash, the clash recorded as a load error), `getProvider(id)`, `listProviders()` (each entry carrying `source: 'builtin' | 'plugin'`, path, load errors), safe to call more than once per process.\n- Tests: `mcp-server/tests/error-codes/plugin-loader.test.ts`, `provider-registry.test.ts`.\n- Documentation: `mcp-server/docs/agents/project-manifest/constraints.md` (new constraint \"Plugins Load Only From the Plugin Directory; the GUI Never Loads Code\") and `data-flows.md` (startup provider loading in both processes).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The trust boundary for plugins is filesystem access — installing a plugin means putting code into `~/.ai-insights/plugins/error-codes/`, the same trust level as `npm install`; the GUI can select and configure providers but never loads code from a path, so its HTTP API can never become a way to run code. The folder-entry resolution (`main`, else `index.mjs`) deliberately stops short of full `exports`/`main` resolution.\n\n**Rejected Approaches:**\n- Plugin installation: npm packages listed in config, or a plugin path set from the GUI, were both rejected — a GUI-settable path turns the API into a way to load code, and npm-in-config adds install tooling for no gain over dropping in a folder.\n- Folder plugin entry resolution: full `exports`/`main` resolution was rejected as re-implementing part of Node's resolver for no current consumer; out-of-process plugins over stdio were rejected as contradicting the no-subprocess constraint and the filesystem trust model.\n- Plugin reload: a hot-reload/rescan endpoint was rejected — ESM module caching makes true reload unreliable, and plugins change rarely enough that a restart is the honest contract.\n\n**Notes:** Depends on WP-001 for `provider-api.ts`, `provider-validation.ts` and `resolveErrorCodePluginDir()`. `BUILTIN_PROVIDERS` is declared empty here; WP-008 and WP-009 each modify this file to add their provider to the array — this shared-file overlap is intentional and is also flagged in WP-008's and WP-009's Notes (Consistency Pass check 3). `plugin-loader.test.ts` is later extended by WP-012 to add a case loading the real docs example plugin; this WP's own test suite covers only synthetic fixtures, since the example plugin does not exist yet at this point in the dependency graph.\n\n**Code Observations:** No existing precedent for runtime code loading anywhere in `mcp-server/src` — this is the first such extension point in the server [brief, from plan's Pattern Alignment]. `pathToFileURL` is required for cross-platform (Windows) import URL correctness per the plan's long-term reliability vision [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The loader loads a single-file ESM plugin, a folder plugin whose package.json main names the entry, and a folder plugin with only index.mjs; a folder with neither is reported as a load error naming the expected entry; package.json exports maps are not resolved; loading works via pathToFileURL on Windows-style paths; a syntax-error plugin, an invalid-shape plugin, and two plugins declaring the same id are each reported as load errors without halting the scan; a missing plugin directory yields no providers and no errors; load-error messages carry no stack text.",
+      "met": true
+    },
+    {
+      "criterion": "initProviderRegistry merges built-ins and plugins; a plugin id clashing with a built-in is rejected and recorded as a load error while the built-in keeps working; every listProviders() entry carries source, and plugin entries carry their file path; getProvider of an unknown id returns undefined; calling initProviderRegistry twice in one process (as both the MCP server and the GUI server each do) leaves one consistent provider set, not duplicates.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/docs/agents/project-manifest/constraints.md and data-flows.md are updated as described in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:03:58Z",
+      "completed_at": "2026-11-19T23:07:32Z",
+      "duration_ms": 214000,
+      "summary": [
+        "Implemented plugin-loader.ts (loadPluginProviders scanning *.mjs/*.js files and folders under the plugin directory, resolving a folder's entry via package.json main or index.mjs with no exports-map support, importing via pathToFileURL, validating each via provider-validation.ts, never throwing) and provider-registry.ts (BUILTIN_PROVIDERS empty array for WP-008/WP-009 to populate, initProviderRegistry merging built-ins and plugins with built-ins winning id clashes, getProvider/listProviders/listProviderLoadErrors, idempotent across repeated calls). Added full unit test coverage for both modules covering every fixture in the test plan (single-file/folder/syntax-error/invalid-shape/duplicate-id/missing-directory/exports-only-folder/spaces-in-path cases, plus registry built-in-vs-plugin clash and repeated-init consistency). Updated constraints.md (new \"Plugins Load Only From the Plugin Directory; the GUI Never Loads Code\" constraint) and data-flows.md (new Flow S: startup provider loading)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/plugin-loader.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/plugin-loader.test.ts",
+          "mcp-server/tests/error-codes/provider-registry.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:07:32Z",
+          "note": "A duplicate id across two plugins in the same directory is resolved by the loader itself (first-loaded wins, readdir order; the later one is recorded as a load error naming the path of the one already loaded) — the plan only states the loader 'knows nothing of built-ins', so plugin-vs-plugin clash policy was decided here.",
+          "loc": "mcp-server/src/error-codes/plugin-loader.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:07:32Z",
+          "note": "provider-registry.ts exports listProviderLoadErrors() as a separate accessor rather than folding load errors into listProviders() entries, since a load error has no corresponding successfully-registered provider to attach to.",
+          "loc": "mcp-server/src/error-codes/provider-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:09:32Z",
+      "completed_at": "2026-11-19T23:11:01Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Verified plugin-loader.ts and provider-registry.ts against all three AC. tsc --noEmit is clean, all 19 module-specific tests pass covering every scenario named in the AC (single-file/folder entry resolution, exports-map non-resolution, syntax-error/invalid-shape/duplicate-id handling, missing directory, stack-free error messages, built-in-vs-plugin clash, idempotent double-init), and the full mcp-server regression suite (4348 tests) passes with no breakage. Confirmed constraints.md's new \"Plugins Load Only From the Plugin Directory\" constraint and data-flows.md's new Flow S accurately document the implementation. Identified two non-blocking edge cases outside the stated AC scope (symlinked plugin entries silently skipped; initProviderRegistry has no internal lock against concurrent calls) and recorded them as low-priority observations — neither is a defect against this WP's acceptance criteria."
+      ],
+      "metrics": {
+        "tests_passed": 4348,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:11:01Z",
+          "note": "Symlinked plugin entries and concurrent initProviderRegistry calls are not covered by tests — see incremental observations above for detail. Not a blocker for this WP."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:14:06Z",
+      "completed_at": "2026-11-19T23:15:20Z",
+      "duration_ms": 74000,
+      "summary": [
+        "Audited plugin-loader.ts, provider-registry.ts, provider-validation.ts (read for context) and the related docs across all 14 areas, with special focus on A08 (Software/Data Integrity) given this WP introduces the codebase's first runtime code-loading extension point. The dynamic-import surface is correctly scoped to one fixed, server-controlled path (resolveErrorCodePluginDir()) with no GUI/tool-parameter influence — the new constraints.md entry documents and enforces this trust boundary for future WPs. Registry keys use a Map (not plain-object property access), so provider ids (regex-constrained to lowercase alphanumeric/hyphen, max 48 chars) cannot cause prototype pollution. Error messages are stack-free as required. No Critical, High, or Medium findings — the plugin-loading trust boundary (filesystem write access to ~/.ai-insights/plugins/error-codes/, equivalent to npm-install trust) is explicit, documented, and not crossable from any currently-exposed surface. Three non-blocking observations recorded (no import() timeout — DoS/reliability gap for a hanging plugin; package.json \\\"main\\\" path-join has no containment check, though within the same trust level; no concurrency guard on registry rebuild). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/plugin-loader.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/plugin-loader.test.ts",
+          "mcp-server/tests/error-codes/provider-registry.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/src/error-codes/provider-validation.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:15:20Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns), with particular attention to A08 (Software/Data Integrity) given this is the first dynamic code-loading extension point in the codebase. No Critical, High, or Medium issues identified in plugin-loader.ts or provider-registry.ts. Three non-blocking observations recorded via ledger_add_observation (see security-audit pipeline comments)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:16:41Z",
+      "completed_at": "2026-11-19T23:17:17Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Reviewed plugin-loader.ts, provider-registry.ts, and both test files (8 artifacts total across implementation/QA/security audit scope). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The loader's never-throw guarantee, stack-free error messages, and exports-map non-resolution are all correctly implemented and verified against the code; the registry's rebuild-then-swap pattern for initProviderRegistry correctly gives idempotent re-init with no duplicate/partial state. constraints.md's new trust-boundary rule and data-flows.md's Flow S accurately describe the implementation. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/plugin-loader.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/plugin-loader.test.ts",
+          "mcp-server/tests/error-codes/provider-registry.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:17:17Z",
+          "note": "No blocking issues found. The separation of concerns between plugin-loader.ts (pure discovery/import/validation) and provider-registry.ts (merge policy, built-in-vs-plugin precedence) keeps each module's responsibility clear and matches the plan's stated ownership split."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:21:44Z",
+      "completed_at": "2026-11-19T23:22:27Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Verified the two documentation deliverables (constraints.md's new \"Plugins Load Only From the Plugin Directory; the GUI Never Loads Code\" entry, data-flows.md's Flow S) already accurately describe plugin-loader.ts/provider-registry.ts's behavior. Gap analysis found file-tree.md (updated by the prior WP-004 documentation pass for the error-codes/ foundation modules) still lacked plugin-loader.ts and provider-registry.ts — added both files and their test files to the existing src/error-codes/ and tests/error-codes/ sections."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-19T23:22:27Z",
+          "note": "file-tree.md was missing plugin-loader.ts/provider-registry.ts entries; fixed in this pass alongside the two existing documentation deliverables, which were already accurate."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-19T23:22:27Z",
+  "last_updated": "2026-11-19T23:22:27Z"
+}

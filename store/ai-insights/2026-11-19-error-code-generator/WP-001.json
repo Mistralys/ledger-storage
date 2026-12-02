@@ -1,0 +1,443 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Storage Foundations & Provider Contract",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Adds the file-mode option to `atomicWriteJson`, two new user-level path resolvers, and the four foundation modules that every later error-code module depends on: the versioned provider contract, its runtime validator, the settings-descriptor schema/merge logic, and the single owner of secret redaction.\n\n**Scope:**\n- `mcp-server/src/storage/atomic-writer.ts`\n- `mcp-server/src/storage/store-registry.ts`\n- `mcp-server/src/error-codes/provider-api.ts` (new)\n- `mcp-server/src/error-codes/provider-validation.ts` (new)\n- `mcp-server/src/error-codes/settings-schema.ts` (new)\n- `mcp-server/src/error-codes/redact.ts` (new)\n\n**Deliverables:**\n- `atomicWriteJson(filePath, data, options?: { mode?: number })`, applying the mode to the temp file before rename, a no-op on non-POSIX platforms.\n- `resolveErrorCodesDir()` (`~/.ai-insights/error-codes/`) and `resolveErrorCodePluginDir()` (`~/.ai-insights/plugins/error-codes/`), added beside the existing resolvers.\n- `provider-api.ts` exporting `PROVIDER_API_VERSION`, `ErrorCodeProvider`, `SettingField`, `AllocationRequest`, `RepositoryInfo`, `ProviderContext`, `AllocationOutcome`, `FailureReason`, `TestOutcome`, with the stability rules in JSDoc.\n- `provider-validation.ts`: a Zod-backed runtime check of a provider object, returning either the provider or a list of readable errors.\n- `settings-schema.ts`: `buildSettingsSchema`, `toPublicSettings`, `mergeSettingsUpdate`, `mergeSettingsForTest`, `collectSecrets`.\n- `redact.ts`: `redact(text, secrets)`, `createRedactingLogger(prefix, secrets)`.\n- Tests: `mcp-server/tests/error-codes/provider-validation.test.ts`, `settings-schema.test.ts`, `redact.test.ts`.\n- Documentation: `mcp-server/docs/agents/project-manifest/api-surface.md` (the provider contract and its stability rules, the `settings-schema.ts`/`redact.ts` functions, `atomicWriteJson`'s new `options` parameter, `resolveErrorCodesDir`/`resolveErrorCodePluginDir`); `mcp-server/docs/agents/project-manifest/constraints.md` (new constraints \"Error-Code Provider Contract Is Additive-Only Within an API Version\" and \"Secrets Never Leave the Server\").\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A narrow, additive-only provider contract keeps all policy (retry, fallback, timeouts, redaction, validation) in the core, so plugin authors cannot break it and policy changes never touch the contract. Request/context objects, rather than positional parameters, let new fields be added without breaking any provider — the main lever for the user's \"minimal future API changes\" requirement. Optional hooks are detected by presence rather than a `capabilities` flag or a `ctx.api_version` field, since either would duplicate what hook presence or the provider's own `apiVersion` already say. Declarative settings descriptors let a third-party plugin get a validated, secret-safe GUI form without writing any GUI code. Redaction lives in its own `redact.ts` rather than inside `settings-schema.ts`, because the plugin loader and registry need to redact text without needing Zod or the descriptor logic.\n\n**Rejected Approaches:**\n- Provider method signature: a positional `allocate(counter, settings)` was rejected because positional parameters break every provider whenever an input is added; extensible objects allow additive evolution.\n- Failure taxonomy: a fine-grained enum per failure type was rejected because it would keep growing with every backend; the core's retry/fallback decisions only need six coarse classes plus `detail`.\n- Settings UI: plugins shipping their own GUI fragments was rejected — it means running third-party frontend code (an XSS risk) and coupling to the GUI's ES5 conventions.\n- `url` field scheme: `https://`-only was rejected because it blocks a counter self-hosted on the developer's own machine; a per-descriptor `allow_http` flag was rejected because it hands the decision to plugin authors and would allow passwords over plain HTTP across a network.\n- Optional provider capabilities: a `capabilities.peek` flag validated against the hook, and a `ctx.api_version` field, were both rejected — a flag duplicates what `typeof peek` already says and adds a flag/function mismatch failure mode, and the provider already declares its own `apiVersion`.\n- Redaction ownership: exporting `redact` from `settings-schema.ts`, or inlining redaction per module, were rejected — the loader and registry would then need Zod/descriptor logic for no reason, or copies would drift.\n\n**Notes:** `mcp-server/tests/error-codes/provider-validation.test.ts` is later extended by WP-012 (docs example plugin) to add a case validating the real example plugin — that overlap is deliberate and also flagged in WP-012's Notes (Consistency Pass check 3). No other WP depends on this one being complete before starting in parallel, except every other error-code module (WP-002, WP-004, WP-005, WP-007, WP-008, WP-009, WP-010, WP-011, WP-012, WP-013), which import `provider-api.ts`, `settings-schema.ts` and/or `redact.ts`.\n\n**Code Observations:** `atomicWriteJson` currently has no file-mode parameter and writes a `{file}.tmp.{pid}` temp name [brief]. `AI_INSIGHTS_DIR` is a module-private constant in `store-registry.ts`, so new user-level paths must be resolved beside it [brief]. No `redact`/secret-redaction helper exists anywhere under `mcp-server/src` or `mcp-server/gui` today (grepped 2026-11-19) [brief]. `GuiConfigSchema` is static and flat, so runtime provider settings schemas cannot be expressed in it — this is why settings validation lives in a dedicated module rather than extending the GUI config schema [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "atomicWriteJson writes the temp file with the supplied POSIX mode before renaming; the option is a documented no-op on Windows.",
+      "met": true
+    },
+    {
+      "criterion": "resolveErrorCodesDir() and resolveErrorCodePluginDir() resolve to ~/.ai-insights/error-codes/ and ~/.ai-insights/plugins/error-codes/.",
+      "met": true
+    },
+    {
+      "criterion": "provider-validation.ts rejects an unsupported apiVersion, an invalid or duplicate id, a missing allocate, invalid settings descriptors (duplicate keys, unknown type, missing options for select), and a present-but-non-function peek/test, each with a readable error, and accepts a well-formed provider.",
+      "met": true
+    },
+    {
+      "criterion": "buildSettingsSchema enforces integer min/max, select options-membership and descriptor defaults; a url field accepts https:// and accepts http:// only for localhost/127.0.0.1/[::1], rejecting every other http:// host and every other scheme.",
+      "met": true
+    },
+    {
+      "criterion": "toPublicSettings renders every secret field as { set: boolean } only; mergeSettingsUpdate keeps a stored secret when the incoming value is absent/empty and clears keys listed in clearKeys; mergeSettingsForTest merges stored secrets into incoming settings only when every non-secret field, of any type, equals its stored value after defaults are applied to both, and reports secrets_merged accordingly.",
+      "met": true
+    },
+    {
+      "criterion": "redact(text, secrets) replaces every occurrence of each non-empty secret, replacing longer secrets first so a secret contained in another is never partly exposed; empty/whitespace-only secrets are ignored; a secret containing regex metacharacters is replaced literally. createRedactingLogger writes [{prefix}] {message} to stderr only, with every message passed through redact.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/docs/agents/project-manifest/api-surface.md documents the provider contract, its stability rules, the settings-schema.ts/redact.ts functions, atomicWriteJson's new options parameter and the two new path resolvers; mcp-server/docs/agents/project-manifest/constraints.md carries the two new constraints named in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:11:13Z",
+      "completed_at": "2026-11-19T22:19:49Z",
+      "duration_ms": 516000,
+      "summary": [
+        "Implemented the storage foundations and provider contract for the error-code allocator plan: atomicWriteJson's optional POSIX mode parameter, the two new user-level path resolvers, and the four core/error-codes modules (provider-api.ts, provider-validation.ts, settings-schema.ts, redact.ts) that every later error-code WP depends on."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/src/storage/store-registry.ts",
+          "mcp-server/src/error-codes/provider-api.ts",
+          "mcp-server/src/error-codes/provider-validation.ts",
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/src/error-codes/redact.ts",
+          "mcp-server/tests/error-codes/provider-validation.test.ts",
+          "mcp-server/tests/error-codes/settings-schema.test.ts",
+          "mcp-server/tests/error-codes/redact.test.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts",
+          "mcp-server/tests/storage/store-registry.test.ts",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:19:49Z",
+          "note": "The new mode option is applied via fs.chmod on the temp file before rename, rather than passing {mode} to writeFile's options, to keep the write and permission steps visually distinct and match the plan's wording precisely.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:19:49Z",
+          "note": "provider-api.ts has zero runtime logic (pure types/constants) so it carries no dedicated unit test — noted explicitly in api-surface.md so a future reader doesn't look for a missing provider-api.test.ts.",
+          "loc": "mcp-server/src/error-codes/provider-api.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:19:49Z",
+          "note": "Uses a Zod discriminatedUnion for SettingField plus a superRefine for cross-element duplicate-key detection (the one rule a per-element schema can't express), keeping the 'Zod-backed runtime check' deliverable literal.",
+          "loc": "mcp-server/src/error-codes/provider-validation.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:19:49Z",
+          "note": "mergeSettingsForTest/applyDefaults compare values with strict === rather than a deep-equal helper; safe today because every SettingField value type is a primitive. Documented in api-surface.md as a forward-looking caveat if a structured setting type is ever added.",
+          "loc": "mcp-server/src/error-codes/settings-schema.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:19:49Z",
+          "note": "No further observations beyond those recorded above — the remaining touched files (store-registry.ts resolvers, redact.ts) follow existing module conventions closely enough that nothing further stood out."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-11-19T22:34:03Z",
+      "completed_at": "2026-11-19T22:36:39Z",
+      "duration_ms": 156000,
+      "summary": [
+        "Build (tsc --noEmit) passes; full regression suite (151 files, 4303 tests) passes; 6 of 7 ACs verified clean. Bouncing for one high-priority functional bug in mergeSettingsForTest (AC5) found during edge-case testing: it silently discards a freshly-typed secret value whenever the non-secret fields are unchanged, substituting the stale stored secret instead."
+      ],
+      "metrics": {
+        "tests_passed": 4303,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-11-19T22:36:39Z",
+          "note": "mergeSettingsForTest (settings-schema.ts:247-274) silently discards a freshly-typed secret value whenever every non-secret field is unchanged from the stored settings. Repro: stored={base_url:'https://x',counter:'c',password:'stored-secret'}, incoming={base_url:'https://x',counter:'c',password:'freshly-typed-new-password'} -> result.settings.password is 'stored-secret', not the typed value. The merge only checks whether non-secret fields are unchanged, then unconditionally overwrites ANY incoming secret value (empty or not) with the stored one, instead of filling in only when the incoming secret is itself absent/empty (the way mergeSettingsUpdate correctly does per-field at settings-schema.ts:202-216). Effect: a user who edits only the password field in the GUI settings form while leaving the URL/other fields alone and clicks 'Test connection' silently tests against the OLD stored password instead of the one just typed — a credential-testing correctness bug with security relevance (stale secret silently substituted, so a broken new credential can appear to pass). Fix direction: gate the per-secret-field merge on the incoming value for THAT field being absent/empty (mirroring mergeSettingsUpdate's isAbsentOrEmpty check), not solely on the non-secret-field-equality condition. Add a settings-schema.test.ts case: non-secret fields unchanged AND incoming secret is a non-empty, different value -> expect result.settings.password to equal the incoming value, secrets_merged false (or true only for fields actually left blank).",
+          "loc": "mcp-server/src/error-codes/settings-schema.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:36:39Z",
+          "note": "Build check: tsc --noEmit passes with zero errors across the workspace."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:36:39Z",
+          "note": "Full regression suite (vitest run, whole mcp-server package): 151 test files, 4303 tests, all passed — no regressions from this WP's changes."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:36:39Z",
+          "note": "Edge-case review of redact.ts and provider-validation.ts (metacharacter secrets, substring/overlap secrets, empty/whitespace secrets, unsupported apiVersion, duplicate settings keys, unknown type, missing select options) found no additional gaps; all are correctly handled with readable errors."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:37:03Z",
+      "completed_at": "2026-11-19T22:38:18Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Rework: fixed the mergeSettingsForTest bug flagged by QA (AC5) — a freshly-typed, non-empty incoming secret was being silently overwritten by the stale stored secret whenever the non-secret fields were unchanged. The per-secret-field stored-value fill-in is now gated on that field's own incoming value being absent/empty, mirroring mergeSettingsUpdate's isAbsentOrEmpty check, rather than being applied unconditionally once non-secret fields matched."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/tests/error-codes/settings-schema.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-11-19T22:38:18Z",
+          "note": "Addressed QA's bounce comment: mergeSettingsForTest (settings-schema.ts) was unconditionally overwriting ANY incoming secret value (even a non-empty, freshly-typed one) with the stored secret whenever non-secret fields matched. Fixed by gating the per-secret-field fill-in on that specific field's incoming value being absent/empty, mirroring mergeSettingsUpdate's per-field isAbsentOrEmpty check.",
+          "loc": "mcp-server/src/error-codes/settings-schema.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:38:18Z",
+          "note": "Verification: tsc --noEmit (mcp-server workspace) passes with zero errors; full regression suite (vitest run, 151 test files / 4304 tests) passes with no regressions; the new targeted test covering the exact QA repro passes. No eslint config present in mcp-server (no npm lint script), so static analysis for this change relied on tsc --noEmit only."
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-19T22:38:18Z",
+          "note": "secrets_merged now reflects whether a secret field was actually filled in from storage (per-field), rather than being coupled to the non-secret-fields-unchanged check alone — this matches mergeSettingsUpdate's existing per-field semantics and keeps the two merge functions' secret-handling rules consistent with each other.",
+          "loc": "mcp-server/src/error-codes/settings-schema.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:38:37Z",
+      "completed_at": "2026-11-19T22:39:29Z",
+      "duration_ms": 52000,
+      "summary": [
+        "Focused rework verification per the previous QA bounce. The only outstanding issue (mergeSettingsForTest silently discarding a freshly-typed, non-empty incoming secret whenever non-secret fields were unchanged, AC5) is fixed: the per-secret-field stored-value fill-in is now gated on that field's own incoming value being absent/empty (settings-schema.ts:277-284), mirroring mergeSettingsUpdate's isAbsentOrEmpty check. Confirmed with the exact repro from the bounce comment and the Developer's added regression test. tsc --noEmit is clean; full regression suite (151 files / 4304 tests) passes with no regressions. All 7 ACs now verified met."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 4304,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-11-19T22:39:29Z",
+          "note": "Previously-failed AC5 bug (mergeSettingsForTest discarding a freshly-typed secret) is now resolved and re-verified with the exact bounce repro plus the Developer's new regression test.",
+          "loc": "mcp-server/src/error-codes/settings-schema.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:39:29Z",
+          "note": "Build (tsc --noEmit) clean; targeted test file (35/35) and full regression suite (151 files / 4304 tests) both pass with no regressions."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-11-19T22:42:15Z",
+      "completed_at": "2026-11-19T22:44:49Z",
+      "duration_ms": 154000,
+      "summary": [
+        "Audited all 6 scoped files (atomic-writer.ts, store-registry.ts, provider-api.ts, provider-validation.ts, settings-schema.ts, redact.ts) across all 14 audit areas. The provider contract, validation, settings-merge, and redaction logic are well-designed and show no verdict-affecting issues (secret masking, literal-not-regex redaction, longest-first ordering, url scheme restriction, Zod validation of untrusted provider objects are all sound). One Medium finding: atomicWriteJson's new `mode` option does not deliver the permission guarantee its own JSDoc claims — the temp file is written with default (wider) permissions and only chmod'd afterward, leaving a real TOCTOU window for a secret-bearing file. FAIL — routes to Developer for remediation. 4 non-blocking hardening/info observations recorded separately."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/src/storage/store-registry.ts",
+          "mcp-server/src/error-codes/provider-api.ts",
+          "mcp-server/src/error-codes/provider-validation.ts",
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/src/error-codes/redact.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "vulnerability",
+          "priority": "medium",
+          "timestamp": "2026-11-19T22:44:49Z",
+          "note": "MEDIUM — Project-Level Check: Data Handling (secrets at rest), also A02 Cryptographic Failures / A05 Security Misconfiguration. File: mcp-server/src/storage/atomic-writer.ts, lines 54 and 58-60 (the writeFile call at line 54, and the conditional chmod at lines 58-60). Weakness: atomicWriteJson's JSDoc (lines 25-26) and inline comment (lines 56-57) both claim the mode is 'applied before the rename, so the target file never briefly exists with default (wider) permissions.' In the actual implementation, the temp file is created via `writeFile(tempPath, json, 'utf-8')` with the platform/umask default mode (no `mode` option passed to writeFile), and `chmod(tempPath, options.mode)` is only called afterward. Between the writeFile call completing and the chmod call completing, the temp file exists on disk with the WIDER default permissions, not the restrictive mode the caller requested. Reachable path: this function is explicitly documented as 'Useful for files that hold secrets (e.g. the error-code provider config)' (AtomicWriteJsonOptions.mode JSDoc). The temp filename, `${filePath}.tmp.${pid}`, is fully predictable from a public path plus the server process's own pid (visible via `ps`/`/proc` to any local user). A second local process/user with read access to the parent directory (created via a plain `mkdir(dir, { recursive: true })` with no restrictive mode, so typically 0755) can poll for or simply attempt to open that predictable path during the window between write and chmod and read the secret-bearing content at default (often 644, world-readable) permissions — exactly the exposure the `mode` option exists to prevent. Remediation: pass the mode directly to the file-creation call instead of chmod'ing afterward, e.g. `await writeFile(tempPath, json, { encoding: 'utf-8', mode: options?.mode })`, so the OS applies the restrictive permission atomically at creation time (Node's fs.writeFile `mode` option is applied via the underlying open() flags, with no intermediate wider-permission state). Drop the separate `chmod` call once this is done. Add a regression test asserting the temp file's permissions are already correct immediately after the write phase (e.g. via a monkey-patched/spied `chmod` that fails the test if called, or by checking mode mid-write under a controlled timing harness) so this guarantee doesn't silently regress again.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        },
+        {
+          "type": "info",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:50:45Z",
+          "note": "Re-audit of the TOCTOU remediation on atomicWriteJson found no new non-blocking observations: the fix is a narrow, correctly-scoped change (mode passed directly in fs.writeFile's own options object; no separate chmod call remains; regression test asserts the mode travels with the writeFile call itself). No hardening opportunities surfaced beyond what was already captured in the prior audit cycle."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:45:17Z",
+      "completed_at": "2026-11-19T22:48:06Z",
+      "duration_ms": 169000,
+      "summary": [
+        "Rework: remediated the security-audit TOCTOU finding on atomicWriteJson. The POSIX mode is now passed directly to fs.writeFile's own options object at file-creation time (via the underlying open() flags) instead of being applied afterward via a separate fs.chmod call — the temp file is never briefly world-readable between the write and the rename. Updated the JSDoc and api-surface.md wording to match, and added a regression test that asserts the mode travels with the writeFile call itself."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts",
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-19T22:48:06Z",
+          "note": "Fixed the TOCTOU finding by passing options.mode directly in fs.writeFile's options object instead of a post-write fs.chmod call. Node applies mode via the open() flags, so the restrictive permission is set atomically at creation time with no intermediate wider-permission window.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:48:06Z",
+          "note": "Added a regression test asserting the mode travels with the writeFile call (via a vi.mock of fs/promises wrapping the real writeFile), per the security audit's explicit remediation request, rather than relying only on the final file-permission assertion already present.",
+          "loc": "mcp-server/tests/storage/atomic-writer.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:48:06Z",
+          "note": "Build (tsc --noEmit) clean across the mcp-server workspace. Full regression suite: 151 test files / 4305 tests pass, no regressions. No eslint/lint script present in mcp-server, so static analysis relied on tsc --noEmit only, consistent with prior cycles on this WP.",
+          "loc": "mcp-server"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:48:06Z",
+          "note": "No further observations beyond those recorded above for this rework cycle — the change was narrowly scoped to the flagged TOCTOU issue and its regression test.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:48:25Z",
+      "completed_at": "2026-11-19T22:49:51Z",
+      "duration_ms": 86000,
+      "summary": [
+        "Full Verification Stack re-run following the security-audit TOCTOU remediation. Build (tsc --noEmit) is clean across the mcp-server workspace. All 7 ACs verified met, with particular focus on AC1 (atomicWriteJson's mode option): the fix now passes options.mode directly into fs.writeFile's own options object at file-creation time, closing the TOCTOU window the audit flagged — no separate fs.chmod call remains. Full regression suite (151 test files / 4305 tests) passes with no regressions. Targeted edge-case review of both prior bounce fixes (mergeSettingsForTest secret-overwrite bug and the TOCTOU fix) found no lingering gaps."
+      ],
+      "metrics": {
+        "tests_passed": 4305,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:49:51Z",
+          "note": "No new functional observations beyond those already recorded incrementally this cycle (build clean, AC1 re-verified against TOCTOU fix, full/targeted regression clean, edge-case re-check of both prior bounce fixes found no gaps)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:50:49Z",
+      "completed_at": "2026-11-19T22:51:01Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Re-audit after Developer remediation. Verified the single prior Medium finding (TOCTOU window in atomicWriteJson's mode option) is fully closed: mcp-server/src/storage/atomic-writer.ts now passes options.mode directly into fs.writeFile's own options object at file-creation time (lines 63-69), so Node applies the restrictive permission atomically via the underlying open() flags — the separate post-write fs.chmod call is gone entirely (confirmed by reading the full current file; no chmod import or call remains). The temp file at the predictable ${filePath}.tmp.${pid} path is never briefly created with wider default permissions. A new regression test (atomic-writer.test.ts, 'applies the mode directly on the writeFile call, not via a separate chmod') asserts the mode travels with the writeFile call itself via a vi.mock spy, not just the final on-disk permission — this closes the gap the way the original finding's remediation recommendation specified. The fix is narrowly scoped (atomic-writer.ts, its test, and api-surface.md only); no new surface was introduced. No other audit areas required re-sweep since this WP's other files (provider-api.ts, provider-validation.ts, settings-schema.ts, redact.ts, store-registry.ts) were untouched in this remediation cycle and already passed all 14 areas in the prior audit. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts",
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:51:01Z",
+          "note": "Prior Medium finding (TOCTOU window, atomic-writer.ts) is CLOSED: mode now applied via fs.writeFile's own options object at creation time, not a post-write chmod. Verified by reading the current file (no chmod call remains) and the new regression test asserting the mode travels with the writeFile call.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:51:19Z",
+      "completed_at": "2026-11-19T22:52:25Z",
+      "duration_ms": 66000,
+      "summary": [
+        "Reviewed all 6 scoped source files (atomic-writer.ts, store-registry.ts, provider-api.ts, provider-validation.ts, settings-schema.ts, redact.ts) plus their tests and the two doc files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Architecture is clean: the provider contract is additive-only by design with the stability rules documented in JSDoc beside the types they govern; validation uses Zod's discriminatedUnion + superRefine appropriately for the one cross-element rule (duplicate keys) a per-element schema can't express; the settings-merge functions (mergeSettingsUpdate / mergeSettingsForTest) now correctly mirror each other's per-field secret-handling semantics after the QA-flagged bug was fixed; redact.ts's longest-first regex-escaped substitution is correct and isolated from the Zod/descriptor logic for a good separation-of-concerns reason (stated in its own docblock). The previously-bounced mergeSettingsForTest secret-overwrite bug (QA FAIL cycle) and the TOCTOU chmod-after-write issue (security-audit FAIL cycle) are both verified fixed by direct code reading, not just by trusting prior pipeline summaries. tsc --noEmit is clean and the scoped test suite (96 tests across 5 files) passes. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/src/storage/store-registry.ts",
+          "mcp-server/src/error-codes/provider-api.ts",
+          "mcp-server/src/error-codes/provider-validation.ts",
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/src/error-codes/redact.ts",
+          "mcp-server/tests/error-codes/provider-validation.test.ts",
+          "mcp-server/tests/error-codes/settings-schema.test.ts",
+          "mcp-server/tests/error-codes/redact.test.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts",
+          "mcp-server/tests/storage/store-registry.test.ts",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:51:52Z",
+          "note": "No review observations beyond the gold-nugget already recorded for provider-api.ts — provider-validation.ts, settings-schema.ts, redact.ts, and store-registry.ts follow established patterns consistently, including a correct fix for the previously-bounced mergeSettingsForTest secret-overwrite bug.",
+          "loc": "mcp-server/src/error-codes"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:54:02Z",
+      "completed_at": "2026-11-19T22:54:45Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Verified documentation already matches the final, post-rework code state. api-surface.md's atomicWriteJson section correctly describes the mode being passed directly to fs.writeFile's own options object (the TOCTOU-fixed implementation), not a separate chmod call. The settings-schema.ts section accurately describes buildSettingsSchema, toPublicSettings, mergeSettingsUpdate, mergeSettingsForTest and collectSecrets, consistent with the fixed per-field secret-gating logic. redact.ts's section matches the implementation (longest-first, literal matching, stderr-only logger). constraints.md carries both new constraints verbatim as named in the WP deliverables (\"Error-Code Provider Contract Is Additive-Only Within an API Version\" and \"Secrets Never Leave the Server\"), each with rule/rationale/anti-pattern/correct-pattern. No README in the repository references atomicWriteJson, error-codes, or the new path resolvers, so no adjacent cross-reference updates were needed. No changes made this pass — the prior implementation/rework cycles already kept the documentation in step with each fix."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T22:54:45Z",
+          "note": "No documentation observations beyond the one already recorded via ledger_add_observation during this pass (api-surface.md/constraints.md already current; no adjacent README references these symbols)."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 2,
+    "qa": 2,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-11-19T22:54:45Z",
+  "last_updated": "2026-11-19T22:54:45Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-11-19T22:36:39Z",
+      "notes": [
+        "Fix mergeSettingsForTest in mcp-server/src/error-codes/settings-schema.ts so a non-empty incoming secret value is never overwritten by the stored secret — only an absent/empty incoming secret for that key should be eligible for the merge, mirroring mergeSettingsUpdate's per-field isAbsentOrEmpty check. Add a regression test for: non-secret fields unchanged + incoming secret non-empty and different from stored -> expect the incoming (freshly-typed) secret to be preserved in the result. Re-submit for QA once fixed; all other ACs and the full regression suite already pass."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-19T22:38:18Z",
+      "notes": [
+        "Fixed per QA bounce comment on settings-schema.ts:247-274 (mergeSettingsForTest). Added regression test \"keeps a freshly-typed, non-empty incoming secret even when every non-secret field is unchanged\" in settings-schema.test.ts, matching the exact repro QA provided (stored password='stored-secret', incoming password='freshly-typed-new-password', other fields unchanged -> result keeps the incoming value, secrets_merged false). Full regression suite (151 files / 4304 tests) and tsc --noEmit both pass clean. Ready for QA re-verification."
+      ]
+    }
+  ]
+}

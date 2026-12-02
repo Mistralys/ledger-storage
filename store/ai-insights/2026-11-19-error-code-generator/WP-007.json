@@ -1,0 +1,209 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Allocator",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Implements the single policy pipeline that turns a request into an `ErrorCodeResult`: loading config, resolving the repository, calling the active provider, validating its outcome, retrying once on throttling, and falling back to a temporary code on every other failure.\n\n**Scope:**\n- `mcp-server/src/error-codes/allocator.ts` (new)\n\n**Deliverables:**\n- `allocateErrorCode(input, deps)` with `deps = { loadConfig, getProvider, resolveRepositoryInfo, temporaryCodes, sleep, now }` injected for testability, implementing the eight-step policy in the plan's Approach §2: temporary-request shortcut; missing-provider/invalid-settings → `misconfigured`; building `ProviderContext` (settings, `AbortSignal.timeout(timeout_ms)`, `data_dir` under `resolveErrorCodesDir()/data/{provider-id}/`, a redacting logger); treating a throw as `failed`-and-ambiguous and an abort as `unavailable`-and-ambiguous; validating the outcome (non-positive-safe-integer → `invalid_response`); exactly one retry after `throttled`, never after an ambiguous failure; fallback to a temporary code on every remaining failure; assembling the final `ErrorCodeResult`.\n- `ErrorCodeResult` type export (no separate `types.ts`).\n- Tests: `mcp-server/tests/error-codes/allocator.test.ts`.\n- Documentation: `mcp-server/docs/agents/project-manifest/constraints.md` (new constraint \"Policy Lives in the Allocator, Not in Providers\") and `api-surface.md`/`data-flows.md` (`allocateErrorCode`, `ErrorCodeResult`, and the allocation flow's retry/fallback segment).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** All policy — retry, fallback, timeouts, redaction and result validation — is centralized in the allocator rather than spread across providers, so a plugin cannot get it wrong and a future policy change never touches the provider contract. One code is allocated per call (no block leasing) because codes are requested once per component and the Errorcode Incrementor backend cannot increment by N.\n\n**Rejected Approaches:**\n- Where policy lives: having each provider handle its own retries and fallback was rejected — spreading policy across providers duplicates it, lets plugins implement it incorrectly, and couples policy changes to the contract.\n- Allocation granularity: leasing blocks of N codes was rejected — codes are requested once per component and the Errorcode Incrementor backend has no increment-by-N operation.\n\n**Notes:** Depends on WP-001 (`ProviderContext`/`AllocationOutcome` types, `redact`), WP-004 (`config-store`, `project-info`, `temporary-codes`), WP-005 (`getProvider` from the registry). Entirely testable with injected fakes, so it does not require WP-008/WP-009's real providers to exist first — the Dependency Sequencer may run this in parallel with those.\n\n**Code Observations:** The absence of any existing redaction helper (confirmed in WP-001's Code Observations) is why every text-bearing field the allocator emits must be explicitly redacted here rather than relying on an upstream guarantee [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The success path returns a non-temporary code; a request with temporary: true short-circuits straight to a temporary code (reason requested) without calling the provider.",
+      "met": true
+    },
+    {
+      "criterion": "On throttled, the allocator waits exactly once for min(retry_after_ms ?? retry.default_wait_ms, retry.max_wait_ms) and retries once, reporting waited_ms; a second throttled response falls back to a temporary code; an ambiguous failure is never retried.",
+      "met": true
+    },
+    {
+      "criterion": "A non-positive/non-safe-integer provider value, a throwing provider, a missing active provider, and settings that fail validation each fall back to a temporary code with invalid_response, failed or misconfigured respectively, and none of them throws out of the function; an unrecognised outcome reason is treated as failed; an abort through the timeout is treated as unavailable and ambiguous.",
+      "met": true
+    },
+    {
+      "criterion": "Every detail and log string the allocator emits passes through redact() before leaving the function.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/docs/agents/project-manifest/constraints.md, api-surface.md and data-flows.md are updated as described in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:27:19Z",
+      "completed_at": "2026-11-19T23:34:21Z",
+      "duration_ms": 422000,
+      "summary": [
+        "Implemented allocateErrorCode() in a new mcp-server/src/error-codes/allocator.ts: the single policy pipeline for config load, repository resolution, provider dispatch, outcome validation, one throttled retry, and temporary-code fallback, with every policy decision kept out of providers. Added allocator.test.ts and the three documentation deliverables."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/allocator.ts",
+          "mcp-server/tests/error-codes/allocator.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 127,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-19T23:34:21Z",
+          "note": "The plan's deps list names temporaryCodes and now but leaves their exact shape undocumented. Defined temporaryCodes as a narrow { issue(prefix, entry) } facade over temporary-codes.ts, and used now() to measure the actual elapsed time around the single throttled-retry sleep for waited_ms reporting (never for policy decisions), making the retry path deterministically testable with fake sleep/now implementations instead of real timers.",
+          "loc": "mcp-server/src/error-codes/allocator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:34:21Z",
+          "note": "No further code-insight observations beyond the decision above — the new allocator.ts, its tests, and the three documentation files it touches are otherwise clean and consistent with the existing error-codes module conventions (config-store.ts, temporary-codes.ts, provider-registry.ts)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:45:12Z",
+      "completed_at": "2026-11-19T23:46:45Z",
+      "duration_ms": 93000,
+      "summary": [
+        "Full Verification Stack run. Build: npx tsc --noEmit clean, allocator.test.ts (19 tests) passes in isolation. AC verification: all 5 criteria confirmed by reading allocator.ts against its own tests — success path, temporary:true shortcut, throttled-retry-once-with-wait-cap, every failure path (invalid_response, throwing->failed+ambiguous, missing provider->misconfigured, abort->unavailable+ambiguous, unrecognised reason->failed) never throws, redact()/createRedactingLogger() applied to every text field including provider log calls, and all three documentation deliverables (constraints.md's new \"Policy Lives in the Allocator, Not in Providers\" section plus three sibling constraints, api-surface.md's Error-Code Provider Contract section, data-flows.md's Flow R/S) are present and substantive. Regression: full mcp-server vitest suite (158 files, 4383 tests) passes with no failures. Edge-case stress test: reviewed temporary:true+cwd_path interaction and post-retry invalid_response handling — both correct in code, flagged as minor test-coverage gaps (not bugs) via ledger_add_observation."
+      ],
+      "metrics": {
+        "tests_passed": 4383,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:46:45Z",
+          "note": "temporary:true + non-null cwd_path, and a post-retry invalid_response, are correctly handled but untested — see ledger_add_observation entries for detail."
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:46:50Z",
+          "note": "Build/AC verification layer: npx tsc --noEmit is clean; the full test suite (158 files, 4383 tests, including all 10 error-codes files / 143 tests) passes. Cross-checked allocator.ts against provider-api.ts's AllocationOutcome/FailureReason contract and constraints.md's \"Policy Lives in the Allocator, Not in Providers\" section — allocator.ts is the sole place retry/fallback/timeout/redaction policy lives, matching the documented rule. api-surface.md and data-flows.md both document allocateErrorCode/ErrorCodeResult and the Flow T retry/fallback sequence as required by the Deliverables."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:46:55Z",
+          "note": "AC verification: confirmed all 5 criteria met by code inspection and targeted test runs — success path, temporary:true shortcut (no provider call), throttled retry (wait/cap/default/no-double-retry/no-retry-when-ambiguous), outcome validation (non-positive/non-safe-integer -> invalid_response, unrecognised reason -> failed, throw -> failed+ambiguous, abort -> unavailable+ambiguous), redaction (detail and ctx.log both pass through redact()/createRedactingLogger, settings-invalid detail names only keys never values), and the three documentation deliverables (constraints.md §Policy Lives in the Allocator..., api-surface.md, data-flows.md Flow T) are all present and accurate.",
+          "loc": "mcp-server/src/error-codes/allocator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:55:21Z",
+      "completed_at": "2026-11-19T23:57:31Z",
+      "duration_ms": 130000,
+      "summary": [
+        "Audited allocator.ts, allocator.test.ts, and the three documentation deliverables against all 14 audit areas plus the dependency chain it reaches (redact.ts, provider-api.ts, settings-schema.ts, config-store.ts, temporary-codes.ts, provider-registry.ts, project-info.ts) for reachability. No Critical, High, or Medium findings. Security sign-off: PASS. Four Low/Info hardening observations recorded (unredacted context field persisted to temporary-codes.json; temporary-codes.json not written with the restrictive 0o600 mode config.json uses; confirmation that policy centralization and abort/throw disambiguation hold; confirmation that A01/A06/A07/A09/A10 surface nothing in this file's scope)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/allocator.ts",
+          "mcp-server/tests/error-codes/allocator.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/src/error-codes/redact.ts",
+          "mcp-server/src/error-codes/provider-api.ts",
+          "mcp-server/src/error-codes/settings-schema.ts",
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/src/error-codes/temporary-codes.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/src/error-codes/project-info.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:57:31Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept across allocator.ts and its reachable dependencies (redact.ts, provider-api.ts, settings-schema.ts, config-store.ts, temporary-codes.ts, provider-registry.ts); no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:58:56Z",
+      "completed_at": "2026-11-19T23:59:57Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Reviewed allocator.ts, allocator.test.ts, and the three documentation deliverables (constraints.md, api-surface.md, data-flows.md). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. tsc --noEmit clean. All 5 acceptance criteria verified by direct code inspection against provider-api.ts's contract and config-store/temporary-codes/redact modules. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/allocator.ts",
+          "mcp-server/tests/error-codes/allocator.test.ts",
+          "mcp-server/docs/agents/project-manifest/constraints.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:59:57Z",
+          "note": "No blocking issues. The policy pipeline correctly centralizes retry/fallback/redaction decisions out of providers as designed. Abort-vs-throw disambiguation via signal.aborted in callProvider() correctly classifies failures. Every fallback path routes through fallBackToTemporary() which redacts detail before it leaves the function, and provider logging goes through createRedactingLogger(). Documentation deliverables (constraints.md's new 'Policy Lives in the Allocator, Not in Providers' section, api-surface.md's allocateErrorCode/ErrorCodeResult entry, data-flows.md's Flow T) are present and accurate."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T00:06:55Z",
+      "completed_at": "2026-11-20T00:08:37Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Verified allocator.ts's three named documentation deliverables (constraints.md's \"Policy Lives in the Allocator, Not in Providers\", api-surface.md's allocateErrorCode/ErrorCodeResult entry, data-flows.md's Flow T) were already accurate. Gap analysis found api-surface.md's \"Error-Code Provider Contract\" section had never been updated for config-store.ts, project-info.ts, temporary-codes.ts, plugin-loader.ts or provider-registry.ts (WP-004/WP-005's modules) — its own intro line claimed they were \"documented in their own WPs' manifest updates\" but that documentation didn't exist anywhere. Added all five missing module sections in dependency order and reworded the section intro to state this is now the single documentation home for every src/error-codes/ module."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "high",
+          "timestamp": "2026-11-20T00:08:37Z",
+          "note": "api-surface.md's Error-Code Provider Contract section was missing five modules (config-store, project-info, temporary-codes, plugin-loader, provider-registry) despite claiming they were documented elsewhere; fixed by adding all five sections and correcting the misleading intro sentence."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T00:08:37Z",
+  "last_updated": "2026-11-20T00:08:37Z"
+}

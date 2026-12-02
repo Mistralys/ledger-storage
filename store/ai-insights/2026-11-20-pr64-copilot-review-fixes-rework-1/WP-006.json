@@ -1,0 +1,228 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Config salvage warning in the GUI",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Surface the error-code config's salvage/corruption state (already classified internally) to the GUI as a `warning` field and a banner on the Error Codes tab, without changing `loadErrorCodeConfig()`'s signature, return value or stderr output.\n\n**Scope:**\n- `mcp-server/src/error-codes/config-store.ts`\n- `mcp-server/gui/api-error-codes.ts` (`handleGetErrorCodeConfig`, `ErrorCodeConfigResponse`)\n- `mcp-server/gui/public/views/config-error-codes.js`\n- `mcp-server/gui/public/api-client.js` (JSDoc only)\n- `mcp-server/tests/error-codes/config-store.test.ts`\n- `mcp-server/tests/gui/api-error-codes.test.ts`\n\n**Deliverables:**\n- `readErrorCodeConfig(): Promise<{ config: ErrorCodeConfig; warning?: string }>` exported from `config-store.ts`, built on the existing `readConfigState()`, with field paths for `salvaged` and a fixed reason for `corrupt`/`unreadable`; no warning for `missing`/`ok`; never a value or parser message.\n- `loadErrorCodeConfig()` rewritten as a wrapper that writes `[error-codes] {warning}` to stderr when present and returns `config`, with its external signature, return value and stderr output unchanged for every config state.\n- `ErrorCodeConfigResponse` extended with `warning?: string`; `handleGetErrorCodeConfig` uses `readErrorCodeConfig()` and returns `warning` when present. Save and Test handlers keep using `loadErrorCodeConfig()`.\n- `config-error-codes.js` gains `ecConfigWarning`: set from the config response in the lazy load, rendered as a `UI.banner('error', …)` above the settings form, cleared in `ecResetState()`, and documented in the module's state comment.\n- `api-client.js`'s `getErrorCodeConfig` JSDoc updated to the new response shape.\n- Tests proving `readErrorCodeConfig`'s warning text per state, that `loadErrorCodeConfig`'s stderr line and return value are unchanged, that `handleGetErrorCodeConfig` passes `warning` through (and omits it when absent), and that the banner renders, is escaped, and clears on `ecResetState()`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The GUI is where the user edits the config and can act on a salvage warning, whereas an agent reading `ErrorCodeResult.warning` could not repair it; that field already carries the temporary-log notice and would need merging rules. This follows the `{ data, warning? }` degraded-read shape already used by `listTemporaryCodes`.\n\n**Rejected Approaches:** Adding the warning to the MCP tool's `ErrorCodeResult.warning` too was rejected for the reasons above. Throwing on salvage was rejected because it breaks the \"never blocks allocation\" guarantee.\n\n**Notes:** Depends on WP-005, since both edit `gui/api-error-codes.ts` (the plan states step 5 runs before step 6 for this reason). `gui/api-error-codes.ts` is also touched by WP-004 (`resolveErrorCodeProviderDataDir` call site, different lines) — three WPs (WP-004, WP-005, WP-006) share this file; sequencing among them is the Dependency Sequencer's task per WP-004's Notes. Precedes WP-007, since both edit `config-error-codes.js` (the plan states step 6 runs before step 7 for this reason) — `config-error-codes.js` must expose its final `ecResetState()`/warning shape before WP-007 maps it into the tab registry.\n\n**Code Observations:** `readConfigState()` classification (`missing | ok | salvaged | corrupt | unreadable`) confirmed at `config-store.ts` L165–L192; `loadErrorCodeConfig()` confirmed at L209–L220 writing to stderr only today `[brief]`. Callers of `loadErrorCodeConfig` confirmed: `src/tools/error-codes.ts` L31, `gui/api-error-codes.ts` L133/207/300 `[brief]`. `config-error-codes.js`'s existing `ecTemporaryWarning` pattern (L54, rendered L271, cleared L82–L88, set L352–L377) confirmed as the template for the new `ecConfigWarning` `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "GET /api/error-codes/config returns warning naming the invalid field paths for a salvaged config and the fixed reason for a corrupt or unreadable one; no warning is returned for a missing or valid file, and no warning contains a value or parser message. (AC-09)",
+      "met": true
+    },
+    {
+      "criterion": "loadErrorCodeConfig() keeps its signature, return value and stderr output for every config state (missing, ok, salvaged, corrupt, unreadable). (AC-10)",
+      "met": true
+    },
+    {
+      "criterion": "The Error Codes tab shows the config warning as a banner, and leaving the tab clears it. (AC-11)",
+      "met": true
+    },
+    {
+      "criterion": "No seeded secret or parser text appears in any rendered warning.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:23:19Z",
+      "completed_at": "2026-11-20T19:28:42Z",
+      "duration_ms": 323000,
+      "summary": [
+        "Surfaced the error-code config's salvage/corruption state to the GUI as a `warning` field and a banner on the Error Codes tab, without changing loadErrorCodeConfig()'s signature, return value, or stderr output."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/gui/public/api-client.js",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/gui/api-error-codes.test.ts",
+          "mcp-server/tests/gui/config-error-codes-view.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:42Z",
+          "note": "readErrorCodeConfig() and loadErrorCodeConfig() both reuse readConfigState()'s existing sanitized reason/salvaged text (never a value, never the raw JSON-parser message) for the warning, rather than inventing a separate GUI-facing message. This keeps loadErrorCodeConfig a true wrapper (byte-identical stderr output, verified by a parity test) while still satisfying the GUI's 'never a value or parser message' requirement.",
+          "loc": "mcp-server/src/error-codes/config-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:42Z",
+          "note": "handleGetErrorCodeConfig/ErrorCodeConfigResponse extended cleanly: buildConfigResponse() grew an optional warning param, Save/Test handlers were untouched (they still call loadErrorCodeConfig(), per the WP's scope).",
+          "loc": "mcp-server/gui/api-error-codes.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:42Z",
+          "note": "config-error-codes.js: ecConfigWarning mirrors the existing ecTemporaryWarning pattern (module state, reset in ecResetState, rendered via UI.banner('error', ...) which escapes internally). Also cleared after a successful Save, since a PUT rewrites a fully-validated config.json and resolves any prior salvage/corruption condition.",
+          "loc": "mcp-server/gui/public/views/config-error-codes.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:28:58Z",
+      "completed_at": "2026-11-20T19:29:57Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Verified WP-006 (config salvage warning in the GUI) end to end: tsc --noEmit is clean, the three targeted test files pass (118/118), and the full regression sweep across error-codes/gui/storage/tools suites passes (103 files, 2659 tests, 0 failures). All four AC confirmed by direct code+test inspection: AC-09 (readErrorCodeConfig warning per state, never a value/parser message — config-store.test.ts L84-150), AC-10 (loadErrorCodeConfig byte-identical stderr/signature parity — L155-168), AC-11 (banner renders/escapes/clears on ecResetState and after a clean Save — config-error-codes-view.test.ts L761-818), and no-secret-leak via explicit XSS/secret-value assertions in both the store and view tests."
+      ],
+      "metrics": {
+        "tests_passed": 2659,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:29:57Z",
+          "note": "No additional test observations beyond what's already logged — coverage for this WP's warning surfacing (read, wrapper parity, API passthrough, banner render/escape/clear) is thorough and specific (XSS payload, secret-leak, and byte-for-byte stderr parity assertions all present)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:30:17Z",
+      "completed_at": "2026-11-20T19:31:12Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Audited 4 source files (config-store.ts, gui/api-error-codes.ts, config-error-codes.js, api-client.js JSDoc) plus their test files across all 14 audit areas. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/gui/public/api-client.js",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/gui/api-error-codes.test.ts",
+          "mcp-server/tests/gui/config-error-codes-view.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:31:12Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Key checks: (1) A02/Data Handling — warning text for salvaged config is field-paths-only (never a value); for corrupt/unreadable it is a fixed classification string, never the raw JSON-parser message that would quote file content holding secrets (config-store.ts L178, L213-227) — verified against config-store.test.ts assertions that explicitly check seeded secret/prefix values (ERR, s3cret) never appear. (2) A03/XSS — the warning reaches the DOM only via UI.banner() -> escapeHtml() (components.js L64-66), confirmed by config-error-codes-view tests asserting escaped output for injected markup. (3) A01/A07 — no new endpoint or auth surface added; GET /api/error-codes/config is read-only and unchanged in access pattern from the existing route. (4) Race/staleness — ecConfigWarning is set only inside the ecVisit-guarded lazy-load callback and cleared in ecResetState()/after a successful Save, preventing a stale response from writing a warning into a since-left tab. (5) A06 — no new dependencies introduced by this WP (package.json unchanged in scope)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:31:31Z",
+      "completed_at": "2026-11-20T19:32:41Z",
+      "duration_ms": 70000,
+      "summary": [
+        "Reviewed all 4 implementation files (config-store.ts, gui/api-error-codes.ts, config-error-codes.js, api-client.js JSDoc) plus their 3 test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The implementation follows the existing readConfigState/ecTemporaryWarning patterns closely: readErrorCodeConfig() is a thin layer on the existing classification, loadErrorCodeConfig() became a true wrapper (verified by a byte-identical stderr-parity test), the GUI banner is escaped via UI.banner, and the visit-token guard prevents stale responses from writing into a since-left tab. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/gui/public/api-client.js",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/gui/api-error-codes.test.ts",
+          "mcp-server/tests/gui/config-error-codes-view.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:32:41Z",
+          "note": "config-store.ts: readErrorCodeConfig()/loadErrorCodeConfig() share a single sanitization rule (field paths only, fixed reason strings, never a value or raw parser message), eliminating any risk of the stderr and GUI warning texts drifting apart. See gold-nugget observation."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:32:41Z",
+          "note": "gui/api-error-codes.ts: handleUpdateErrorCodeConfig's PUT response never carries a warning (buildConfigResponse(updated) omits the param), an implicit contract the GUI's clear-after-save logic depends on; not independently pinned by a server-side test today. Not blocking — flagged for awareness, see convention observation."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:32:58Z",
+      "completed_at": "2026-11-20T19:35:35Z",
+      "duration_ms": 157000,
+      "summary": [
+        "Updated the mcp-server and GUI manifests to describe the new config-salvage-warning surfacing: added readErrorCodeConfig() to mcp-server's api-surface.md and file-tree.md config-store.ts entries, documented its wrapper relationship with loadErrorCodeConfig(); extended the GUI manifest's ErrorCodeConfigResponse interface, GET route description, ec* function/state tables, file-tree.md's config-error-codes.js entry, and data-flows.md's Error-Code Provider Config & Test Flow section (added the missing GET flow diagram, fixed a stale \"backend-only\" intro, and documented ecConfigWarning's lifecycle). api-client.js's JSDoc and the module's own state comment were already updated correctly by the implementation pass, so no further change was needed there."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/gui/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:34:04Z",
+          "note": "mcp-server/docs/agents/project-manifest/api-surface.md and file-tree.md documented only loadErrorCodeConfig()/updateErrorCodeConfig() for config-store.ts and had no mention of the new readErrorCodeConfig() export. Updated both to describe readErrorCodeConfig()'s classification contract and loadErrorCodeConfig()'s wrapper relationship to it.",
+          "loc": "mcp-server/docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "high",
+          "timestamp": "2026-11-20T19:34:45Z",
+          "note": "gui/docs/agents/project-manifest/api-surface.md's ErrorCodeConfigResponse interface, the error-codes route table, the ec* function table, and the ec* module-state table had no mention of the new warning field / ecConfigWarning banner. Added the warning field to the interface with a paragraph explaining when it's present (GET only, never on PUT), updated handleGetErrorCodeConfig's route description, ecBuildTabHtml/ecHandleSave's descriptions, and added an ecConfigWarning row to the module-state table.",
+          "loc": "mcp-server/gui/docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:35:19Z",
+          "note": "gui/docs/agents/project-manifest/data-flows.md's section 14 opened with \"Backend-only as of this revision — the GUI's Error Codes settings tab ... is introduced by a later WP\", which was already false (the tab shipped in WP-013, long before this WP) and contradicted the same section's own \"Tab-side guards\" paragraph a few lines below. Fixed the intro, added a missing GET /api/error-codes/config flow diagram (previously only PUT/POST were diagrammed), and documented ecConfigWarning's set/clear lifecycle in the Tab-side guards paragraph.",
+          "loc": "mcp-server/gui/docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:35:35Z",
+  "last_updated": "2026-11-20T19:35:35Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T19:28:42Z",
+      "notes": [
+        "readErrorCodeConfig() in config-store.ts is the new GUI-facing read path; loadErrorCodeConfig() is unchanged in behavior (verified by a stderr-parity test) and remains the path used by the Save/Test handlers and src/tools/error-codes.ts. The warning text is deliberately the same already-sanitized text readConfigState() produces internally (field paths for salvaged, the fixed classification reason for corrupt/unreadable) — it never includes a stored value or the raw JSON-parser message."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,169 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Config tab registry, per-tab reset/leave, visit tokens",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Replace `config.js`'s three hand-written tab lists and its cross-module field resets with one `CONFIG_TABS` descriptor array, and give every tab module a visit token so a late async response can never render into the wrong tab.\n\n**Scope:**\n- `mcp-server/gui/public/views/config.js`\n- `mcp-server/gui/public/views/config-stores.js`\n- `mcp-server/gui/public/views/config-model-registry.js`\n- `mcp-server/gui/public/views/config-persona-models.js`\n- `mcp-server/gui/public/views/config-error-codes.js` (registry mapping only)\n- `mcp-server/gui/public/index.html` (`?v=` bump for the four changed view scripts)\n- `mcp-server/tests/gui/config-tabs.test.ts` (new)\n- `mcp-server/tests/gui/config-error-codes-view.test.ts` (source-check update)\n\n**Deliverables:**\n- `config-stores.js`: `csVisit`, `csResetState()` (increments `csVisit`, closes the modal, removes `csClickHandler`, resets every `cs*` field). All async callbacks (`csHandleModalSave`, `csRefreshTab`, the delete/sync handlers in `csWireEvents`, `csMoveStore`) capture `csVisit` and return early when stale.\n- `config-model-registry.js`: `mrVisit`, `mrResetState()`, `mrLeaveTab(discarded)` (increments; resets only when `discarded`). `mrDoSave` and `mrDoLoadDefaults` guarded by the visit token.\n- `config-persona-models.js`: `pmVisit`, `pmResetState()`, `pmLeaveTab(discarded)` with the same semantics. `pmDoSave`, `pmDoRebuild` (and its nested refresh) and the `pmWireEvents` callbacks guarded; a stale `pmDoRebuild` still clears `pmIsBuilding` before returning, since that flag spans visits.\n- `config.js`: `CONFIG_TABS` array (`general`, `stores`, `personaModels`, `modelRegistry`, `errorCodes`), each with `{ key, label, render, leave, reset }`; tab buttons generated from it; `renderConfigTabContent` looks up the descriptor; `renderConfigPage` resets every `configDirty` key and calls each descriptor's `reset()`; the tab-bar handler keeps its existing `confirm()` guard, records `discarded`, and calls the left tab's `leave(discarded)`. No direct reference to another module's `cs*`/`mr*`/`pm*`/`ec*` fields remains in `config.js`.\n- `config-error-codes.js` mapped to `{ leave: ecResetState, reset: ecResetState }` in the registry.\n- Module header comments of all five files updated to describe the new contract.\n- `index.html`'s `?v=` bumped for the four changed view scripts.\n- `config-tabs.test.ts` (new, jsdom via `vm.runInThisContext`) covering: buttons generated from `CONFIG_TABS`; a source scan finding no `cs`/`mr`/`pm`/`ec`-prefixed identifier in `config.js`; every `views/config-*.js` file has a descriptor; a deferred request resolved after a tab switch leaves `#config-tab-content` and module state untouched for Stores, Model Registry and Persona Models; a stale `pmDoRebuild` still clears `pmIsBuilding`; leave-without-discard keeps Model Registry/Persona Models state, leave-after-discard resets it; `renderConfigPage` calls every `reset()`.\n- `config-error-codes-view.test.ts`'s existing source check (previously asserting `config.js` contains `ecResetState()` directly) updated to assert `config.js` references `ecResetState` through `CONFIG_TABS`.\n\n**Estimated Complexity:** High\n\n**Rationale:** The tab registry is the durable shape for the Configuration view: adding a sixth tab today means editing three places in `config.js` plus remembering field resets; after this change it means one descriptor, and a test fails when a `config-*.js` module is missing from the registry. Persona Models and Model Registry get `leave(discarded)` that resets only on discard, because their page-load arguments are not refreshed after a save — resetting unconditionally would re-initialise from stale data, a regression.\n\n**Rejected Approaches:** Self-registration (`CONFIG_TABS.push` in each module) was rejected because the registry would need to be declared in a file loaded earlier (`utils.js`), which spreads ownership. Keeping per-field reset lists in `config.js` was rejected as the exact duplication the synthesis flagged. For leave semantics, reset-on-every-leave (as Stores and Error Codes do) was rejected for Model Registry/Persona Models because it would re-initialise from stale page-load arguments after a save.\n\n**Notes:** Depends on WP-006, since both edit `config-error-codes.js` (the plan states step 6 runs before step 7). Not split per-module because the registry mechanism only works once every module exposes its final `reset`/`leave` shape simultaneously — a partial registry (e.g. three modules converted, two not) would leave `config.js` in a half-refactored, untestable state. This is the same order-of-magnitude as WP-003 (file count), not a granularity outlier.\n\n**Code Observations:** `config.js` (226 lines) confirmed hand-resetting fields at L54–L62, hand-building five tab buttons at L66–L71, and dispatching via if/else at L128–L148 `[brief]`. GUI constraint §25 *Config Tab Modules* confirmed at `mcp-server/gui/docs/agents/project-manifest/constraints.md` L514–L534, with only `config-error-codes.js` today implementing points 2/3/5 fully `[brief]`. `config-stores.js`'s unguarded async callbacks confirmed at L376/400 (`csHandleModalSave`), L417–L425 (`csRefreshTab`), L502/534 (`csWireEvents`), L682 (`csMoveStore`) `[brief]`. `config-model-registry.js`'s `mrDoSave`/`mrDoLoadDefaults` confirmed at L516–L575/L579ff with listeners attached inside the content element (L242–L464), so re-render releases them `[brief]`. `config-persona-models.js`'s `pmDoRebuild` nested `Promise.all` re-render confirmed at L586–L627; `renderPersonaModelsTab` (L641ff) confirmed keeping state across non-discarding switches because page-load arguments are not refreshed after a save `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "config.js holds no reference to any cs*, mr*, pm* or ec* state variable. Every views/config-*.js module has a CONFIG_TABS entry, and the tab buttons are generated from CONFIG_TABS. (AC-12)",
+      "met": true
+    },
+    {
+      "criterion": "For Stores, Model Registry and Persona Models, a request that settles after the user left the tab writes nothing into #config-tab-content and changes no module state, except the visit-spanning pmIsBuilding flag, which is cleared. (AC-13)",
+      "met": true
+    },
+    {
+      "criterion": "Leaving Model Registry or Persona Models without discarding keeps their state; leaving after a confirmed discard resets it. (AC-14)",
+      "met": true
+    },
+    {
+      "criterion": "config-helpers.test.ts still passes unchanged (loader unchanged; new module globals do not break it).",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/gui/public/index.html's ?v= query string is bumped for all four changed view scripts (config.js, config-stores.js, config-model-registry.js, config-persona-models.js), so a browser does not serve a cached pre-refactor copy.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:36:06Z",
+      "completed_at": "2026-11-20T19:46:59Z",
+      "duration_ms": 653000,
+      "summary": [
+        "Replaced config.js's hand-written tab lists with a CONFIG_TABS descriptor registry, and gave Stores, Model Registry and Persona Models a monotonic visit token following the config-error-codes.js ecVisit reference pattern, so a late async response can never render into the wrong tab or repopulate cleared state."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/public/views/config.js",
+          "mcp-server/gui/public/views/config-stores.js",
+          "mcp-server/gui/public/views/config-model-registry.js",
+          "mcp-server/gui/public/views/config-persona-models.js",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/gui/public/index.html",
+          "mcp-server/tests/gui/config-tabs.test.ts",
+          "mcp-server/tests/gui/config-error-codes-view.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 2001,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:46:59Z",
+          "note": "### Implementation Summary\nReplaced config.js's three hand-written tab lists (button HTML, per-field resets, if/else dispatch) with a single CONFIG_TABS array of { key, label, render, leave, reset } descriptors. config.js now locates the active tab via configFindTab(key) and never touches another module's state directly. Gave config-stores.js (csVisit/csResetState), config-model-registry.js (mrVisit/mrLeaveTab/mrResetState) and config-persona-models.js (pmVisit/pmLeaveTab/pmResetState) the same visit-token contract config-error-codes.js already had (ecVisit/ecResetState), and guarded every async call site in those three modules so a late response bails out when stale. Model Registry and Persona Models get leave(discarded) semantics; Stores and Error Codes always reset unconditionally. pmIsBuilding is deliberately left untouched by a non-discarding leave and is always cleared by pmDoRebuild's own callback even when stale, mirroring ecSaveInFlight. Bumped index.html's ?v= for the four changed view scripts and updated config-error-codes-view.test.ts's source-check test to assert the CONFIG_TABS mapping.\n\n### Verification Summary\n- Tests run: npx vitest run tests/gui/ (full GUI suite, including the new config-tabs.test.ts)\n- Type checking: npx tsc --noEmit (mcp-server)\n- Static analysis: none configured for this module (no ESLint config, per development-commands.md)\n- Result: PASS— 2001/2001 tests passed, zero TypeScript errors\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) config-stores.js / config-error-codes.js: csResetState()/ecResetState() each serve both the leave and reset roles in CONFIG_TABS, since neither tab has a keep-state-unless-discarded case.\n- [medium] (decision) config.js: CONFIG_TABS is the single source of truth for tab buttons, rendering dispatch and per-tab state cleanup.\n\n#### Follow-Up Items\n- [medium] config-stores.js: fixed dead code uncovered while writing csResetState() — config.js's old code guarded a csCloseModal function never defined in config-stores.js. csResetState() now calls the shared closeModal() for real.\n- [medium] config-model-registry.js / config-persona-models.js: all newly-guarded async call sites now capture the module's visit token and bail out in both .then and .catch when stale, closing the gap versus config-error-codes.js's pre-existing ecVisit coverage."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:47:16Z",
+      "completed_at": "2026-11-20T19:49:00Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build (tsc --noEmit) clean. Full GUI test suite (72 files / 2001 tests) passes, including the new config-tabs.test.ts covering AC-12 through AC-14 against the real source via vm.runInThisContext. Manually read config.js, config-stores.js, config-model-registry.js, config-persona-models.js, config-error-codes.js and index.html to independently confirm: CONFIG_TABS is the sole tab-dispatch/reset mechanism with zero cs*/mr*/pm*/ec* leakage into config.js; every async callback in Stores/Model Registry/Persona Models is guarded by its module's visit token; Model Registry/Persona Models implement leave(discarded) correctly (state kept unless discarded); pmIsBuilding is cleared unconditionally by pmDoRebuild's own callback even when stale; index.html's ?v= was bumped for all four changed view scripts plus config-error-codes.js. config-helpers.test.ts and all other config-related backend tests pass unchanged (regression clean)."
+      ],
+      "metrics": {
+        "tests_passed": 2001,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:49:00Z",
+          "note": "No bugs found in the implementation. One pre-existing manifest doc (mcp-server/gui/docs/agents/project-manifest/constraints.md §25) is now stale relative to the new leave(discarded) contract — flagged as a coverage-gap observation for Documentation, not a blocker for this WP since constraints.md was outside WP-007's declared scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:49:17Z",
+      "completed_at": "2026-11-20T19:50:47Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Reviewed all 8 declared files (config.js, config-stores.js, config-model-registry.js, config-persona-models.js, config-error-codes.js registry mapping, index.html, config-tabs.test.ts, config-error-codes-view.test.ts). 0 Blocking, 0 Fix-Forward needed, 1 Documentation-Forward tagged. Re-ran the full verification stack independently (vitest tests/gui/config-tabs.test.ts + config-error-codes-view.test.ts: 70/70 pass; tsc --noEmit: clean). PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/public/views/config.js",
+          "mcp-server/gui/public/views/config-stores.js",
+          "mcp-server/gui/public/views/config-model-registry.js",
+          "mcp-server/gui/public/views/config-persona-models.js",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/gui/public/index.html",
+          "mcp-server/tests/gui/config-tabs.test.ts",
+          "mcp-server/tests/gui/config-error-codes-view.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:50:47Z",
+          "note": "[documentation-forward] mcp-server/gui/docs/agents/project-manifest/constraints.md §25 \"Config Tab Modules\", point 3 (\"Cleanup on tab switch\"), says a tab's reset function is called \"unconditionally\" on every tab switch. That is no longer accurate for Model Registry and Persona Models, which now implement leave(discarded) and only reset their cached state when discarded is true (state is kept on a non-discarding leave, per AC-14). Update point 3 — and the \"five integration points\" framing generally — to describe the leave(discarded) contract alongside the always-reset Stores/Error Codes case, and add Model Registry/Persona Models as reference implementations of visit-token guarding (point 5) alongside config-error-codes.js."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:50:47Z",
+          "note": "No Blocking findings. config.js's CONFIG_TABS registry is a clean single source of truth (tab buttons, dispatch, reset) with zero cs*/mr*/pm*/ec* leakage, confirmed both by reading the file and by the new config-tabs.test.ts source-scan test. Every async call site in config-stores.js, config-model-registry.js and config-persona-models.js captures its module's visit token before the request and checks it in both .then and .catch; pmIsBuilding is correctly cleared unconditionally ahead of the visit check in pmDoRebuild, matching its documented visit-spanning-flag semantics."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:51:03Z",
+      "completed_at": "2026-11-20T19:55:19Z",
+      "duration_ms": 256000,
+      "summary": [
+        "Updated the GUI manifest to describe the CONFIG_TABS registry and per-module visit-token/leave(discarded) contract WP-007 introduced. Resolved the reviewer's documentation-forward item (constraints.md §25 said reset ran \"unconditionally\" on tab switch, no longer true for Model Registry/Persona Models) and proactively updated file-tree.md and api-surface.md, which had the same staleness but were not flagged by the reviewer. No changelog entry added — per this plan's convention (see memory), changelog.md is owned by the final WP-009, not per-WP."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/docs/agents/project-manifest/constraints.md",
+          "mcp-server/gui/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:55:19Z",
+          "note": "Addressed reviewer documentation-forward: constraints.md §25 point 3 updated to describe leave(discarded) alongside always-reset Stores/Error Codes; points 2/5 and the per-tab table updated to name Model Registry/Persona Models/Stores as reference implementations alongside config-error-codes.js."
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-11-20T19:55:19Z",
+          "note": "file-tree.md and api-surface.md's entire config.js/config-*.js descriptions predated this refactor (if/else dispatch, hand-written field resets, zero mention of CONFIG_TABS, configFindTab, or any cs*/mr*/pm* visit token). Rewrote both in full for the five tab modules — this was not reviewer-forwarded but found by searching both manifests for every changed symbol."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:55:19Z",
+  "last_updated": "2026-11-20T19:55:19Z"
+}

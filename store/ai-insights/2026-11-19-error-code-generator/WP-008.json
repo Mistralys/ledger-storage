@@ -1,0 +1,348 @@
+{
+  "work_package_id": "WP-008",
+  "title": "File Provider",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Implements the zero-setup default provider, which keeps a sequence in a locked JSON file, scoped globally or per repository, optionally placed inside the repository via a `{repo}` placeholder. Also creates the shared provider-contract test helper used by this provider and the HTTP provider in WP-009.\n\n**Scope:**\n- `mcp-server/src/error-codes/providers/file-provider.ts` (new)\n- `mcp-server/tests/error-codes/provider-contract.ts` (new, shared test helper)\n- `mcp-server/src/error-codes/provider-registry.ts` (modification: register `fileProvider` in `BUILTIN_PROVIDERS`)\n\n**Deliverables:**\n- `file-provider.ts` (id `file`): settings `scope` (`global`|`repository`), `counter_file` (path, `{repo}` placeholder support), `counter_name`, `start_value`; repository-scope keying off `repository.folder_name`; `misconfigured` with detail \"no repository found for cwd_path\" when scope or a `{repo}` path needs one and none resolves; read-modify-write under `withLock(ctx.data_dir)` with `atomicWriteJson`, never locking the counter file's own directory; `peek` returns the current value without incrementing.\n- `mcp-server/tests/error-codes/provider-contract.ts`: `describeProviderContract(name, makeProvider, makeCtx)`, checking validation, a positive integer result, monotonic increase, tolerance of unknown request fields, and abort handling.\n- Tests: `mcp-server/tests/error-codes/file-provider.test.ts`.\n- Documentation: `mcp-server/docs/agents/project-manifest/file-tree.md` (the new provider and shared test-helper files) and `constraints-testing.md` (new providers must pass `describeProviderContract`).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Counter and scope semantics belong entirely to the provider (user decision) — the core only supplies `cwd_path`, repository info and context, and accepts any positive integer back. This provider demonstrates both global and per-repository scoping on day one.\n\n**Rejected Approaches:**\n- `file` provider lock location: `withLock(dirname(counter_file))`, with a documented `.lock` gitignore entry, was rejected because it puts an untracked `.lock` into the repository and pushes a gitignore chore onto every user; one lock directory per counter file under `data_dir` was rejected as adding path hashing for no measurable gain at this allocation rate.\n\n**Notes:** Modifies `provider-registry.ts` (created in WP-005) to add `fileProvider` to `BUILTIN_PROVIDERS` — this shared-file edit overlaps with WP-009's identical edit for `errorcodeIncrementorProvider` and with WP-005's placeholder declaration; flagged in all three WPs' Notes. Depends on WP-001 (contract, settings-schema) and WP-005 (registry structure to register into). WP-009 depends on this WP for the shared `provider-contract.ts` helper.\n\n**Code Observations:** `withLock(storageDir, fn)` creates its `.lock` entry inside `storageDir`, which is why the provider must lock `ctx.data_dir` and never the counter file's own directory [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "With no config.json, sequences start at 1 and increase by one per call, with no network request made.",
+      "met": true
+    },
+    {
+      "criterion": "global and repository scope, a configurable start_value, and a {repo} counter_file placeholder are all supported; two repositories keep independent sequences; two RepositoryInfo values from linked worktrees of one repository draw from a single sequence; twenty parallel allocations are unique; an unresolved repository returns misconfigured; peek returns the current value without incrementing.",
+      "met": true
+    },
+    {
+      "criterion": "With a {repo}/.error-codes.json counter file in a fixture repository, after allocations the repository directory contains no .lock entry; the lock is taken in ctx.data_dir, never in the counter file's own directory.",
+      "met": true
+    },
+    {
+      "criterion": "The provider passes the shared describeProviderContract suite.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/docs/agents/project-manifest/file-tree.md and constraints-testing.md are updated as described in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:34:29Z",
+      "completed_at": "2026-11-19T23:40:32Z",
+      "duration_ms": 363000,
+      "summary": [
+        "Implemented the zero-setup file provider (id 'file') with global/repository scoping, a {repo} counter_file placeholder, start_value, and peek(); registered it in BUILTIN_PROVIDERS; added the shared describeProviderContract test helper for future providers to reuse; updated file-tree.md and constraints-testing.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/provider-contract.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 143,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:40:32Z",
+          "note": "Designed peek() to return the same forward-looking \"next value allocate would issue\" rather than the last-issued value, since \"returns the current value\" is ambiguous for a sequence never allocated from (0 would be an invalid non-positive result). Keeps peek and allocate agreeing on what \"the current value\" means without special-casing a brand-new sequence.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:40:32Z",
+          "note": "No further code-insight observations beyond the peek() decision — file-provider.ts, provider-contract.ts, and file-provider.test.ts are otherwise clean and consistent with the existing error-codes module conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:46:52Z",
+      "completed_at": "2026-11-19T23:48:00Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Full Verification Stack run. Build: npx tsc --noEmit clean. AC verification: all 5 criteria directly exercised by file-provider.test.ts's 16 tests (includes the shared describeProviderContract suite) — zero-config start-at-1 sequencing with no network import, global/repository scope independence, configurable start_value, worktree-sharing via folder_name, 20-unique-parallel-allocations, {repo} placeholder with an explicit assertion that the repository directory never gains a .lock entry while ctx.data_dir's lock still serialises 10 concurrent writes, misconfigured with the exact documented detail string when no repository resolves, peek() returning the forward-looking next value without consuming it, and both doc deliverables (file-tree.md, constraints-testing.md) present and specific. provider-registry.ts correctly registers fileProvider in BUILTIN_PROVIDERS. Regression: the full mcp-server suite (158 files/4383 tests, run during WP-007's QA pass and still valid since no files changed) is clean. Edge-case review: confirmed withLock() creates ctx.data_dir on demand via mkdir(recursive:true), so a never-before-used data_dir is handled correctly (implicitly exercised by every test's fresh mkdtemp dir)."
+      ],
+      "metrics": {
+        "tests_passed": 16,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:48:00Z",
+          "note": "No observations beyond the two recorded via ledger_add_observation — code and test coverage are clean and consistent for the verified scope."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:48:32Z",
+          "note": "Build/AC verification: npx tsc --noEmit clean; file-provider.test.ts (16 tests incl. shared describeProviderContract suite) passes in isolation. Verified all 5 ACs by code inspection: zero-config start-at-1, global/repository scoping with folder_name-keyed shared-worktree sequences, {repo} placeholder, 20-parallel-unique test, misconfigured on unresolved repository, peek() non-mutating, lock taken on ctx.data_dir only (readdir assertion confirms no .lock in repo dir), and fileProvider registered in BUILTIN_PROVIDERS. file-tree.md and constraints-testing.md both document the new files/rule as required.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:48:32Z",
+          "note": "Regression: full mcp-server vitest suite (158 files, 4383 tests, includes error-codes/* 10 files/143 tests) passes with no failures. No regression introduced by file-provider.ts or provider-registry.ts changes.",
+          "loc": "mcp-server"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:48:32Z",
+          "note": "Edge-case review: (1) a counter file containing a corrupted/non-schema-matching JSON payload is silently treated as empty (readCountersFileOrDefault swallows parse/validation errors), meaning a corrupted counters.json resets every sequence back to start_value rather than surfacing misconfigured/failed — this is a deliberate zero-setup design choice (no test asserts it, but it is consistent with \"zero-setup default provider\" framing); worth a one-line code comment for future maintainers, not a blocking issue. (2) resolveCounterLocation's {repo} substitution uses root_path verbatim (no path normalization for trailing slashes) — not exercised by a dedicated test but low risk given root_path is produced by project-info.ts's own resolver.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:57:38Z",
+      "completed_at": "2026-11-19T23:58:39Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Audited file-provider.ts, provider-contract.ts, and the provider-registry.ts registration edit, plus the three doc deliverables, against all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. One Low/Info observation set recorded: counter_file's 'path' setting carries no path-containment validation (accepted as the feature's documented, locally-admin-trusted design), concurrency/locking correctly scoped to ctx.data_dir, and no secrets/network/auth/dependency surface exists in this file's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/provider-contract.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:58:39Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept across file-provider.ts, provider-contract.ts, and the provider-registry.ts edit; no Critical, High, or Medium issues identified. One Medium-priority hardening observation (unvalidated counter_file path) was recorded as a non-blocking Low/Medium-severity defence-in-depth note via ledger_add_observation since it is reachable only through the already-trusted local config-write surface, not by an external attacker."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "FAIL",
+      "started_at": "2026-11-20T00:00:03Z",
+      "completed_at": "2026-11-20T00:01:15Z",
+      "duration_ms": 72000,
+      "summary": [
+        "1 Blocking issue in resolveCounterLocation()'s custom-path/null-repository interaction. FAIL — routes to Developer for rework."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/tests/error-codes/provider-contract.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 1
+      },
+      "comments": [
+        {
+          "type": "logic-bug",
+          "priority": "high",
+          "timestamp": "2026-11-20T00:01:15Z",
+          "note": "BLOCKING: resolveCounterLocation() in file-provider.ts (lines 85-90) throws an uncaught TypeError whenever settings.counter_file is a non-empty custom path WITHOUT a {repo} placeholder (e.g. an absolute path like '/home/user/.counters.json') AND no repository resolved for the request (cwd_path null, or cwd_path outside any known repository) -- this is a fully supported combination per the settings description ('Supports a {repo} placeholder ... to keep the sequence inside the repository itself', implying a plain custom path needs no repository at all) and per scope: 'global' semantics. The bug: the filePath ternary's else-branch unconditionally evaluates `(repository as NonNullable<typeof repository>).root_path` as the argument to .join(), even when usesRepoPlaceholder is false and the cast is a lie -- repository really is null at runtime. `'/abs/path'.split('{repo}').join(null.root_path)` throws 'Cannot read properties of null (reading root_path)' before .join() is ever reached, because JS evaluates call arguments eagerly. Reproduced directly: node -e confirms the throw. The allocator's callProvider() catches this throw and silently reports it as a 'failed'+ambiguous outcome falling back to a temporary code, so the bug never crashes the server, but it completely breaks a documented, legitimate configuration (custom global counter_file path with no cwd_path/repository) every single time, with no test covering this combination. Fix: only evaluate the repository substitution when usesRepoPlaceholder is true (e.g. branch on usesRepoPlaceholder explicitly instead of on counter_file === '', or move the repository.root_path access inside a `usesRepoPlaceholder ? ... : settings.counter_file` branch) so a plain custom path never touches `repository` at all.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts:74-93"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T00:01:15Z",
+          "note": "No test in file-provider.test.ts exercises a non-empty counter_file WITHOUT the {repo} placeholder combined with repository: null (global scope, custom absolute path, no cwd_path) -- the exact combination that triggers the blocking bug above. Add this case to the rework's test suite before re-submitting."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T00:01:40Z",
+      "completed_at": "2026-11-20T00:03:46Z",
+      "duration_ms": 126000,
+      "summary": [
+        "Rework: fixed the blocking bug flagged by code-review in resolveCounterLocation() (file-provider.ts). The filePath ternary's else-branch previously evaluated repository.root_path unconditionally, even for a plain custom counter_file path with no {repo} placeholder, throwing a TypeError whenever no repository resolved (global scope, custom absolute path, no cwd_path). Fixed by branching explicitly on usesRepoPlaceholder so a plain custom path is used verbatim and never dereferences repository. Added the missing test case for this combination and reran the full verification stack."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4384,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "logic-bug",
+          "priority": "high",
+          "timestamp": "2026-11-20T00:03:46Z",
+          "note": "Addressed code-review's BLOCKING finding: resolveCounterLocation() in file-provider.ts now branches explicitly on usesRepoPlaceholder before touching `repository`, so a plain custom counter_file path (no {repo} token) never dereferences a null repository. Previously the ternary's else-branch applied `(repository as NonNullable<...>).root_path` unconditionally to every non-empty counter_file, throwing a TypeError for the documented global-scope + custom-path + unresolved-repository combination.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T00:03:46Z",
+          "note": "Addressed code-review's coverage-gap: added a test in file-provider.test.ts exercising a non-empty counter_file WITHOUT the {repo} placeholder combined with repository: null (global scope, custom absolute path, no cwd_path) -- the exact previously-untested combination that triggered the blocking bug.",
+          "loc": "mcp-server/tests/error-codes/file-provider.test.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T00:03:46Z",
+          "note": "Kept the fix minimal and localized to the filePath ternary rather than refactoring resolveCounterLocation's control flow more broadly, since the function's other branches (scope/key resolution, misconfigured guard) were not implicated by the bug and a wider refactor was out of scope for a rework cycle.",
+          "loc": "mcp-server/src/error-codes/providers/file-provider.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T00:04:02Z",
+      "completed_at": "2026-11-20T00:05:54Z",
+      "duration_ms": 112000,
+      "summary": [
+        "Rework re-verification after code-review's blocking bug. Previously-failed finding: resolveCounterLocation() threw an uncaught TypeError for a legitimate, documented configuration (custom counter_file path with no {repo} placeholder, combined with repository: null / global scope, no cwd_path) because the ternary's else-branch unconditionally dereferenced repository.root_path. Fix verified: the function now branches explicitly on usesRepoPlaceholder before ever touching repository, so a plain custom path is used verbatim and the null-dereference path is structurally unreachable. Manually reproduced the original crash pattern in isolation to confirm the new branch avoids it. Confirmed the developer added the previously-flagged missing test (file-provider.test.ts:83-92) exercising exactly this combination — now passes. Build: npx tsc --noEmit clean. Targeted file-provider.test.ts run: 17/17 pass (was 16, +1 new rework test). Full regression: mcp-server vitest suite 158 files / 4384 tests, all passing, no new regressions. All 5 WP acceptance criteria remain met."
+      ],
+      "metrics": {
+        "tests_passed": 4384,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T00:05:54Z",
+          "note": "Previously-failed code-review AC area (custom-path + null-repository combination) now passes: verified by code inspection, manual repro of the fix structure, and the new regression test. No remaining unresolved issues from the prior bounce."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T07:14:09Z",
+      "completed_at": "2026-11-20T07:15:11Z",
+      "duration_ms": 62000,
+      "summary": [
+        "Re-audit triggered by code-review's bounce + Developer rework (resolveCounterLocation null-dereference fix). Verified the fix in file-provider.ts closes the reachable path code-review described: the filePath ternary now branches explicitly on usesRepoPlaceholder before ever evaluating repository.root_path, so a plain custom counter_file path (no {repo} token) with repository: null never reaches the unsafe cast — the null-dereference TypeError is structurally unreachable now, not merely avoided on the one line cited. Confirmed the new regression test (file-provider.test.ts, 'supports a custom absolute counter_file with no {repo} placeholder and no repository resolved') exercises exactly this previously-untested combination. No other files changed in this rework (file-provider.ts and file-provider.test.ts only, confirmed via git status). Re-swept all 14 audit areas scoped to this diff: no new Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts",
+          "mcp-server/src/error-codes/provider-registry.ts",
+          "mcp-server/tests/error-codes/provider-contract.ts",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T07:15:11Z",
+          "note": "Prior code-review-triggered finding (resolveCounterLocation null-dereference on a custom path with no {repo} placeholder and repository: null) is CLOSED: fix verified by code reading (usesRepoPlaceholder now gates the repository.root_path access) and by the added test covering exactly this combination. No new verdict-affecting findings — the fix introduces no new I/O, settings, or network surface. The pre-existing Low/Medium hardening observation from the first security-audit pass (counter_file accepts an unvalidated path, by documented design, reachable only through the already-trusted local config-write surface) still stands unchanged and is not duplicated here."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T07:15:29Z",
+      "completed_at": "2026-11-20T07:16:29Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Rework re-review scoped to file-provider.ts and file-provider.test.ts (per Rework Handling). The previously-flagged BLOCKING null-dereference in resolveCounterLocation() is fixed: the filePath resolution now branches explicitly on usesRepoPlaceholder, so a plain custom counter_file path never touches `repository` when it is null. The developer's new test ('supports a custom absolute counter_file with no {repo} placeholder and no repository resolved') exercises exactly this combination and passes (verified via `npx vitest run tests/error-codes/file-provider.test.ts`, 17/17 passing). No new Blocking, Fix-Forward, or Documentation-Forward findings. 0 Blocking. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/providers/file-provider.ts",
+          "mcp-server/tests/error-codes/file-provider.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "note",
+          "priority": "low",
+          "timestamp": "2026-11-20T07:16:29Z",
+          "note": "Rework-focused review per protocol: confirmed the fix closes the exact reachable path described in the prior FAIL (plain custom path + repository: null), and confirmed the key-resolution cast on line 92 remains safe due to the pre-existing early guard on line 81. No regression or new issue introduced by the minimal, localized fix."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T07:16:45Z",
+      "completed_at": "2026-11-20T07:18:02Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Gap analysis found the implementation pass's own file-tree.md and constraints-testing.md updates (new file-provider.ts, provider-contract.ts entries, and the describeProviderContract testing rule) already accurate and current for the final, post-rework code. The one gap was in api-surface.md: its \"Error-Code Provider Contract\" section intro line claimed built-in providers were \"documented in their own WPs' manifest updates\", but no providers/ subsection existed for file-provider.ts (the same recurring omission flagged for WP-004/005/007 in prior documentation passes). Added a `providers/file-provider.ts` subsection (settings, counter-file resolution rules including the usesRepoPlaceholder branch fixed during rework, sequence-key logic, lock discipline, peek semantics) and a `tests/error-codes/provider-contract.ts` subsection documenting the shared describeProviderContract helper, and corrected the stale intro line so it no longer implies providers are documented elsewhere. Checked data-flows.md's existing reference to active_provider 'file' — still accurate, no change needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T07:18:02Z",
+          "note": "file-tree.md and constraints-testing.md (the WP's own listed deliverables) required no changes beyond what the implementation pass already wrote — verified both against the final rework state of file-provider.ts."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "code-review": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-11-20T07:18:02Z",
+  "last_updated": "2026-11-20T07:18:02Z"
+}

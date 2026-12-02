@@ -1,0 +1,172 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Tracked self-heal write, ENOTEMPTY teardown fix, and full verification gate",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Track `handleGetProject`'s fire-and-forget self-heal write in a module-level set so tests can await it directly instead of sleeping, removing the `ENOTEMPTY` teardown race at its cause; this WP also hosts the plan's full-suite verification gate once every other implementation WP (WP-001 through WP-007) has landed.\n\n**Scope:**\n- `mcp-server/gui/api.ts`\n- `mcp-server/tests/gui/api.test.ts`\n- `mcp-server/tests/gui/multi-store-api.test.ts`\n- Full repository verification: `mcp-server/` (`tsc`, build, `vitest run`)\n\n**Deliverables:**\n- A module-level `pendingSelfHeals = new Set<Promise<void>>()` in `gui/api.ts`; the L718 self-heal write's promise is added on start and removed in `finally` (failures still swallowed).\n- `__awaitPendingSelfHealsForTesting(): Promise<void>` exported (`@internal`, test-only), awaiting `Promise.all([...pendingSelfHeals])`.\n- The comment above the write updated to describe the tracking.\n- `tests/gui/api.test.ts`'s `afterEach` awaits `__awaitPendingSelfHealsForTesting()` before `rm`; the five `setTimeout(r, 20)` sleeps that wait for a self-heal write (L267, L311, L335, L352, L374) replaced by the same await; a new test asserting the helper resolves only after the `.meta.json` write is visible; any 5 ms sleep kept for an unrelated reason is left in place with a comment stating why.\n- The same `afterEach` await added to `tests/gui/multi-store-api.test.ts`.\n- Full-suite verification run twice: `npx tsc --noEmit`, `npm run build`, `npx vitest run` (run twice) in `mcp-server/`, both runs green, guarding against the teardown race this WP fixes. `tests/error-codes/` wall-clock duration reported before and after WP-003's change (that number is captured during this run).\n\n**Estimated Complexity:** High\n\n**Rationale:** The fix goes to the cause — an untracked fire-and-forget write — rather than the symptom (`rm` retries), because retries would leave the 20 ms sleeps timing-dependent and would mask any future leaked write. The self-heal write itself stays fire-and-forget in production: no request ever awaits it, so no request pays extra lock latency on every project view.\n\n**Rejected Approaches:** `rm(…, { maxRetries })` (a synthesis suggestion) was rejected because it hides the cause and keeps the timing-dependent sleeps. Making `handleGetProject` await the write itself was rejected because it would add lock latency to every production project view.\n\n**Notes:** Shares `gui/api.ts` with WP-001 (different section of the file — the shared `isNodeError` import vs. the self-heal tracking) and with WP-005 (validation-error call sites at L1030/1074/1165, different section again); the plan's stated dependency (\"Step 1 before steps 4–8 only where they edit the same files\") means the Dependency Sequencer should order WP-001 before WP-008, and before WP-005 for the same reason. This WP hosts the plan's exit gate because it is the last implementation-bearing WP in the plan's own step order (step 8 of 8); the gate's commands must be run from a fresh checkout/build state, not reused from a developer's local cache, to avoid a false-clean baseline.\n\n**Code Observations:** `handleGetProject`'s fire-and-forget write confirmed at `gui/api.ts` L669–L718, the only such write in `gui/*.ts`/`src/gui/*.ts` `[brief]`. The failing test triggering it confirmed at `tests/gui/api.test.ts` L109–L112 (`afterEach`) and the sleeping tests at L267/311/335/352/374 `[brief]`. No test in the suite uses `rm(…, { maxRetries })` today `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "tests/gui/api.test.ts contains no sleep that waits for a self-heal write; its afterEach and that of tests/gui/multi-store-api.test.ts await __awaitPendingSelfHealsForTesting() before removing the temp directory. (AC-15)",
+      "met": true
+    },
+    {
+      "criterion": "The self-heal tracking set never grows unbounded: every tracked write is removed in finally regardless of success or failure.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate — covers WP-001, WP-002, WP-003, WP-004, WP-005, WP-006 and WP-007. npx tsc --noEmit, npm run build and two consecutive npx vitest run passes in mcp-server/ show no new failures against a recorded baseline. The baseline is obtained by running the same three commands in a temporary git worktree checked out at the run's base commit (the merge-base with the base branch), before any of this plan's changes are applied. Failures present in both the baseline and the post-change run are out of scope; only failures new since the baseline fail this criterion. (AC-16)",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:55:49Z",
+      "completed_at": "2026-11-20T19:59:30Z",
+      "duration_ms": 221000,
+      "summary": [
+        "Added a module-level pendingSelfHeals tracking Set in gui/api.ts and a test-only __awaitPendingSelfHealsForTesting() export; the handleGetProject self-heal write now registers its promise on start and removes it in finally regardless of outcome, while staying fire-and-forget for production callers. Replaced the five timing-dependent setTimeout(r, 20) sleeps in tests/gui/api.test.ts, and added the same afterEach await in tests/gui/multi-store-api.test.ts, removing the ENOTEMPTY teardown race at its root cause. Added a new test asserting the helper's resolution is itself proof the write landed on disk (no sleep/retry). Ran the plan's full verification gate: tsc --noEmit, npm run build, and two consecutive vitest run passes in mcp-server/ all green (4654 tests), plus a baseline comparison run from a temporary git worktree at the merge-base with origin/main (d2982adc) confirming no new failures."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/api.ts",
+          "mcp-server/tests/gui/api.test.ts",
+          "mcp-server/tests/gui/multi-store-api.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:59:30Z",
+          "note": "### Implementation Summary\nTracked handleGetProject's fire-and-forget self-heal write (gui/api.ts) in a module-level `pendingSelfHeals: Set<Promise<void>>`. Each write's promise is added when the write starts and removed in `.finally()` regardless of success/failure, so the set never grows unbounded. Exported `__awaitPendingSelfHealsForTesting()` (@internal, test-only) that awaits `Promise.all([...pendingSelfHeals])`. Updated the comment above the write site to describe the tracking rationale. Updated tests/gui/api.test.ts and tests/gui/multi-store-api.test.ts afterEach hooks to await the helper before rm(), and replaced all five self-heal-waiting setTimeout(r, 20) sleeps with the same await. Added a new test that asserts the helper's resolution is itself the proof the .meta.json write landed — no sleep or retry loop needed.\n\n### Verification Summary\n- Tests run: npx vitest run tests/gui/api.test.ts tests/gui/multi-store-api.test.ts (targeted, 182 passed); npx vitest run (full suite, run twice, mcp-server/) — 4654 tests passed both times; npx vitest run tests/error-codes/ (235 tests, ~1.93s wall) for the WP-003 duration comparison\n- Static analysis run: npx tsc --noEmit (mcp-server/); npm run build (tsc project build)\n- Baseline comparison: temporary git worktree at merge-base(HEAD, origin/main) = d2982adc; same three commands run there — 4223 tests passed, zero failures. No failures present in either baseline or post-change run; AC-16 satisfied.\n- Result: PASS — all commands clean, no new failures\n\n### Code Insights\n#### Implementation Decisions\n- [low] mcp-server/gui/api.ts: Placed pendingSelfHeals and __awaitPendingSelfHealsForTesting() in the existing 'Internal helpers' section directly above notFound(), rather than opening a new section, to keep test-only internals co-located with the file's other low-level helpers.\n- [low] mcp-server/gui/api.ts (handleGetProject): The tracked promise's own const binding (selfHealPromise) is referenced inside its .finally() callback to self-remove from the Set — valid because the closure only executes after the synchronous assignment completes; confirmed clean by tsc.\n\n#### Follow-Up Items\n- The tests/error-codes/ suite did not exist at the plan's merge-base (origin/main @ d2982adc) — it was added later on this feature branch (WP for error-code allocator, prior to this plan). A true before/after wall-clock comparison for WP-003's change therefore has no pre-WP-003 baseline reachable via git history in this session (Developer agents do not commit per-WP); the only duration available is the current post-change run (~1.93s wall, 235 tests). Future verification of WP-003's specific timing improvement should capture the duration immediately before WP-003's own implementation lands, since the full-suite baseline here cannot supply it.\n"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:59:43Z",
+      "completed_at": "2026-11-20T20:01:54Z",
+      "duration_ms": 131000,
+      "summary": [
+        "Verified the tracked self-heal write, the ENOTEMPTY teardown fix, and ran the plan's full-suite verification gate. All three acceptance criteria confirmed met."
+      ],
+      "metrics": {
+        "tests_passed": 4654,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:01:54Z",
+          "note": "No defects found. Build, AC verification, regression, and edge-case layers all clean."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T20:01:54Z",
+          "note": "No test directly forces store.writeProjectMeta to reject to empirically prove pendingSelfHeals cleans up on a failed write; correctness is proven only by code inspection (the .then().catch().finally() chain always runs finally). Recommend a dedicated failure-injection test asserting the Set returns to size 0 after a rejected write.",
+          "loc": "mcp-server/gui/api.ts (pendingSelfHeals), mcp-server/tests/gui/api.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:01:54Z",
+          "note": "pendingSelfHeals is a module-level singleton per module-registry instance. Safe under Vitest's current file-level isolation (verified via 3 repeated runs), but future concurrent tests in the same file that call handleGetProject without awaiting __awaitPendingSelfHealsForTesting() between them could see cross-test write leakage. Worth a comment in the file for future test authors.",
+          "loc": "mcp-server/gui/api.ts (pendingSelfHeals)"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:02:12Z",
+      "completed_at": "2026-11-20T20:03:12Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Reviewed 3 files (gui/api.ts, tests/gui/api.test.ts, tests/gui/multi-store-api.test.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The self-heal tracking Set and finally-based cleanup are correctly implemented, the two-write-race was additionally fixed by consolidating duration_ms and active_ms/pipeline_runs self-heals into one selfHealUpdates object flushed in a single writeProjectMeta() call, and all five timing-dependent sleeps plus a new visibility-proof test were verified in place. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/gui/api.ts",
+          "mcp-server/tests/gui/api.test.ts",
+          "mcp-server/tests/gui/multi-store-api.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:03:12Z",
+          "note": "No Blocking issues found. Code is clean, well-commented, and matches all deliverables verbatim: module-level pendingSelfHeals Set, finally-based removal regardless of outcome, updated comment describing the tracking, afterEach awaits in both test files replacing the five setTimeout(r, 20) sleeps, new helper-visibility test, and the two unrelated 5ms archive/unarchive timestamp-ordering sleeps correctly left in place with an explanatory comment."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:03:12Z",
+          "note": "Verified QA's PASS verification stack is consistent with the code under review: no remaining self-heal-waiting sleeps in tests/gui/api.test.ts or tests/gui/multi-store-api.test.ts (grep confirmed), and the only remaining 20ms self-heal-style sleeps in the repo are in unrelated GUI frontend test files (project-detail-auto-update.test.ts, project-detail-poll.test.ts, project-list.test.ts) outside this WP's scope."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:03:30Z",
+      "completed_at": "2026-11-20T20:05:53Z",
+      "duration_ms": 143000,
+      "summary": [
+        "Documented the pendingSelfHeals test-seam mechanism added by this WP's implementation: new api-surface.md entries for the module-level pendingSelfHeals Set and the exported __awaitPendingSelfHealsForTesting() test hook; a new constraints-testing.md section (\"Fire-and-Forget Self-Heal Writes Use the pendingSelfHeals Test Seam\") documenting the reusable pattern (analogous to the existing withLock fast-lock seam) so future self-heal-style writes adopt await-instead-of-sleep instead of reintroducing a timing-dependent sleep; a cross-reference added to data-flows.md's handleGetProject self-heal paragraph; and a short clause added to file-tree.md's gui/api.ts entry. No code-review documentation-forward items were raised for this WP (0 Documentation-Forward). Per this plan's convention, mcp-server/changelog.md is owned by the plan's final WP-009 and was intentionally left untouched here."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints-testing.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:05:53Z",
+          "note": "Documentation pass complete for this WP's self-heal tracking and test-seam mechanism; all touched documents cross-reference each other (api-surface.md <-> constraints-testing.md <-> data-flows.md <-> file-tree.md)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T20:05:53Z",
+  "last_updated": "2026-11-20T20:05:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T20:01:54Z",
+      "notes": [
+        "WP-008 QA PASS. Verification stack executed: (1) Build — npx tsc --noEmit and npm run build both clean. (2) AC verification — all 3 AC confirmed: no self-heal sleeps remain in either test file (two unrelated 5ms sleeps for archive/unarchive timestamp ordering correctly left in place), afterEach hooks in both test files await __awaitPendingSelfHealsForTesting(), new helper-visibility test passes, finally-cleanup logic confirmed by code inspection. (3) Regression — full suite (npx vitest run) run twice consecutively in mcp-server/: 169 files / 4654 tests passed both times, zero failures; targeted self-heal test files additionally run 3 extra times with no ENOTEMPTY recurrence; tests/error-codes/ duration reproduced at ~1.90s/235 tests, consistent with Developer's reported baseline. (4) Edge cases — flagged one medium coverage-gap (no failure-injection test for the Set cleanup path) and one low-priority note on module-singleton test isolation; neither blocks PASS since code inspection confirms correctness and no regression was found. No corrective rework needed before handoff to code-review."
+      ]
+    }
+  ]
+}

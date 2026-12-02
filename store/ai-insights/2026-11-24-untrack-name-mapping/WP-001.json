@@ -1,0 +1,255 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Tolerant Name-Mapping Loader and MCP Server Integration",
+  "description": "**Plan Context:** `personas/name-mapping.json` is a generated build artefact whose model fields come from each user's gitignored model registry files, so this plan stops tracking it, adds it to `.gitignore`, and makes every consumer survive its absence.\n\n**Description:** Replace `constants.ts`'s module-load `require` of `personas/name-mapping.json` with a new tolerant, mtime-reloading loader module, and switch the one source consumer (`workflow-handoff.ts`) and its two test importers to it.\n\n**Scope:**\n- `mcp-server/src/utils/name-mapping.ts` (new)\n- `mcp-server/src/utils/constants.ts`\n- `mcp-server/src/tools/workflow-handoff.ts`\n- `mcp-server/tests/utils/name-mapping.test.ts` (new)\n- `mcp-server/tests/utils/constants-no-io.test.ts` (new)\n- `mcp-server/tests/integration/auto-handoff.test.ts`\n- `mcp-server/tests/gui/handoff-config-integration.test.ts`\n- Docs: `mcp-server/docs/agents/project-manifest/{api-surface,data-flows,file-tree,constraints,tech-stack}.md`, `mcp-server/docs/agents/workflow-specification/auxiliary-systems.md`, `docs/agents/project-manifest/cross-system-dependencies.md`, `docs/agents/project-manifest/live-workspace.md`, `personas/docs/persona-build-system.md`, `personas/docs/agents/project-manifest/{constraints-cross-system,data-flows,api-surface,file-tree}.md`\n- `mcp-server/changelog.md` (coordinated with WP-003 — see Notes)\n\n**Deliverables:**\n- New `name-mapping.ts` exporting `resolveNameMappingPath()`, `getAgentNames()`, `isNameMappingPresent()` and test-only `_resetNameMappingCache()`, with `TargetNames`/`NameMappingEntry` moved from `constants.ts`\n- `constants.ts` with `AGENT_NAMES`, `createRequire` and `_require` removed entirely (no file I/O remains)\n- `workflow-handoff.ts` reading `getAgentNames()[nextAgent as AgentRole]` instead of `AGENT_NAMES[nextAgent]`\n- `auto-handoff.test.ts` and `handoff-config-integration.test.ts` migrated to `getAgentNames()`, plus a new test proving the payload omits the three target names without throwing when the loader returns `{}`\n- New unit test suite for the loader's full state machine (present / missing / malformed / non-array / mtime reload / cache hit / warning dedup / path resolution against a mocked `WORKSPACE_ROOT`)\n- Updated mcp-server, hub and personas documentation describing the lazy, tolerant, mtime-reloaded consumer instead of the tracked-file / module-load description\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Only the build should create the file, and the mapping must degrade rather than crash when absent since the handoff payload already treats the target-specific names as optional; a dedicated loader module isolates the file I/O so that the GUI server (which only needs `constants.ts` for unrelated exports) no longer depends on a generated artefact at module load. Anchoring `resolveNameMappingPath()` on the existing `WORKSPACE_ROOT` from `ledger-root.ts`, read per call rather than cached, keeps the GUI tests' existing `ledger-root.js` mock effective with no new override parameter.\n\n**Rejected Approaches:** Fail-fast with a clear error — turns a routine post-pull state into an outage of every ledger tool. Generating the file at server start via `scripts/lib/name-mapping.js` — couples the compiled TS server to root JS build scripts and writes into `personas/` from the runtime. Seeding a tracked default (the `model-registry.ts` `local.json`-from-`default.json` pattern) or on-demand generation — the mapping is derived from persona YAML, so a tracked default or an on-demand build could disagree with the deployed persona files after a pull without a re-sync; omitting the names is safer because the primary `agent_name` in the handoff comes from `getAgentHandle()`, which scans the deployed files and is always accurate. Keeping the I/O in `constants.ts` behind a try/catch — every importer of an unrelated constant, including the GUI server, would still pay for and depend on a generated file. Loading once at first use, or reloading on every call — load-once keeps today's stale-version-after-rebuild bug; reading on every call re-parses JSON on every handoff for no benefit over an mtime check.\n\n**Notes:** This WP does not add the `mcp-server/changelog.md` entry; per the Changelog Convention (one WIP entry, never a second), the single combined entry describing both the loader and the GUI setup notices is added by WP-003, which completes last in the dependency chain. `mcp-server/tests/gui/handoff-config-integration.test.ts` does not mock `ledger-root.js`, so its default path resolves to the real mapping produced by the `pretest` build — do not add a mock there. Unblocks WP-002 (the GUI server currently crashes at start-up only because it imports `constants.ts`, which this WP stops doing file I/O in).\n\n**Code Observations:**\n- `mcp-server/src/utils/constants.ts` L10–13 `createRequire`/`_require` (one use, L205); L127–193 `TargetNames`/`NameMappingEntry` interfaces; L204–208 `AGENT_NAMES` evaluated at module load, throws `MODULE_NOT_FOUND` when missing [brief]\n- `mcp-server/src/tools/workflow-handoff.ts` L227: `AGENT_NAMES[nextAgent as AgentRole]` with an already-tolerant conditional spread [brief]\n- `mcp-server/tests/integration/auto-handoff.test.ts` L8, used L734–837; `mcp-server/tests/gui/handoff-config-integration.test.ts` L29, asserts L134–136, no `ledger-root.js` mock — these are the only importers of `AGENT_NAMES` outside docs [brief]\n- `mcp-server/src/utils/ledger-root.ts` L6–16 exports `WORKSPACE_ROOT`, already the single workspace-root anchor used by the GUI [brief]\n- `mcp-server/tests/gui/api-models.test.ts` L30–45 mocks `ledger-root.js` with a getter, proving per-call reads follow a mocked root [brief]\n- `mcp-server/src/utils/agent-registry.ts` L187–200 `getAgentHandle()`/`getAgentId()` build the handoff's primary `agent_name` independently of the name mapping [brief]\n- `mcp-server/package.json` L14 `pretest` always rebuilds the mapping before tests run [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`mcp-server/src/utils/constants.ts` no longer exports `AGENT_NAMES` and no longer imports `createRequire` or reads `personas/name-mapping.json`.",
+      "met": true
+    },
+    {
+      "criterion": "`getAgentNames()` returns ledger entries keyed by role when the file exists; returns `{}` without throwing when missing, malformed, or not an array; writes exactly one stderr warning per failure kind (deduplicated, reset on success), and writes nothing to stdout.",
+      "met": true
+    },
+    {
+      "criterion": "`getAgentNames()` reflects a rewritten file (changed `mtimeMs`) without a process restart, and does not re-read the file when the mtime is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`resolveNameMappingPath()` reads `WORKSPACE_ROOT` from `./ledger-root.js` on every call (not into a module-level constant), verified by a test that mocks `ledger-root.js` with a getter.",
+      "met": true
+    },
+    {
+      "criterion": "With the mapping missing, the auto-handoff payload is still produced and omits `cc_agent_name`, `vs_agent_name` and `da_agent_name`; with it present, the three fields match the file.",
+      "met": true
+    },
+    {
+      "criterion": "`node mcp-server/dist/index.js` starts successfully when `personas/name-mapping.json` is absent.",
+      "met": true
+    },
+    {
+      "criterion": "The listed mcp-server, hub and personas documents no longer state or imply the file is Git-tracked, and describe the new loader module and its reload behaviour.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-24T08:24:16Z",
+      "completed_at": "2026-11-24T08:31:35Z",
+      "duration_ms": 439000,
+      "summary": [
+        "Added a new tolerant, mtime-reloading src/utils/name-mapping.ts loader for personas/name-mapping.json (resolveNameMappingPath, getAgentNames, isNameMappingPresent, test-only _resetNameMappingCache), carrying the TargetNames/NameMappingEntry types moved from constants.ts.",
+        "Removed all file I/O from constants.ts: createRequire/_require and the module-load AGENT_NAMES block are gone, replaced by a pointer comment to name-mapping.ts.",
+        "Switched workflow-handoff.ts's one AGENT_NAMES read to a per-call getAgentNames() lookup; the existing conditional-spread guard already tolerates a missing entry.",
+        "Migrated the two existing test importers (auto-handoff.test.ts, handoff-config-integration.test.ts) from AGENT_NAMES to getAgentNames(), and added a new integration test in auto-handoff.test.ts (mocking ledger-root.js's WORKSPACE_ROOT via vi.hoisted/vi.mock, scoped to a single test) proving the auto-handoff payload is still produced and omits cc_agent_name/vs_agent_name/da_agent_name without throwing when the mapping file is absent.",
+        "Added two new unit test suites: tests/utils/name-mapping.test.ts (full state machine: path resolution against a mocked WORKSPACE_ROOT, present/missing/malformed/non-array, mtime reload vs. cache hit, stderr warning dedup across a missing->malformed->non-array->success->missing sequence, stdout silence) and tests/utils/constants-no-io.test.ts (constants.ts no longer exports AGENT_NAMES; its source no longer references createRequire or personas/name-mapping.json)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/name-mapping.ts",
+          "mcp-server/src/utils/constants.ts",
+          "mcp-server/src/tools/workflow-handoff.ts",
+          "mcp-server/tests/utils/name-mapping.test.ts",
+          "mcp-server/tests/utils/constants-no-io.test.ts",
+          "mcp-server/tests/integration/auto-handoff.test.ts",
+          "mcp-server/tests/gui/handoff-config-integration.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4668,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-24T08:31:35Z",
+          "note": "name-mapping.ts cache keyed by mtimeMs with 3-kind failure dedup (missing/malformed/non-array), reset on success; getAgentNames() never throws; isNameMappingPresent() is an independent statSync existence check."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:31:35Z",
+          "note": "constants.ts: all file I/O removed (createRequire/_require and AGENT_NAMES block deleted)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:31:35Z",
+          "note": "workflow-handoff.ts: AGENT_NAMES[nextAgent] replaced with getAgentNames()[nextAgent as AgentRole]; existing tolerant conditional-spread guard needed no change."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:31:35Z",
+          "note": "New tests/utils/name-mapping.test.ts and tests/utils/constants-no-io.test.ts cover the loader's full state machine and constants.ts's no-I/O guarantee respectively; see details above."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-24T08:36:45Z",
+      "completed_at": "2026-11-24T08:38:33Z",
+      "duration_ms": 108000,
+      "summary": [
+        "Full Verification Stack executed and passed. Build (tsc) clean; full vitest suite 171 files / 4668 tests passed with no regressions. Verified all six implementation-scoped AC directly: (1) constants.ts no longer exports AGENT_NAMES, no createRequire/_require, no reference to personas/name-mapping.json in source; confirmed via grep across src/tests that no stale AGENT_NAMES import remains anywhere. (2)-(4) tests/utils/name-mapping.test.ts exercises the full state machine (present/missing/malformed/non-array, mtime reload vs cache hit by reference-equality check, warning dedup across a missing->malformed->non-array->success->missing sequence with exact call counts, stdout silence, and per-call WORKSPACE_ROOT resolution via a mocked getter) — read and confirmed correctness of each assertion. (5) tests/integration/auto-handoff.test.ts 'name mapping missing' test and tests/gui/handoff-config-integration.test.ts confirm the auto-handoff payload is produced and cc_agent_name/vs_agent_name/da_agent_name are omitted (not undefined keys, actually absent via 'in' check) when missing, and match the file when present. (6) Manually removed personas/name-mapping.json and ran `node mcp-server/dist/index.js` directly — server started successfully, registered all tools and the agent registry, no crash; restored the file afterward. Edge-case stress test (temporary scratch test, removed after use): empty JSON array ([]) correctly treated as valid with zero warnings (distinct from the non-array failure kind), and an entry with empty nested vscode/claude_code/deep_agents objects does not throw. No regressions or defects found. AC-07 (documentation) remains unmet by design — it is the documentation pipeline stage's responsibility per the Developer's handoff notes and the WP's own Notes section, not an implementation or QA gap."
+      ],
+      "metrics": {
+        "tests_passed": 4668,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:37:23Z",
+          "note": "Build (tsc) clean and full vitest suite (171 files / 4668 tests) passes with no regressions. No gaps found at this layer.",
+          "loc": "mcp-server (full suite)"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:37:45Z",
+          "note": "Manually verified AC-6 (node mcp-server/dist/index.js starts with personas/name-mapping.json absent, no crash, tools registered normally) and confirmed no remaining AGENT_NAMES references anywhere in src/tests outside comments/test descriptions referencing the old name for historical context.",
+          "loc": "mcp-server/dist/index.js, mcp-server/src/utils/constants.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:38:16Z",
+          "note": "Ran two additional edge cases not in the shipped suite (via a temporary scratch test, since removed): (1) an empty JSON array ([]) is treated as valid — returns {} with zero stderr warnings, correctly distinct from the non-array failure kind; (2) an array entry missing nested vscode/claude_code/deep_agents sub-fields does not throw when accessed. Both passed. No fix needed; recorded for traceability since these paths are not explicitly asserted in tests/utils/name-mapping.test.ts.",
+          "loc": "mcp-server/src/utils/name-mapping.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-24T08:40:33Z",
+      "completed_at": "2026-11-24T08:41:52Z",
+      "duration_ms": 79000,
+      "summary": [
+        "Reviewed all 7 implementation-scoped files (name-mapping.ts, constants.ts, workflow-handoff.ts, and the 4 test files). 0 Blocking, 0 Fix-Forward applied, 1 Documentation-Forward tagged. Re-ran the 4 modified/new test files directly (63 tests, all green) to independently confirm QA's results rather than only re-trusting the summary. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/name-mapping.ts",
+          "mcp-server/src/utils/constants.ts",
+          "mcp-server/src/tools/workflow-handoff.ts",
+          "mcp-server/tests/utils/name-mapping.test.ts",
+          "mcp-server/tests/utils/constants-no-io.test.ts",
+          "mcp-server/tests/integration/auto-handoff.test.ts",
+          "mcp-server/tests/gui/handoff-config-integration.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 63,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-24T08:41:52Z",
+          "note": "[documentation-forward] AC-07 is intentionally unmet by this WP's implementation/QA stages — update the mcp-server, hub and personas docs listed in the WP's Scope section (mcp-server/docs/agents/project-manifest/{api-surface,data-flows,file-tree,constraints,tech-stack}.md, mcp-server/docs/agents/workflow-specification/auxiliary-systems.md, docs/agents/project-manifest/cross-system-dependencies.md, docs/agents/project-manifest/live-workspace.md, personas/docs/persona-build-system.md, personas/docs/agents/project-manifest/{constraints-cross-system,data-flows,api-surface,file-tree}.md) to stop describing personas/name-mapping.json as Git-tracked / module-load-required, and instead describe the new lazy, tolerant, mtime-reloaded src/utils/name-mapping.ts loader (getAgentNames(), isNameMappingPresent(), resolveNameMappingPath()) and its degrade-to-{} behaviour when the file is absent or malformed."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:41:52Z",
+          "note": "Architecture note: the loader correctly isolates all file I/O for the generated, gitignored name-mapping.json out of constants.ts (now confirmed I/O-free by tests/utils/constants-no-io.test.ts), which is exactly the kind of boundary discipline that keeps an unrelated consumer (the GUI server) from depending on, or crashing on, a generated build artefact. TargetNames/NameMappingEntry were cleanly relocated alongside the loader rather than left stranded in constants.ts. No gaps in the failure-mode handling (missing/malformed/non-array), the mtime-based reload, or the warning-dedup state machine — all verified directly against the implementation, not just by re-running the suite."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-24T08:42:48Z",
+      "completed_at": "2026-11-24T08:49:31Z",
+      "duration_ms": 403000,
+      "summary": [
+        "Updated all WP-001-scoped documentation files that described personas/name-mapping.json as Git-tracked and/or loaded by constants.ts's AGENT_NAMES constant at module-load/server-startup time. Replaced with accurate descriptions of the new src/utils/name-mapping.ts loader: gitignored file, lazy per-call getAgentNames()/isNameMappingPresent()/resolveNameMappingPath() with mtime-based reload (no process restart needed after a persona rebuild), and never-throws degrade-to-{} behaviour (with the auto_handoff payload's cc_agent_name/vs_agent_name/da_agent_name correctly documented as omitted as a group, not individually optional-but-present).",
+        "Files changed: mcp-server/docs/agents/project-manifest/{api-surface,data-flows,file-tree,tech-stack}.md, mcp-server/docs/agents/workflow-specification/auxiliary-systems.md, docs/agents/project-manifest/{cross-system-dependencies,live-workspace}.md, personas/docs/persona-build-system.md, personas/docs/agents/project-manifest/{constraints-cross-system,file-tree}.md. The most significant correction was in live-workspace.md, which had claimed the file is read 'at server start' / 'at process start' — the new loader means a running server now picks up a persona rebuild on its next handoff call, without a restart.",
+        "Checked mcp-server/docs/agents/project-manifest/constraints.md and personas/docs/agents/project-manifest/{data-flows,api-surface}.md (also in the WP's doc scope list) — found no stale Git-tracked or startup-load claims in those three, left unchanged as the existing text was already accurate or out of this WP's concern (generated-artefacts.md's tracked/untracked classification is WP-003's owned document).",
+        "Dispatched the ctx-architect sub-agent to regenerate the workspace's CTX Generator output (.context/**) since this is a CTX-enabled workspace (context.yaml present) and the edited manifest docs feed its aggregated documents. No context.yaml config changes were needed (sourcePaths are directory-level, not per-file); 37 documents regenerated cleanly, with the corrected prose confirmed present and no stale AGENT_NAMES/startup-load phrasing remaining under .context/."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/tech-stack.md",
+          "mcp-server/docs/agents/workflow-specification/auxiliary-systems.md",
+          "docs/agents/project-manifest/cross-system-dependencies.md",
+          "docs/agents/project-manifest/live-workspace.md",
+          "personas/docs/persona-build-system.md",
+          "personas/docs/agents/project-manifest/constraints-cross-system.md",
+          "personas/docs/agents/project-manifest/file-tree.md",
+          ".context/mcp-server/manifest-api-surface.md",
+          ".context/mcp-server/manifest-data-flows.md",
+          ".context/mcp-server/manifest-file-tree.md",
+          ".context/mcp-server/manifest-tech-stack.md",
+          ".context/mcp-server/workflow-spec-edge-cases.md",
+          ".context/mcp-server/file-structure.md",
+          ".context/mcp-server/tests.md",
+          ".context/personas/build-system-guide.md",
+          ".context/personas/manifest.md",
+          ".context/personas/file-structure.md",
+          ".context/project-manifest.md",
+          ".context/scripts.md",
+          ".context/workspace-structure.md",
+          ".context/generated-at.txt"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T08:49:31Z",
+          "note": "No further documentation observations surfaced beyond what was already logged incrementally via ledger_add_observation after each file (data-flows/file-tree; tech-stack; auxiliary-systems; cross-system-dependencies; live-workspace; persona-build-system; constraints-cross-system/file-tree). live-workspace.md's startup-timing correction was the highest-value fix in this pass since it was the one claim that, if left stale, would have misled an agent debugging why a persona rebuild wasn't reaching a running server."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-24T08:49:31Z",
+  "last_updated": "2026-11-24T08:49:31Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-24T08:31:35Z",
+      "notes": [
+        "Code-side work is complete and verified: npm run build (tsc) is clean, the full vitest suite passes (171 files / 4668 tests), and I manually confirmed `node mcp-server/dist/index.js` starts successfully with personas/name-mapping.json temporarily removed (then restored). The documentation AC ('The listed mcp-server, hub and personas documents no longer state or imply the file is Git-tracked, and describe the new loader module and its reload behaviour') is intentionally left unmet here — it is this WP's documentation-pipeline-stage responsibility, not implementation. The doc list to update is in the WP's Scope section: mcp-server/docs/agents/project-manifest/{api-surface,data-flows,file-tree,constraints,tech-stack}.md, mcp-server/docs/agents/workflow-specification/auxiliary-systems.md, docs/agents/project-manifest/cross-system-dependencies.md, docs/agents/project-manifest/live-workspace.md, personas/docs/persona-build-system.md, personas/docs/agents/project-manifest/{constraints-cross-system,data-flows,api-surface,file-tree}.md. Per the WP's Notes, do NOT add a mcp-server/changelog.md entry here — WP-003 owns the single combined WIP entry. Also per Notes: tests/gui/handoff-config-integration.test.ts intentionally does not mock ledger-root.js (left untouched in that regard) so its default path still resolves to the real, pretest-built mapping."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-24T08:38:33Z",
+      "notes": [
+        "Code-side QA complete — PASS. All six implementation-scoped AC verified directly (not just re-trusting Developer's summary): build, the two new unit test suites (name-mapping.test.ts, constants-no-io.test.ts), the auto-handoff and handoff-config-integration migrations, and a manual dist/index.js start-up with the mapping file physically removed. Two extra edge cases probed manually (empty array, entries with empty nested target-name objects) — both behave correctly, no fix needed. The remaining AC-07 (documentation) is intentionally unmet — it belongs to this WP's documentation pipeline stage; the doc file list is in the WP's Scope section and was already relayed in the Developer's handoff notes."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-24T08:41:52Z",
+      "notes": [
+        "Code review PASS, 0 blocking issues. The only remaining item is AC-07 (documentation), tagged documentation-forward with the full doc file list above — this is this WP's documentation pipeline stage responsibility, not a rework item."
+      ]
+    }
+  ]
+}

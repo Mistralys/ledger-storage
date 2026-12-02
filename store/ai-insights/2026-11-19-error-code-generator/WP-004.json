@@ -1,0 +1,210 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Core Storage Modules: Config, Project Info, Temporary Codes",
+  "description": "**Plan Context:** This plan adds a pluggable error-code allocator to the Ledger MCP server: agents call `ledger_generate_error_code` to get a new error-code base number, sourced through a versioned, third-party-extensible provider contract with built-in `file` and `errorcode-incrementor` providers, a GUI settings tab, and a new tool registry that replaces three hand-maintained tool lists.\n\n**Description:** Builds the three storage primitives the allocator and GUI depend on: the core config file, worktree-aware repository identity resolution, and the temporary-code log.\n\n**Scope:**\n- `mcp-server/src/error-codes/config-store.ts` (new)\n- `mcp-server/src/error-codes/project-info.ts` (new)\n- `mcp-server/src/error-codes/temporary-codes.ts` (new)\n\n**Deliverables:**\n- `config-store.ts`: the Zod schema and inferred type for `~/.ai-insights/error-codes/config.json`; a no-cache, no-watcher read on every call; `updateErrorCodeConfig(mutator)` as a read-modify-write under `withLock(resolveErrorCodesDir(), …)` with `atomicWriteJson(..., { mode: 0o600 })`; a missing file yields the documented defaults (`file` provider); settings of a currently-uninstalled provider are preserved untouched.\n- `project-info.ts`: `resolveRepositoryInfo(cwdPath)` walking up to the first `.git`; for a `.git` file, following `gitdir:` and, when present, `commondir` to the main repository root; no shell or `git` calls; result `{ root_path, folder_name, package_name }` or `null`.\n- `temporary-codes.ts`: the Zod schema for a temporary-entry; `issueTemporaryCode(dir, prefix, entry)`; `listTemporaryCodes(dir, filter?)`.\n- Tests: `mcp-server/tests/error-codes/config-store.test.ts`, `project-info.test.ts`, `temporary-codes.test.ts`.\n- Documentation: `mcp-server/docs/agents/project-manifest/data-flows.md` (the allocation flow's config/repository-resolution/temporary-log segments) and `mcp-server/docs/agents/project-manifest/live-workspace.md` (the live server now reads/writes `~/.ai-insights/error-codes/config.json` and `~/.ai-insights/error-codes/temporary-codes.json`).\n\n**Acceptance Criteria:** (see acceptance_criteria array)\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A dedicated config file, read per call with no cache, is used because provider settings schemas are only known at runtime and cannot fit the static `GuiConfigSchema`, and because the file holds secrets and needs its own `0600` permissions; reading it per rare allocation keeps the two server processes consistent without a watcher. Repository detection walks the filesystem rather than shelling out, for cross-platform reliability and because no `git` subprocess precedent exists in this codebase. Temporary codes are owned entirely by the core (`777` + six zero-padded digits) so providers can never affect the fallback guarantee.\n\n**Rejected Approaches:**\n- Settings storage: keys inside `gui-config.json`, or environment variables, were both rejected — runtime provider schemas don't fit the static GUI schema, and environment variables are invisible to the GUI process, so a connection test would test something else.\n- Repository detection: running `git rev-parse --git-common-dir` as a subprocess was rejected (no subprocess, cross-platform); keying on the walked (worktree) folder name was rejected because it splits one repository into several sequences; keying on `package_name ?? folder_name` was rejected because `package_name` is absent for many repositories.\n\n**Notes:** Depends on WP-001 for `atomicWriteJson`'s mode option and `resolveErrorCodesDir()`. The worktree-walk algorithm is fully specified by the research brief's verified reference to the git repository-layout documentation; no further source verification is needed. **File overlap (Consistency Pass check 3):** this WP's `live-workspace.md` update (config/temporary-codes file paths) and WP-013's `live-workspace.md` update (plugin loading path) touch the same document but different sections — no content conflict.\n\n**Code Observations:** `deriveRepoName()` (`mcp-server/src/utils/ledger-root.ts`) only derives a repository name from plan-folder paths and has no helper for an arbitrary cwd — this is why `project-info.ts` is a new module rather than a reshape of that function [brief]. `withLock(storageDir, fn)` creates a `.lock` entry inside `storageDir` [brief]. `readProjectName(projectRoot)` already exists and is reused as-is [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A missing config.json yields the documented defaults; round-trip save/load preserves values; the file is written with mode 0600 on POSIX (skipped on Windows); settings for a provider that is not currently installed survive a save untouched; ten concurrent updateErrorCodeConfig calls, each setting a different key, all land in the final file with no lost update.",
+      "met": true
+    },
+    {
+      "criterion": "resolveRepositoryInfo finds .git as a directory and returns its parent as root_path; for a .git file it reads gitdir: (relative or absolute) and, when a commondir file is present, resolves to the shared main repository root, so a worktree subdirectory and the main checkout yield the same root_path/folder_name; the absence of commondir (a submodule) or any read failure falls back to the walked directory; it returns null outside a repository; package_name comes from readProjectName(root_path).",
+      "met": true
+    },
+    {
+      "criterion": "issueTemporaryCode zero-pads to six digits after the configured prefix, starts at 1, never issues 000000, and throws once the counter would exceed 999999; entries persist and are unique under twenty parallel calls; each logged entry carries code, issued_at, provider, fallback_reason, detail, repository and context; listTemporaryCodes filters by a substring of context or repository.",
+      "met": true
+    },
+    {
+      "criterion": "mcp-server/docs/agents/project-manifest/data-flows.md and live-workspace.md are updated as described in the Deliverables.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-19T22:55:31Z",
+      "completed_at": "2026-11-19T23:03:51Z",
+      "duration_ms": 500000,
+      "summary": [
+        "Implemented the three storage primitives the error-code allocator and GUI depend on: config-store.ts (ErrorCodeConfigSchema + loadErrorCodeConfig/updateErrorCodeConfig, read-per-call with no cache, read-modify-write under withLock + atomicWriteJson mode 0600), project-info.ts (resolveRepositoryInfo walking up to .git, following gitdir:/commondir for worktrees, no subprocess), and temporary-codes.ts (TemporaryCodeEntrySchema + issueTemporaryCode/listTemporaryCodes, six-digit zero-padded counter with an explicit next_counter field, guarded by withLock). Added full unit test coverage for all three modules, including worktree/submodule fixtures, concurrent-write races and the counter-overflow case. Updated data-flows.md (new Flow R) and the workspace-root live-workspace.md with the allocation flow's config/repository-resolution/temporary-log segments."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/src/error-codes/project-info.ts",
+          "mcp-server/src/error-codes/temporary-codes.ts",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/error-codes/project-info.test.ts",
+          "mcp-server/tests/error-codes/temporary-codes.test.ts",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/live-workspace.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:03:51Z",
+          "note": "config-store.ts: loadErrorCodeConfig() treats malformed JSON or schema-validation failure as a missing file (returns defaults) rather than throwing, consistent with the module's \"never blocks an allocation\" goal.",
+          "loc": "mcp-server/src/error-codes/config-store.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:03:51Z",
+          "note": "project-info.ts: resolveRootPath() falls back to the walked directory on any read failure at any step (gitdir read, commondir read), matching the plan's \"any read failure falls back to the walked directory\" rule rather than only covering the commondir-absent case.",
+          "loc": "mcp-server/src/error-codes/project-info.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:03:51Z",
+          "note": "temporary-codes.ts: persisted file tracks an explicit next_counter field alongside the entries array (rather than re-deriving \"next\" from entries.length), so a manually edited or truncated log never silently reissues a previously-used code.",
+          "loc": "mcp-server/src/error-codes/temporary-codes.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:03:51Z",
+          "note": "withLock() (mcp-server/src/storage/file-lock.ts) via proper-lockfile takes roughly 350-850ms per contested acquisition here (10 serialized config-store updates ~7.5s; 20 serialized temporary-codes issuances ~17.5s). Pre-existing WP-001 infrastructure, not changed here, but a future high-throughput consumer may want a lighter-weight lock or a documented latency budget.",
+          "loc": "mcp-server/src/storage/file-lock.ts"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:03:51Z",
+          "note": "The WP description's Documentation deliverable names mcp-server/docs/agents/project-manifest/live-workspace.md, which does not exist; only the workspace-root docs/agents/project-manifest/live-workspace.md does, confirmed by plan.md line 707. Updated the correct root-level file instead.",
+          "loc": "docs/agents/project-manifest/live-workspace.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:07:46Z",
+      "completed_at": "2026-11-19T23:09:24Z",
+      "duration_ms": 98000,
+      "summary": [
+        "Verified all three storage primitives (config-store.ts, project-info.ts, temporary-codes.ts) against their AC. tsc --noEmit is clean, the module's own 108 tests pass, and the full mcp-server regression suite (4348 tests) passes with no breakage. Confirmed data-flows.md (new Flow R) and docs/agents/project-manifest/live-workspace.md accurately document the config/repository-resolution/temporary-log behavior. Checked two edge cases (empty commondir content, empty-string filter) and found both already handled correctly. No defects found."
+      ],
+      "metrics": {
+        "tests_passed": 4348,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:09:24Z",
+          "note": "No observations beyond those already recorded incrementally during verification (build/typecheck clean, AC coverage confirmed, regression clean, two edge cases checked and found already handled)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:11:22Z",
+      "completed_at": "2026-11-19T23:13:59Z",
+      "duration_ms": 157000,
+      "summary": [
+        "Audited all 8 artifacts (3 new storage modules, 3 test files, 2 docs) across all 14 areas. No Critical, High, or Medium findings. The config file correctly uses 0600 + locked read-modify-write; project-info.ts performs no subprocess/shell calls and falls back safely on any read failure; temporary-codes.ts correctly reserves 000000 and throws cleanly on counter exhaustion without corrupting state. Five Low/Medium hardening observations recorded (redaction backstop, file permissions, input validation, audit logging, rate-limit monitoring) — all forward-looking defense-in-depth notes for future WPs that wire these primitives to an external tool surface, none exploitable in this WP's own code. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/src/error-codes/project-info.ts",
+          "mcp-server/src/error-codes/temporary-codes.ts",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/error-codes/project-info.test.ts",
+          "mcp-server/tests/error-codes/temporary-codes.test.ts",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/live-workspace.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:13:59Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns); no Critical, High, or Medium issues identified in config-store.ts, project-info.ts, or temporary-codes.ts. Five non-blocking hardening observations recorded via ledger_add_observation (see security-audit pipeline comments)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:15:37Z",
+      "completed_at": "2026-11-19T23:16:34Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Reviewed 8 artifacts (3 new storage modules, 3 test files, 2 docs). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. All three AC-driving behaviors verified directly against the code: config-store.ts's three-stage missing/malformed/invalid-schema fallback, project-info.ts's gitdir:/commondir worktree walk with fail-closed fallbacks, and temporary-codes.ts's explicit next_counter persistence with 000000 reservation and overflow throw. Documentation updates (data-flows.md Flow R, live-workspace.md) accurately describe the implemented behavior. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/error-codes/config-store.ts",
+          "mcp-server/src/error-codes/project-info.ts",
+          "mcp-server/src/error-codes/temporary-codes.ts",
+          "mcp-server/tests/error-codes/config-store.test.ts",
+          "mcp-server/tests/error-codes/project-info.test.ts",
+          "mcp-server/tests/error-codes/temporary-codes.test.ts",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/live-workspace.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-19T23:16:34Z",
+          "note": "No blocking issues found. Code is well-documented with JSDoc explaining the rationale for each design decision (no-cache reads, fail-closed fallbacks, explicit counter persistence), matching the WP's Rationale section closely."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-19T23:19:29Z",
+      "completed_at": "2026-11-19T23:21:37Z",
+      "duration_ms": 128000,
+      "summary": [
+        "Verified the two documentation deliverables (data-flows.md Flow R, workspace-root live-workspace.md) already accurately describe config-store.ts/project-info.ts/temporary-codes.ts's behavior. Gap analysis found mcp-server/docs/agents/project-manifest/file-tree.md had no entry at all for the new src/error-codes/ and tests/error-codes/ directories (a mandatory rule per mcp-server/AGENTS.md, missed by both this WP and the earlier WP-001) — added both directories, documenting the four WP-001 provider modules and the three WP-004 storage modules by file, leaving the not-yet-documentation-reviewed plugin-loader.ts/provider-registry.ts for their owning WP's own documentation pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-19T23:21:37Z",
+          "note": "file-tree.md was missing entries for src/error-codes/ and tests/error-codes/ entirely; fixed in this pass for the WP-001 and WP-004 files that exist so far."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-19T23:21:37Z",
+  "last_updated": "2026-11-19T23:21:37Z"
+}

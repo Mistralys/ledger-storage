@@ -1,0 +1,162 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Shared Node error guard",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Replace five identical private `isNodeError` copies with one shared guard module, and introduce a `hasErrorCode` helper for the repeated `isNodeError(err) && err.code === 'X'` idiom.\n\n**Scope:**\n- `mcp-server/src/utils/node-errors.ts` (new)\n- `mcp-server/src/storage/json-state-file.ts` (delete private `isNodeError`, import shared guard)\n- `mcp-server/src/gui/model-registry.ts` (delete private `isNodeError`, import shared guard)\n- `mcp-server/src/gui/config.ts` (delete private `isNodeError`, import shared guard)\n- `mcp-server/src/gui/log-resolver.ts` (delete private `isNodeError`, import shared guard)\n- `mcp-server/gui/api.ts` (delete private `isNodeError`, import shared guard)\n\n**Deliverables:**\n- `node-errors.ts` exporting `isNodeError(err: unknown): err is NodeJS.ErrnoException` and `hasErrorCode(err: unknown, code: string): boolean`.\n- All five private copies deleted; the five files import from the new module instead.\n- `isNodeError(x) && x.code === '…'` expressions in those five files rewritten as `hasErrorCode(x, '…')`.\n- `mcp-server/tests/utils/node-errors.test.ts` (new) covering both functions.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `hasErrorCode` is introduced because the `isNodeError(err) && err.code === 'X'` idiom already repeats at the touched call sites (e.g. `src/gui/model-registry.ts` L222) — it is a comparison those call sites make routinely, not a speculative addition.\n\n**Notes:** This is a prior Out-of-Scope item reopened because the branch already added a fifth copy (`json-state-file.ts`), so consolidation belongs in this change set (`plan.md` Structural Improvements). `gui/api.ts` is also touched by WP-005 (validation-error call sites, L1030/1074/1165) and by WP-008 (tracked self-heal write, L669–718) in different parts of the file — no line-range overlap expected with either, but all three WPs edit the same file, so the Dependency Sequencer should order WP-001 before WP-005 and WP-008 per the plan's stated dependency (\"Step 1 before steps 4–8 only where they edit the same files\").\n\n**Code Observations:** Private `isNodeError` found in `mcp-server/src/storage/json-state-file.ts` L39, `mcp-server/src/gui/model-registry.ts` L87, `mcp-server/src/gui/config.ts` L266, `mcp-server/src/gui/log-resolver.ts` L505, `mcp-server/gui/api.ts` L1665 — all five confirmed by the research brief `[brief]`. `mcp-server/src/utils/` already holds small shared plain-function modules (`if-defined.ts`, `timestamp.ts`, `wp-id.ts`) with tests under `mcp-server/tests/utils/`, confirming the module placement and test-location convention `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "mcp-server/src/utils/node-errors.ts exports isNodeError and hasErrorCode, and no other source file under mcp-server/src/ or mcp-server/gui/ declares its own isNodeError. (AC-01)",
+      "met": true
+    },
+    {
+      "criterion": "isNodeError is true for an ErrnoException-shaped error and false for a plain Error, a non-error value, and an object with a non-string code.",
+      "met": true
+    },
+    {
+      "criterion": "hasErrorCode matches only the exact code passed to it.",
+      "met": true
+    },
+    {
+      "criterion": "Where the five original private bodies differed at all, the strictest predicate was kept and the difference is recorded in the WP's implementation summary.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:42:49Z",
+      "completed_at": "2026-11-20T18:46:28Z",
+      "duration_ms": 219000,
+      "summary": [
+        "Created mcp-server/src/utils/node-errors.ts exporting isNodeError and hasErrorCode, deleted the five private isNodeError copies (json-state-file.ts, model-registry.ts, config.ts, log-resolver.ts, gui/api.ts), and rewrote single-code isNodeError(x) && x.code === 'Y' call sites to hasErrorCode(x, 'Y') across all five files. Two-code OR checks in gui/api.ts kept isNodeError narrowing since hasErrorCode only covers a single code. Added mcp-server/tests/utils/node-errors.test.ts."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/node-errors.ts",
+          "mcp-server/src/storage/json-state-file.ts",
+          "mcp-server/src/gui/model-registry.ts",
+          "mcp-server/src/gui/config.ts",
+          "mcp-server/src/gui/log-resolver.ts",
+          "mcp-server/gui/api.ts",
+          "mcp-server/tests/utils/node-errors.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 2386,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:46:28Z",
+          "note": "Kept the strictest original isNodeError body (json-state-file.ts's `typeof err.code === 'string'`) in the shared node-errors.ts guard rather than the weaker `'code' in err` check used by the other four copies. Found a second isNodeError call site in json-state-file.ts (EEXIST) not listed in the WP's Code Observations; rewrote it to hasErrorCode too.",
+          "loc": "mcp-server/src/storage/json-state-file.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:46:28Z",
+          "note": "gui/api.ts has two call sites checking isNodeError(err) && (err.code === 'ENOENT' || err.code === 'ENOTDIR') — a two-code OR the single-code hasErrorCode helper does not cover. Left these using isNodeError narrowing directly rather than forcing an awkward double hasErrorCode call; exported isNodeError from node-errors.ts for this reason.",
+          "loc": "mcp-server/gui/api.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:46:28Z",
+          "note": "Added mcp-server/tests/utils/node-errors.test.ts covering isNodeError (ErrnoException shape, plain Error, non-error value, non-string code) and hasErrorCode (exact match, mismatch, non-Node error, non-string code), following the existing tests/utils/*.test.ts convention.",
+          "loc": "mcp-server/tests/utils/node-errors.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:59:09Z",
+      "completed_at": "2026-11-20T19:00:24Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Verified the shared node-errors.ts guard. tsc --noEmit is clean, full regression suite passes (167 files, 4614 tests, 0 failures). All four AC confirmed: isNodeError/hasErrorCode are the sole declarations (grep confirms no private redeclarations remain in mcp-server/src or mcp-server/gui), new unit tests cover ErrnoException-shaped errors, plain Error, non-error values and non-string code for isNodeError, and exact-match-only behavior for hasErrorCode, and the strictest original predicate (typeof code === 'string') was kept per the implementation's documented decision. Also checked the two gui/api.ts two-code OR call sites that still use isNodeError directly (not hasErrorCode) — git diff confirms behavior is unchanged from the original."
+      ],
+      "metrics": {
+        "tests_passed": 4614,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:00:24Z",
+          "note": "No additional test observations beyond those logged incrementally during verification — test infrastructure and coverage for node-errors.ts are adequate for the verified scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:03:17Z",
+      "completed_at": "2026-11-20T19:04:00Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Reviewed 7 files (new node-errors.ts + 5 consuming files + new test file). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. All five private isNodeError copies confirmed removed (grep verified no redeclarations remain); all call sites correctly use hasErrorCode or the exported isNodeError where a single-code helper doesn't fit (two-code OR in gui/api.ts). tsc --noEmit clean, node-errors.test.ts (8/8) passes. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/node-errors.ts",
+          "mcp-server/src/storage/json-state-file.ts",
+          "mcp-server/src/gui/model-registry.ts",
+          "mcp-server/src/gui/config.ts",
+          "mcp-server/src/gui/log-resolver.ts",
+          "mcp-server/gui/api.ts",
+          "mcp-server/tests/utils/node-errors.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:04:00Z",
+          "note": "No blocking issues found. Module placement (mcp-server/src/utils/) and test location (mcp-server/tests/utils/) follow existing convention (if-defined.ts, timestamp.ts, wp-id.ts). TSDoc on node-errors.ts explains the strictest-predicate decision inline, which is good practice for consolidations."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:06:00Z",
+      "completed_at": "2026-11-20T19:07:15Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Updated mcp-server/docs/agents/project-manifest/file-tree.md to document the new shared node-errors.ts module (isNodeError/hasErrorCode, consolidated from the five deleted private copies, strictest-predicate decision noted) and its new test file node-errors.test.ts. No other manifest documents needed updates: api-surface.md and the GUI manifest never documented the private isNodeError copies (consistent with sibling small utils if-defined.ts/timestamp.ts/wp-id.ts having no api-surface.md entries), so there were no stale references to fix."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:07:15Z",
+          "note": "Checked gui manifest and api-surface.md/constraints.md for stale isNodeError references — none found; only file-tree.md needed updates for the new module and test file."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:07:15Z",
+  "last_updated": "2026-11-20T19:07:15Z"
+}

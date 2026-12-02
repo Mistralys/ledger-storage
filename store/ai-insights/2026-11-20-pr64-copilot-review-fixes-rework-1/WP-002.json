@@ -1,0 +1,139 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Unique atomic-write temp path",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Give `atomicWriteJson` a per-call unique temp file name so two concurrent unlocked writers to the same target in one process no longer collide.\n\n**Scope:**\n- `mcp-server/src/storage/atomic-writer.ts`\n- `mcp-server/tests/storage/atomic-writer.test.ts`\n\n**Deliverables:**\n- Temp path changed from `` `${filePath}.tmp.${process.pid}` `` to `` `${filePath}.tmp.${process.pid}.${randomUUID()}` `` (`randomUUID` from `crypto`), used for both the write and the error-path unlink.\n- JSDoc updated to `{filePath}.tmp.{pid}.{uuid}` with a note on why the suffix exists (concurrent unlocked writers in one process).\n- New/updated tests proving two concurrent unlocked writes to the same target both resolve, the target ends up with one complete payload, and no `*.tmp.*` file remains; a failed rename leaves no temp file.\n\n**Estimated Complexity:** Low\n\n**Rationale:** A UUID needs no shared state across calls and `crypto.randomUUID` is already used elsewhere in the package (`src/storage/knowledge-store.ts`, `src/error-codes/allocator.ts`), so it introduces no new dependency.\n\n**Rejected Approaches:** A module-level counter suffix was rejected because it is unique only within one process, not across a hard restart scenario the pid alone already covers differently. A `fs.mkdtemp` sibling temp directory was rejected because it doubles the syscalls per write and changes the cleanup shape for no added safety.\n\n**Notes:** No current source or test depends on the literal `.tmp.{pid}` name (confirmed by brief grep), so this is a safe, isolated rename. Several documentation files mention the old temp-path shape (`constraints.md` L71/L81, `data-flows.md` L50, `tech-stack.md` L109, `docs/agents/workflow-specification/auxiliary-systems.md` L270) — those updates are handled by WP-009, not here.\n\n**Code Observations:** `atomic-writer.ts` L44–L85 confirmed as the only write site of the temp-path literal; 13 source-file callers were enumerated by the brief with none depending on the literal name `[brief]`. The exposure already exists today for a hard-kill scenario (a pid-named temp file also survives a kill) — unchanged by this WP, per the plan's Risks table.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "Two concurrent unlocked atomicWriteJson calls to the same target in one process both resolve, the target holds one of the two complete payloads, and no *.tmp.* file remains in the directory. (AC-02)",
+      "met": true
+    },
+    {
+      "criterion": "The error-path unlink targets the same per-call unique path the write used, not a shared one.",
+      "met": true
+    },
+    {
+      "criterion": "The JSDoc at atomic-writer.ts documents the new temp-path shape and its rationale.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:46:34Z",
+      "completed_at": "2026-11-20T18:49:01Z",
+      "duration_ms": 147000,
+      "summary": [
+        "Changed atomicWriteJson's temp path from ${filePath}.tmp.${pid} to ${filePath}.tmp.${pid}.${randomUUID()} (crypto.randomUUID) so concurrent unlocked writers to the same target in one process no longer share a temp path. Since both the write and the error-path unlink read the same tempPath local, making it per-call unique fixed both in one edit. Updated the JSDoc with the new shape and the concurrency rationale, and added tests covering a concurrent-write race, per-call path uniqueness, and no-leftover-temp-file on a failed rename."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 4600,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:49:01Z",
+          "note": "Only the single `tempPath` local needed the randomUUID() suffix (atomic-writer.ts L59) — the error-path unlink reads the same variable, so it became per-call unique automatically with no separate edit.",
+          "loc": "mcp-server/src/storage/atomic-writer.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:49:01Z",
+          "note": "Added a hoisted mockRename alongside the existing mockWriteFile pattern in atomic-writer.test.ts so the rename-failure regression test can inject a failure deterministically, following the file's existing vi.mock('fs/promises', ...) structure.",
+          "loc": "mcp-server/tests/storage/atomic-writer.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:00:32Z",
+      "completed_at": "2026-11-20T19:01:03Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Verified the unique atomic-write temp path fix. Build clean, full regression suite passes (167 files, 4614 tests, 0 failures) including atomic-writer.test.ts (9/9). All three AC confirmed by code read plus passing tests: the race regression test proves both concurrent unlocked writes resolve with no leftover temp file; the error-path unlink reads the same per-call tempPath local as the write (verified by direct code inspection, not shared); JSDoc documents the new {filePath}.tmp.{pid}.{uuid} shape and concurrency rationale. Failed-rename edge case also verified to leave no temp file."
+      ],
+      "metrics": {
+        "tests_passed": 4614,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:01:03Z",
+          "note": "No additional test observations beyond those logged incrementally during verification — test infrastructure and coverage for atomic-writer.ts are adequate for the verified scope."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:04:06Z",
+      "completed_at": "2026-11-20T19:04:24Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed atomic-writer.ts and atomic-writer.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Temp path correctly uses a per-call randomUUID() suffix for both write and error-path unlink (same local variable). JSDoc documents the new shape and rationale clearly. New tests cover the concurrent-write race, per-call path uniqueness, and no-leftover-temp-file on failed rename. 9/9 tests pass. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/atomic-writer.ts",
+          "mcp-server/tests/storage/atomic-writer.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:04:24Z",
+          "note": "No blocking issues found. Rejected-alternatives rationale (module-level counter, mkdtemp sibling dir) is documented in the WP, giving good traceability for the design decision."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:07:21Z",
+      "completed_at": "2026-11-20T19:07:41Z",
+      "duration_ms": 20000,
+      "summary": [
+        "No documentation changes made for this WP. The implementation (per-call unique temp path in atomic-writer.ts) is self-documented via the updated JSDoc already delivered in the implementation pipeline. The manifest/spec docs that mention the old .tmp.{pid} shape (constraints.md, data-flows.md, tech-stack.md, workflow-specification/auxiliary-systems.md) are explicitly scoped to WP-009 per this WP's own Notes, so updating them here would duplicate WP-009's work."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:07:41Z",
+          "note": "Verified no markdown outside the WP-009-owned manifest/spec docs and generated .context/ output references the old .tmp.{pid} shape."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:07:41Z",
+  "last_updated": "2026-11-20T19:07:41Z"
+}

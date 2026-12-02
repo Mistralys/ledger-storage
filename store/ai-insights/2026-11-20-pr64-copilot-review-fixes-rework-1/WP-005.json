@@ -1,0 +1,223 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Readable GUI validation error messages",
+  "description": "**Plan Context:** This plan reworks a prior PR's review-fixes synthesis by fixing cross-platform storage/concurrency issues, consolidating duplicated helpers, improving GUI error and config-salvage visibility, refactoring Configuration tab coordination for stale-response safety, and updating the affected documentation and changelog.\n\n**Description:** Add `describeZodIssues` so a rejected GUI request reports which field failed and why, without ever echoing a received value (which may be a secret), and wire it into the seven call sites that currently lose this detail because `ApiError.details` is never serialized.\n\n**Scope:**\n- `mcp-server/src/gui/errors.ts`\n- `mcp-server/gui/api-error-codes.ts` (four call sites: L189, L212, L291, L306)\n- `mcp-server/gui/api.ts` (three call sites: L1030, L1074, L1165)\n- `mcp-server/gui/public/views/config-error-codes.js` (confirm/switch the failed-Save message source)\n- `mcp-server/tests/gui/errors.test.ts` (new)\n- `mcp-server/tests/gui/server-error-mapping.test.ts`\n\n**Deliverables:**\n- `describeZodIssues(issues: ZodIssue[], options?)` in `errors.ts`: first issue only plus an \"and N more\" suffix; path joined with `.`, root path rendered as `body`; fixed, value-free messages for `invalid_enum_value`, `invalid_literal` and `invalid_union_discriminator`; never includes received input.\n- `errors.ts` header documents that `details` stay server-side only (tests, logs) and are never serialized by `gui/server.ts`.\n- The seven call sites rebuild their message as `` `${prefix without trailing period}: ${describeZodIssues(issues)}` ``, keeping the existing `details` argument unchanged.\n- `config-error-codes.js` confirmed (or switched) to show `err.message` rather than a fixed string on a failed Save.\n- New tests for `describeZodIssues` (root path, nested paths, \"and N more\", the three fixed-message issue codes) and a test confirming `sendError` still serializes only `{ error: { code, message } }` even when `details` is present.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `describeZodIssues` puts the field message into `message` rather than serializing `details`, because `details` holds raw Zod structures that can carry received values from a body that may contain secrets, and serializing them would also change the wire contract of every GUI route. This follows the existing `api-stores.ts` precedent of putting the first Zod issue message into the `ApiError` message.\n\n**Rejected Approaches:** Serializing `details` in `sendError` was rejected because it changes every route's wire shape and risks echoing values. Client-side field mapping was rejected because it needs per-form client code for a one-line benefit.\n\n**Notes:** Depends on WP-006 only in the sense that both edit `gui/api-error-codes.ts` — the plan states step 5 runs before step 6 since both touch that file, so the Dependency Sequencer should order WP-005 before WP-006. `gui/api-error-codes.ts` is also touched by WP-004 (different helper, different lines) and by WP-006 (config-response shape) — three WPs share this file; sequencing among them is the Dependency Sequencer's task. `gui/api.ts` (this WP's three call sites at L1030/1074/1165) is also touched by WP-001 (shared `isNodeError` import, different lines) and by WP-008 (self-heal write tracking, L669–718, different lines) — no line-range overlap expected with either, but the Dependency Sequencer should order WP-001 before this WP for the same reason it orders WP-001 before WP-008.\n\n**Code Observations:** Private `validationError(message, details?)` confirmed at `gui/api-error-codes.ts` L48–L50, with the four call sites at L189/L212/L291/L306 `[brief]`. `gui/api.ts`'s three call sites confirmed at L1030/L1074/L1165 `[brief]`. The contrasting pattern already in production, `parsed.error.issues[0]?.message ?? 'Invalid request body.'`, confirmed at `gui/api-stores.ts` L384/443/524/659 `[brief]`. `gui/server.ts` L190–L198 confirmed as writing `{ error: { code, message } }` only, and L1461–L1462 confirmed mapping `ApiError` with `err.message` only — `details` never reaches the wire today `[brief]`. Zod is `^3.24.1` per `package.json`, and its default `invalid_enum_value`/`invalid_literal` messages quote the received value, which is why those codes need a fixed message `[brief]`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A PUT /api/error-codes/config with an invalid temporary_prefix returns HTTP 400 whose error.message names temporary_prefix and the schema's message. (AC-07)",
+      "met": true
+    },
+    {
+      "criterion": "No validation error message built by describeZodIssues contains a received value, including an enum or literal mismatch and a rejected secret field. (AC-08)",
+      "met": true
+    },
+    {
+      "criterion": "A VALIDATION_ERROR with details still serializes on the wire as { error: { code, message } } only — details never appears. (AC-08)",
+      "met": true
+    },
+    {
+      "criterion": "config-error-codes.js displays the server's err.message on a failed Save (not a fixed string).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:10:25Z",
+      "completed_at": "2026-11-20T19:15:18Z",
+      "duration_ms": 293000,
+      "summary": [
+        "Added describeZodIssues() to src/gui/errors.ts and wired it into the seven GUI validation call sites so rejected requests report which field failed and why, without ever echoing a received value."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/gui/errors.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/api.ts",
+          "mcp-server/tests/gui/errors.test.ts",
+          "mcp-server/tests/gui/server-error-mapping.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "Implementation Summary: Added describeZodIssues(issues, options?) to src/gui/errors.ts, which renders the first Zod issue as \"<path>: <message>\" (root path rendered as options.rootLabel ?? 'body') plus an \"(and N more)\" suffix when more issues are present, substituting a fixed value-free message for invalid_enum_value, invalid_literal, and invalid_union_discriminator (the three codes whose default Zod message quotes the received value). The file header now documents that details is server-side only and never serialized by gui/server.ts's sendError(). Wired the helper into all seven call sites: four in gui/api-error-codes.ts (handleUpdateErrorCodeConfig x2, handleTestErrorCodeProvider x2) and three in gui/api.ts (handleUpdateConfig, handleResetProject, handleRenameProject), each rebuilt as `${prefix}: ${describeZodIssues(issues)}` while keeping the existing details argument unchanged. Confirmed config-error-codes.js's ecHandleSave() already surfaces err.message on a failed Save, so no change was needed there."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "Verification Summary: Ran `npx tsc --noEmit` (clean) and the full `npx vitest run` suite (168 files / 4625 tests passed) after the change, plus targeted runs of the new tests/gui/errors.test.ts and the extended tests/gui/server-error-mapping.test.ts. No static-analysis tool other than tsc is configured for this package."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "Code Insights: all observations below were also recorded incrementally via ledger_add_observation during implementation."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "src/gui/errors.ts: gave describeZodIssues an options.rootLabel instead of a speculative unused option, so the 'body' root-path label is overridable by a future caller without adding a second function."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "gui/api-error-codes.ts: all four validationError call sites now rebuild their message with describeZodIssues(...) while keeping the existing flatten().fieldErrors details argument unchanged, so server-side logs/tests still get the full structured detail."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "gui/api.ts: wired describeZodIssues into the three call sites (handleUpdateConfig, handleResetProject, handleRenameProject), preserving the existing parseResult.error.issues details argument."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:15:18Z",
+          "note": "gui/public/views/config-error-codes.js: ecHandleSave() already shows err.message on a failed Save (\"Save failed: \" + err.message), which now carries the describeZodIssues-built message from the server. No code change needed there."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:15:36Z",
+      "completed_at": "2026-11-20T19:17:26Z",
+      "duration_ms": 110000,
+      "summary": [
+        "Verified describeZodIssues() and its seven call-site wirings. tsc --noEmit clean; full vitest run 168 files/4625 tests passing; targeted new tests (errors.test.ts, server-error-mapping.test.ts) pass. Manually confirmed AC-07 end-to-end against the real TemporaryPrefixSchema. All four ACs met; no bugs found."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 4625,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:17:26Z",
+          "note": "AC-07 is only verified via a manual QA check in this session, not a committed test. Recommend adding one integration-style assertion in tests/gui/api-error-codes.test.ts that PUT with an invalid temporary_prefix produces the exact 'temporary_prefix: Temporary prefix must be 1–6 digits and must not start with 0.' message, tying AC-07 to the real schema rather than only the generic describeZodIssues unit tests."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:17:47Z",
+      "completed_at": "2026-11-20T19:18:52Z",
+      "duration_ms": 65000,
+      "summary": [
+        "Audited 6 files (src/gui/errors.ts, gui/api-error-codes.ts, gui/api.ts, gui/public/views/config-error-codes.js, tests/gui/errors.test.ts, tests/gui/server-error-mapping.test.ts) across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/gui/errors.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/api.ts",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/tests/gui/errors.test.ts",
+          "mcp-server/tests/gui/server-error-mapping.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:18:52Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. describeZodIssues() correctly avoids echoing received values for all Zod issue codes (fixed messages for the three value-echoing codes; type-only default messages for the rest). gui/server.ts's sendError() confirmed to still serialize only {code,message} — details (which can carry secrets from flatten().fieldErrors / parseResult.error.issues) never reaches the wire. Test suite (errors.test.ts) explicitly covers secret non-leakage for api_key-style fields and all three value-echoing issue codes."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:19:16Z",
+      "completed_at": "2026-11-20T19:20:03Z",
+      "duration_ms": 47000,
+      "summary": [
+        "Reviewed all 6 modified files (errors.ts, api-error-codes.ts, api.ts, config-error-codes.js, errors.test.ts, server-error-mapping.test.ts). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. describeZodIssues() is well-contained, the value-echoing-code allowlist is a clean, maintainable pattern, all 7 call sites are consistently wired with the documented message shape, config-error-codes.js already displayed err.message and needed no change, and the wire-shape test confirms details never reaches the client. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/gui/errors.ts",
+          "mcp-server/gui/api-error-codes.ts",
+          "mcp-server/gui/api.ts",
+          "mcp-server/gui/public/views/config-error-codes.js",
+          "mcp-server/tests/gui/errors.test.ts",
+          "mcp-server/tests/gui/server-error-mapping.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:20:03Z",
+          "note": "No blocking findings. describeZodIssues (mcp-server/src/gui/errors.ts) correctly scopes the value-echoing fallback to the three Zod issue codes that quote received input, keeps the function pure and small, and the 7 call sites in gui/api-error-codes.ts and gui/api.ts consistently preserve the existing details argument while rebuilding only the message. config-error-codes.js's ecHandleSave() was already correct and required no edit. Test coverage (errors.test.ts, server-error-mapping.test.ts) is thorough for AC-08 (secret non-leakage, wire shape) and for the path/suffix formatting rules."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:20:23Z",
+      "completed_at": "2026-11-20T19:23:01Z",
+      "duration_ms": 158000,
+      "summary": [
+        "Documented describeZodIssues() (new, in src/gui/errors.ts) in the main MCP-server manifest (api-surface.md, file-tree.md), and fixed a stale claim in the GUI sub-manifest (gui/docs/agents/project-manifest/api-surface.md §1.9) that the PUT /api/error-codes/config validation error body carries only a generic 'Invalid request body.' message with the field detail staying server-side — this directly contradicted AC-07's new behavior. Added a changelog.md bullet under v2.12.0 WIP describing the user-visible effect (named failing field, no echoed value). Code-review forwarded zero documentation-forward items, so no reviewer-flagged gaps to address."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/gui/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-11-20T19:23:01Z",
+          "note": "gui/docs/agents/project-manifest/api-surface.md §1.9 claimed PUT /api/error-codes/config's VALIDATION_ERROR body carries only 'Invalid request body.' with field detail server-side only — stale against AC-07's new describeZodIssues()-built message. Fixed.",
+          "loc": "mcp-server/gui/docs/agents/project-manifest/api-surface.md:371"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:23:01Z",
+          "note": "Checked docs/error-code-providers.md (plugin-author guide), README.md, data-flows.md and constraints.md in both the main and GUI manifests for any other claim about validation error message shape or content — none found beyond the one fixed above."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:23:01Z",
+  "last_updated": "2026-11-20T19:23:01Z"
+}
