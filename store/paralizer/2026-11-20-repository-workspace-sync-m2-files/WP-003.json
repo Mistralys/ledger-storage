@@ -1,0 +1,203 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Repository Files Folder Module (Reader, Writer, Hash)",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Create the orchestration module that reads and writes the managed clone's `.workspace/files/` folder, including the write-only-if-changed writer, the set-difference delete pass, and the canonical content hash used for incoming/conflict detection.\n\n**Scope:**\n- `src/orchestration/repository-files.ts` (new)\n\n**Deliverables:**\n- `REPOSITORY_FILES_FOLDER_NAME = 'files'`, `RepositoryFolderFile { path; content; metadata; problem? }`.\n- `readRepositoryFilesFolder(mainFolder, metadata)` returning `{ files, unsafeEntries }`: joins disk files with `info.json` `Files` entries by case-insensitive path, applies defaults for unlisted files, flags problem files (binary/too large/invalid segment/unreadable), and separates symlinks/non-regular entries into `unsafeEntries` without following them.\n- `writeRepositoryFiles(mainFolder, files): { written; removed; skipped }` using `guardedFileTarget()`/`pruneEmptyParents()` (WP-001); writes bytes and the POSIX executable mode only when they differ; deletes every regular file under `files/` not in the data set (re-checked with `lstat` immediately before removal) and never deletes a symlink or non-regular entry, reporting such entries in `skipped`.\n- `canonicalFilesForHash(files)` returning `[path, Label, Description, Executable, ListInAgents, sha256(LF-normalised content)]` sorted by lowercased path, where every regular file counts (problem files via raw-byte hash, unreadable files via a fixed `unreadable` marker) and symlinks/non-regular entries are excluded.\n\n**Estimated Complexity:** High\n\n**Rationale:** The writer deletes by set difference rather than by tracking the previous definition (as project custom files do), because every regular file under `files/` is guaranteed to count toward the folder hash; this makes the regular-file set on disk equal to the last write whenever Paralizer wrote it, so the delete pass can safely remove exactly the files Paralizer previously wrote. LF-normalised content hashing plus metadata-sourced `Executable` makes incoming/conflict detection independent of `autocrlf` and `core.filemode`, which differ across machines.\n\n**Rejected Approaches:**\n- Deleting removed files: deleting every entry not in the data (including symlinks) was rejected because it could remove a teammate's commit without an explicit decision; tracking a written-files ledger was rejected as adding state for no gain over the hash-based invariant.\n- Writer location: generalising `custom-files.ts` into one shared writer was rejected because the root, the deletion semantics (set-based vs per-file) and the write-only-if-changed rules differ between the two writers; only the guard chain (WP-001) is shared.\n\n**Notes:** Not split further despite High complexity: the reader, writer and hash function are tightly coupled around the same `files/` root and the same problem/unsafe-entry classification, and splitting them would force two WPs to agree on the same `RepositoryFolderFile` shape mid-flight. Depends on WP-001 (`guardedFileTarget`, `pruneEmptyParents`). WP-004 (info module hash) and WP-005 (sync orchestrator) depend on `canonicalFilesForHash()` and `writeRepositoryFiles()` from this WP.\n\n**Code Observations:** `src/orchestration/custom-files.ts` (L1–L161) is the mirrored writer reference: `CustomFilesResult { written; skipped }`, private `guardedTarget()`, unconditional overwrite with POSIX chmod, `removeCustomFileCopy()` with prune [brief]. The plan's Structural Improvements table notes `workspace-artifacts.ts` currently writes custom files unconditionally (no write-only-if-changed) — repository files deliberately diverge from that because they are committed to git [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The reader joins metadata and disk files correctly, defaults unlisted files (`Label` = file name, empty description, `Executable` from the heuristic, `ListInAgents: false`), flags problem files, and returns symlinks/non-regular entries only in `unsafeEntries`.",
+      "met": true
+    },
+    {
+      "criterion": "The writer is write-only-if-changed (verified by mtime in tests), sets the executable mode only when it differs and only on POSIX, deletes extra regular files and prunes resulting empty parent directories, and refuses any write/delete that would escape `.workspace/files/` (including via a symlink).",
+      "met": true
+    },
+    {
+      "criterion": "The delete pass leaves a symlink to a file and a symlink to a directory under `files/` in place and reports each in `skipped`.",
+      "met": true
+    },
+    {
+      "criterion": "`canonicalFilesForHash()` ignores line-ending differences (CRLF vs LF) and changes when a binary, oversized or unreadable regular file is added, but does not change when only a symlink is added.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:47:22Z",
+      "completed_at": "2026-11-20T18:55:27Z",
+      "duration_ms": 485000,
+      "summary": [
+        "Implemented src/orchestration/repository-files.ts: readRepositoryFilesFolder() (joins disk files under .workspace/files/ with info.json metadata, flags problem files, separates symlinks/non-regular entries into unsafeEntries without following them), writeRepositoryFiles() (write-only-if-changed content and POSIX executable mode, set-difference delete pass with lstat re-confirmation and empty-parent pruning, full guard-chain reuse from WP-001), and canonicalFilesForHash() (order-independent, LF-normalised hash input covering problem/unreadable files). Added the full unit test suite and documented the module in api-surface.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/tests/repository-files.test.ts",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1464,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:55:27Z",
+          "note": "RepositoryFolderFile.content stores a latin1 (binary-safe, 1 byte = 1 char) decode of raw bytes whenever `problem` is set (other than the unreadable marker), instead of a UTF-8 decode, so canonicalFilesForHash() can reconstruct exact original bytes via Buffer.from(content, 'latin1') for the raw-byte hash the plan requires for problem files. Only non-problem files get a proper UTF-8 decode; a future consumer (e.g. an import-preview UI) must not render a problem file's content as-is.",
+          "loc": "src/orchestration/repository-files.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T18:55:27Z",
+          "note": "writeRepositoryFiles() cannot call guardedFileTarget() before creating the target's parent directory the way custom-files.ts's writer does, because custom-files.ts's workspaceFolder root is guaranteed to already exist while .workspace/files/ may not exist yet on a repository's first write (guardedFileTarget() lexically rejects any target under a root that doesn't yet exist). Fixed by resolving the target lexically first (no guard), mkdirSync(dirname, {recursive:true}), then calling guardedFileTarget() once, post-mkdir. Caught by the writer's own unit tests before completion.",
+          "loc": "src/orchestration/repository-files.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:55:27Z",
+          "note": "No further observations beyond the two decisions above."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:57:25Z",
+      "completed_at": "2026-11-20T18:58:26Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Full Verification Stack passed. Build clean (tsc + npm run build). All 4 ACs verified via the dedicated 30-test repository-files.test.ts suite plus independent manual exercises of symlink-leaf write targets, broken symlinks, and directory-shape collisions. Full regression: 1464/1464 tests pass. One low-severity, non-blocking defect found: writeRepositoryFiles() can double-count a symlink-leaf target in the returned `skipped` array (no security or data-safety impact — write/delete is still correctly refused)."
+      ],
+      "metrics": {
+        "tests_passed": 1464,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:58:26Z",
+          "note": "skipped array can contain the same path twice for a symlink-leaf write target (once from the write-loop guard rejection, once from the delete-pass unsafeEntries walk). Non-blocking; recommend a dedupe pass (e.g. [...new Set(result.skipped)]) before return in a follow-up WP.",
+          "loc": "src/orchestration/repository-files.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:06:18Z",
+      "completed_at": "2026-11-20T19:07:34Z",
+      "duration_ms": 76000,
+      "summary": [
+        "Audited src/orchestration/repository-files.ts (readRepositoryFilesFolder, writeRepositoryFiles, canonicalFilesForHash) across all 14 audit areas, plus the supporting src/models/file-definition.ts, src/models/repository/repository-file.ts, and src/utils/path-guard.ts for reachability of any weakness. No Critical, High, or Medium findings. Path traversal (A01) is defended in depth: validateRepositoryFileInput() rejects '..'/absolute/drive-letter directories at save time, pathProblem()/checkPathSegment() reject them again on read, and guardedFileTarget() (lexical containment -> realpath symlink-escape -> directory-shape) is the final filesystem gate on every write; the delete pass re-confirms each candidate with lstat immediately before unlink and only ever removes a plain regular file, never a symlink. These are directly exercised by repository-files.test.ts (traversal bypass attempt, symlink-to-file, symlink-to-directory, lines 249-288). No hardcoded secrets, no new dependencies, no auth/authz surface (pure filesystem module, no manager/git access per its own docs), no SSRF/deserialization/logging surface in scope. Recorded 3 non-blocking observations (1 info confirming the traversal sweep, 1 hardening note flagging that Label/Description/Content originate from a teammate's git commit and must be output-encoded by the later GUI/REST/CLI WPs that render them, 1 info note on a pre-existing, accepted TOCTOU pattern already used elsewhere in the codebase). tsc --noEmit clean. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/models/file-definition.ts",
+          "src/models/repository/repository-file.ts",
+          "src/utils/path-guard.ts",
+          "src/tests/repository-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:07:34Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. 3 non-blocking observations recorded via ledger_add_observation (input-validation defense-in-depth confirmation, downstream output-encoding reminder for WP-008/009/011, and a pre-existing TOCTOU pattern noted for awareness)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:08:40Z",
+      "completed_at": "2026-11-20T19:09:31Z",
+      "duration_ms": 51000,
+      "summary": [
+        "Reviewed src/orchestration/repository-files.ts (reader, writer, canonical hash) plus its test suite. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. The symlink-safety design (never follow during walk, lstat re-confirm immediately before unlink, non-regular entries always reported in skipped rather than best-effort deleted) is sound and well-tested. One low-severity, previously QA-flagged, non-blocking issue (duplicate path in the skipped[] diagnostic array for a symlink-leaf write target) remains and is carried forward as a maintainability observation per QA's own recommendation rather than bounced, since it has no AC or data-safety impact. tsc --noEmit clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/tests/repository-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:09:31Z",
+          "note": "[documentation-forward] Security Auditor flagged that RepositoryFile Label/Description/Content originate from a teammate's git commit and are therefore untrusted; the later GUI/REST/CLI work packages (WP-008/009/011) that render these fields need an explicit doc note (e.g. in api-surface.md or a security-notes section) reminding implementers to apply output encoding at render time. No such note exists yet for this module."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:09:31Z",
+          "note": "No blocking issues. The known low-severity skipped[] duplicate-entry issue (QA bug comment, 2026-11-20T18:58:26Z) is confirmed still present but is cosmetic (diagnostic array only, no behavioral/safety impact on writes or deletes) and is carried forward to a follow-up WP per QA's own recommendation rather than treated as a code-review blocker."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:11:00Z",
+      "completed_at": "2026-11-20T19:11:41Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Verified api-surface.md's \"Repository Files Folder (repository-files.ts, Milestone 2)\" section (updated during implementation) against the final source — RepositoryFolderFile shape, readRepositoryFilesFolder()/writeRepositoryFiles()/canonicalFilesForHash() signatures and behavioral notes (symlink handling, write-only-if-changed, set-difference delete, LF-normalised/raw-byte/unreadable-marker hashing) all match the code. Addressed the one code-review documentation-forward item: added a new \"Repository Custom Files (Milestone 2)\" section to constraints.md with an explicit output-encoding reminder for Label/Description/Content (untrusted, teammate-git-commit-originated data) that later GUI/REST/CLI work packages (WP-008/009/011) must apply at render time, plus the symlink-never-followed and hash content-shape-aware conventions for future contributors to this module. The known low-severity skipped[] duplicate-entry cosmetic issue (QA/code-review) is a code follow-up, not a documentation gap, and was left for a future implementation WP as both prior pipelines recommended."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:11:41Z",
+          "note": "Added output-encoding reminder and related conventions to constraints.md, resolving the code-review documentation-forward item.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:11:41Z",
+  "last_updated": "2026-11-20T19:11:41Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T19:07:34Z",
+      "notes": [
+        "No open security findings on WP-003. Note for future GUI/REST/CLI WPs surfacing repository file Label/Description/Content: that data originates from a teammate's git commit and is untrusted — apply output encoding at render time (flagged as a hardening observation, not a blocker here). Ready for code-review."
+      ]
+    }
+  ]
+}

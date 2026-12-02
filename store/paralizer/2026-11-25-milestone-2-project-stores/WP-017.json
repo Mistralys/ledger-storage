@@ -1,0 +1,230 @@
+{
+  "work_package_id": "WP-017",
+  "title": "Regeneration, polling and cascade consistency with stores",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Make polling and regeneration tolerate unavailable stores and prevent partial repository/project deletion cascades on non-writable stores.\n\n**Scope:**\n- `src/server/pollingManager.ts`, `src/orchestration/workspace-artifacts.ts` (only if verification finds a gap)\n- `src/orchestration/project-orchestrator.ts` (`deleteProject`), `src/orchestration/repository-orchestrator.ts` (`removeRepositoryFromProject`, `deleteRepositoryGlobally`)\n- `src/server/index.ts` startup `migrateWorkspaceFiles` call site (receives merged project IDs; the rest of that file is WP-019's)\n- Tests: `src/tests/project-orchestrator.test.ts`, `src/tests/workspace-artifacts.test.ts`, `src/tests/repository-orchestrator.test.ts`, `src/server/__tests__/pollingManager.test.ts` (extend); `src/tests/workspace-artifacts-chokepoint.test.ts` (existing, unchanged)\n\n**Deliverables:**\n- Unavailable-store tolerance in `PollingManager` and `regenerateForRepository`.\n- `assertWritable` pre-checks and the global deletion pre-flight with warning/audit entries.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The cascade is the only existing flow that mutates every project, and with stores its write can fail after irreversible deletion; a pre-flight plus `assertWritable` keep guards-before-write. Aborting the whole deletion when any store is unplugged would block deletion indefinitely.\n\n**Rejected Approaches:** Reordering each cascade to write the project first and delete clones afterwards (breaks the documented guards-fail-before-any-project-write contract and cannot make the global deletion all-or-nothing); skipping read-only projects and continuing; aborting when any store is unavailable.\n\n**Notes:** Depends on WP-013 (`assertWritable`, `StoreUnavailableError`), WP-012. `src/server/index.ts` is also edited by WP-019 (this WP changes only the `migrateWorkspaceFiles` argument; WP-019 owns the rest and depends on this WP). `workspace-artifacts.ts` is expected to stay unchanged.\n\n**Code Observations:** `removeRepositoryFromProject` deletes clones (idempotent `existsSync` + `rmSync`) and only then calls `projectManager.removeRepository` (L237-300); `deleteRepositoryGlobally` loops `list()`/`getById` (L353+) [brief]. `ProjectOrchestrator` has no production caller of `deleteProject` (REST calls `projectManager.remove`) [brief]. `renameProject` needs no change since `ProjectManager.rename` runs before the folder rename [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-012",
+    "WP-013"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An unavailable store is skipped (logged once per cycle at `info`) and never fails a `PollingManager` cycle or `regenerateForRepository`.",
+      "met": true
+    },
+    {
+      "criterion": "`migrateWorkspaceFiles` at startup receives the merged project IDs across stores.",
+      "met": true
+    },
+    {
+      "criterion": "`removeRepositoryFromProject` calls `projectManager.assertWritable(projectId)` before any clone deletion: for a project in a read-only or unavailable store it throws before any clone folder is deleted (clone folders and project file byte-identical).",
+      "met": true
+    },
+    {
+      "criterion": "`deleteRepositoryGlobally` runs a pre-flight over all affected visible projects and throws `StoreReadOnlyError` naming each blocking project and store with no clone, project file or repository record changed; for unavailable stores it processes the visible projects, removes the repository, and names the unchecked stores in a `warning` entry (`Source: 'repository-audit'`, `Operation: 'delete-repository-global'`) and in the summary audit entry's `Details`; an alias targeting the deleted repository is reported dangling when the store returns.",
+      "met": true
+    },
+    {
+      "criterion": "`ProjectOrchestrator.deleteProject` calls `assertWritable` before removing the project folder and keeps its `void` signature; create/rename/delete of a project in a folder store works, with rollback on setup failure removing store files.",
+      "met": true
+    },
+    {
+      "criterion": "`regenerateForRepository/regenerateProject/regenerateWorkspace/removeWorkspace` over projects in two stores (default and folder) produce the same artefacts as for a default-store project; the choke-point guard test stays green; the check-then-act race is documented in the method doc comment (a rerun completes the removal).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:58:12Z",
+      "completed_at": "2026-11-26T11:01:57Z",
+      "duration_ms": 225000,
+      "summary": [
+        "PollingManager.getAllRepoPaths and WorkspaceArtifactsOrchestrator.regenerateForRepository now tolerate StoreUnavailableError (skip; polling logs one info entry per cycle).",
+        "removeRepositoryFromProject and ProjectOrchestrator.deleteProject call projectManager.assertWritable before any irreversible deletion.",
+        "deleteRepositoryGlobally runs a pre-flight: read-only stores abort with StoreReadOnlyError naming projects/stores; unavailable stores yield a warning entry and are named in the summary Details; check-then-act race documented.",
+        "Added ProjectManager.listUnavailableStores() to support naming unchecked stores. Server startup migrateWorkspaceFiles already receives the merged list() IDs; clarified with a comment."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/pollingManager.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/orchestration/project-orchestrator.ts",
+          "src/orchestration/repository-orchestrator.ts",
+          "src/models/project/project.manager.ts",
+          "src/server/index.ts",
+          "src/tests/project-orchestrator.test.ts",
+          "src/tests/workspace-artifacts.test.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/server/__tests__/pollingManager.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:01:57Z",
+          "note": "repository-orchestrator.ts deleteRepositoryGlobally: summary audit Details stays a plain project-ID array normally (existing tests parse it) and becomes { projects, uncheckedStores } only when unavailable stores were skipped. Inconsistent shape; a future change could always use the object form.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:01:57Z",
+          "note": "Added public ProjectManager.listUnavailableStores() (not in WP scope list) because the registry is private and the cascade must name unchecked stores; api-surface.md needs this entry (documentation stage). Polling logs one aggregated info entry per sweep listing skipped project IDs.",
+          "loc": "src/models/project/project.manager.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:01:57Z",
+          "note": "Test fixtures for folder-store projects must use an https repository URL: a local-path URL made the folder-store project invisible (getById undefined), which is a non-obvious pitfall worth a helper in test-helpers.",
+          "loc": "src/tests"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:03:03Z",
+      "completed_at": "2026-11-26T11:03:15Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Build clean; full suite 1988 pass / 0 fail / 2 skipped. Reviewed diffs of pollingManager, project/repository orchestrators; guards-before-write, pre-flight with read-only abort, unavailable-store warning, and polling single info entry are implemented and have dedicated tests."
+      ],
+      "metrics": {
+        "tests_passed": 1988,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:03:15Z",
+          "note": "No test for mixed read-only plus unavailable stores or dangling-alias report after a store returns; Details audit shape is inconsistent.",
+          "loc": "src/tests/repository-orchestrator.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:04:02Z",
+      "completed_at": "2026-11-26T11:04:15Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Audited 4 source files across all 14 areas. No Critical, High or Medium findings. The assertWritable guards run before any irreversible clone or folder deletion. The deleteRepositoryGlobally pre-flight aborts before any change, and the path-traversal guards are intact. One Low hardening observation recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/orchestration/project-orchestrator.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/server/pollingManager.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:04:15Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:04:44Z",
+      "completed_at": "2026-11-26T11:04:53Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Reviewed 5 source files (pollingManager, workspace-artifacts, project-orchestrator, repository-orchestrator, project.manager listUnavailableStores). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Guards-before-write and pre-flight ordering are correct; race documented."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/pollingManager.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/orchestration/project-orchestrator.ts",
+          "src/orchestration/repository-orchestrator.ts",
+          "src/models/project/project.manager.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:04:53Z",
+          "note": "[documentation-forward] api-surface.md needs ProjectManager.listUnavailableStores; data-flows.md/constraints.md need the deleteRepositoryGlobally pre-flight (read-only abort, unavailable-store warning, check-then-act race)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:04:53Z",
+          "note": "Repeated StoreUnavailableError try/catch around getById in three places; consider a shared helper. Audit Details shape varies (array vs object) in deleteRepositoryGlobally."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:05:30Z",
+      "completed_at": "2026-11-26T11:05:50Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Documented ProjectManager.listUnavailableStores, deleteProject's assertWritable guard, the deleteRepositoryGlobally pre-flight (read-only abort, unavailable-store warning, Details shape, race) and unavailable-store tolerance in regeneration/polling in api-surface.md; updated the deletion cascade diagram and added a Store guards paragraph in data-flows.md. Reviewer documentation-forward items addressed (the REST 409 mapping already documented in rest-api.md)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:05:50Z",
+          "note": "constraints.md has no entry for the pre-flight/guards-before-write rule for store cascades; the reviewer suggested it, but the behavior is now covered in api-surface.md and data-flows.md. Consider a short constraint if the convention is to be enforced for future cascades.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T11:05:50Z",
+  "last_updated": "2026-11-26T11:05:50Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T11:01:57Z",
+      "notes": [
+        "Full suite passes (npm test). Not done here: manifest updates (api-surface.md for ProjectManager.listUnavailableStores; data-flows/constraints for the deleteRepositoryGlobally pre-flight) and CHANGELOG, left for documentation stage."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-26T11:03:15Z",
+      "notes": [
+        "Next: security-audit. Review pre-flight/cascade ordering in deleteRepositoryGlobally."
+      ]
+    }
+  ]
+}

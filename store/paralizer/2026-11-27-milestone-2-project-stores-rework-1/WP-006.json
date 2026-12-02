@@ -1,0 +1,249 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Materialize and regenerate: 409 on unavailable stores, regenerate audit, resolutions parser",
+  "description": "**Plan Context:** Rework of the Milestone 2 project stores: fix the correctness gaps (409 on unavailable stores, shared CLI services), close the low security findings L-1..L-5, consolidate duplicated store primitives, clean up the GUI, and close the test and documentation gaps.\n\n**Description:** Make materialize preview/apply and regenerate throw `StoreUnavailableError` for an unavailable store, audit `regenerate-store`, and add the shared `parseMaterializeResolutions` validator (plan steps 6 and 8, the parser part).\n\n**Scope:**\n- `src/orchestration/store-materialize-orchestrator.ts` (`requireReadableFolderBackend`, `readReferences`, `regenerateStore`, `parseMaterializeResolutions`)\n- `src/tests/store-materialize-orchestrator.test.ts`\n\n**Deliverables:**\n- Private `requireReadableFolderBackend(storeId)`: unknown store throws `NotFoundError`; a status in `UNAVAILABLE_STORE_STATUSES` throws `StoreUnavailableError` naming store, path and status; called at the start of `readReferences` and `regenerateStore`; the default store keeps returning empty rows; `applyMaterialize`'s best-effort regenerate keeps reporting `regenerateError`\n- `regenerateStore` writes one `regenerate-store` audit entry with `StoreId`, project count, refreshed count and failed count\n- Exported `parseMaterializeResolutions(value)` returning `{ ok: true; resolutions } | { ok: false; message }`; each element a plain object with string `storeRepositoryId`, allowed `action`, string `localId`\n- Tests T-11, T-12, T-13\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The orchestrator's JSDoc already promises `StoreUnavailableError`; making the code honour it removes the `rest-api.md` \"Known gap\" and needs no new error type. Errors map to HTTP status by `instanceof ConflictError`, so the 409 needs no helper change.\n\n**Rejected Approaches:** A route-level `registry.describe()` check was rejected because the orchestrator is shared with the CLI and the CLI would stay wrong. Returning `{ unavailable: true }` in a 200 body was rejected because clients could not tell the cases apart by status and it contradicts the JSDoc.\n\n**Notes:** Must follow WP-003 (`UNAVAILABLE_STORE_STATUSES`). WP-009 consumes `parseMaterializeResolutions`; WP-011 tests the CLI exits; WP-014 verifies the GUI error display.\n\n**Code Observations:** `readReferences` L249-L263 returns `[]` for non-folder and calls `backend.list()` (empty for unavailable); `regenerateStore` L533-L571 has no audit; `applyMaterialize` audits `materialize-store` at L378 [brief]. JSDoc `@throws {StoreUnavailableError}` already present on all three [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`previewMaterialize`, `applyMaterialize` and `regenerateStore` throw `StoreUnavailableError` for a store whose folder was removed and for an invalid marker; the default store still yields empty rows (T-11).",
+      "met": true
+    },
+    {
+      "criterion": "`regenerateStore` writes one `regenerate-store` audit entry containing store ID and project, refreshed and failed counts (T-11).",
+      "met": true
+    },
+    {
+      "criterion": "`parseMaterializeResolutions` rejects null, a number, missing fields and an unknown action, and accepts a valid list (T-12).",
+      "met": true
+    },
+    {
+      "criterion": "Apply with a store reference whose URL is unsafe is rejected for `create`; `notSetUp` lists a workspace missing a clone; the `alias-url-differs` warning is emitted once (T-13).",
+      "met": true
+    },
+    {
+      "criterion": "`api-surface.md` lists `parseMaterializeResolutions`; `data-flows.md` section 11c states 409 on unavailable and the regenerate audit entry; CHANGELOG entries added.",
+      "met": true
+    },
+    {
+      "criterion": "An unknown store id still throws `NotFoundError` from preview, apply and regenerate, and `applyMaterialize` on a store whose best-effort regenerate fails still reports `regenerateError` instead of throwing.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:50:34Z",
+      "completed_at": "2026-11-27T13:53:07Z",
+      "duration_ms": 153000,
+      "summary": [
+        "Added private requireReadableFolderBackend (NotFoundError for unknown, StoreUnavailableError naming store, path and status for unavailable/invalid-marker), used by readReferences and regenerateStore; default store still yields empty rows; applyMaterialize still reports regenerateError.",
+        "regenerateStore writes one regenerate-store audit entry with StoreId, Projects, Refreshed and Failed counts.",
+        "Added exported parseMaterializeResolutions shape validator.",
+        "Tests T-11, T-12, T-13 added; full npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-materialize-orchestrator.ts",
+          "src/tests/store-materialize-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:53:07Z",
+          "note": "requireReadableFolderBackend returns the generic backend (not only folder stores) because regenerateStore must keep working for the default store; readReferences does the instanceof check afterwards.",
+          "loc": "src/orchestration/store-materialize-orchestrator.ts"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:53:07Z",
+          "note": "getBackend/entryOf rebuilds all backends on every call (buildEntries), so instance-level test stubs never stick; tests had to patch the prototype. Caching backends would be cheaper and more testable.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:53:58Z",
+      "completed_at": "2026-11-27T13:54:10Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Build clean; full npm test 2136 pass / 0 fail; store-materialize-orchestrator tests 16/16 pass.",
+        "Verified requireReadableFolderBackend (NotFoundError vs StoreUnavailableError with store, path, status), regenerate-store audit with counts, parseMaterializeResolutions, T-13 cases, and regenerateError reporting.",
+        "Docs AC deferred to documentation stage per Developer handoff."
+      ],
+      "metrics": {
+        "tests_passed": 2136,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:54:10Z",
+          "note": "store-registry getBackend rebuilds backends on every call, forcing prototype patching in tests; caching would improve testability.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:54:36Z",
+      "completed_at": "2026-11-27T13:54:47Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited store-materialize-orchestrator.ts across all 14 areas. The availability guard fails closed with NotFoundError or StoreUnavailableError. The regenerate audit entry is emitted and carries counts only, no secrets. parseMaterializeResolutions rejects non-object elements, non-string fields and unknown actions, and copies only whitelisted fields, so there is no prototype pollution. There are no dependency changes. One Low/Info observation recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-materialize-orchestrator.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:54:47Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:55:15Z",
+      "completed_at": "2026-11-27T13:55:23Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Reviewed 1 source file (store-materialize-orchestrator.ts). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. The availability guard is shared by readReferences and regenerateStore and reuses isUnavailableStoreStatus. The regenerate-store audit entry carries counts only. parseMaterializeResolutions validates shape and copies only whitelisted fields."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:55:23Z",
+          "note": "[documentation-forward] The docs AC is still open. api-surface.md needs parseMaterializeResolutions and its result type. data-flows.md section 11c needs 409 on an unavailable store and the regenerate-store audit entry. The rest-api.md 'Known gap' needs removing. The CHANGELOG needs entries."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:55:23Z",
+          "note": "requireReadableFolderBackend is named for folder backends but returns the generic ProjectStoreBackend (the default store passes through). Consider renaming it to requireReadableBackend. Not blocking."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:56:08Z",
+      "completed_at": "2026-11-27T13:56:16Z",
+      "duration_ms": 8000,
+      "summary": [
+        "WIP version stays v1.7.0 (last tag 1.6.0); changes merged into the existing WIP entry, marker left in place.",
+        "Changelog: added 409-on-unavailable-store entry and regenerate-store audit entry; removed regenerate audit from the deferred low findings line.",
+        "No migration guide needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:56:16Z",
+          "note": "No bump beyond v1.7.0 WIP."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:56:16Z",
+          "note": "Remaining docs AC for documentation stage: api-surface.md (parseMaterializeResolutions), data-flows.md 11c (409, regenerate-store audit), remove rest-api.md Known gap. CHANGELOG done."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:56:54Z",
+      "completed_at": "2026-11-27T13:57:14Z",
+      "duration_ms": 20000,
+      "summary": [
+        "api-surface.md: added parseMaterializeResolutions and its result type, the availability guard, and the regenerate-store audit entry; updated regenerateStore throws note.",
+        "data-flows.md 11c: states 409 on unavailable store and the regenerate-store audit entry.",
+        "rest-api.md: replaced the stale Known gap with the 409/404 behaviour. CHANGELOG done by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:57:14Z",
+          "note": "Reviewer documentation-forward items addressed: api-surface.md, data-flows.md 11c, rest-api.md Known gap removed."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T13:57:14Z",
+  "last_updated": "2026-11-27T13:57:14Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T13:53:07Z",
+      "notes": [
+        "Documentation AC left unmet for the documentation stage: api-surface.md (parseMaterializeResolutions), data-flows.md section 11c (409 on unavailable, regenerate-store audit entry, remove rest-api.md Known gap), CHANGELOG."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T13:54:10Z",
+      "notes": [
+        "Code ACs verified. Documentation AC (api-surface.md, data-flows.md 11c, rest-api.md Known gap removal, CHANGELOG) remains."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-27T13:56:16Z",
+      "notes": [
+        "CHANGELOG done. Remaining: api-surface.md, data-flows.md 11c, rest-api.md Known gap removal."
+      ]
+    }
+  ]
+}

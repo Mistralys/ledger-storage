@@ -1,0 +1,317 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Repository File Model & Manager",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Create the pure repository-file model (validation rules, types) and its stateless, synchronous manager, following the per-aggregate JSON document pattern used by project custom files, so later orchestration, REST and CLI work packages have a tested data layer to build on.\n\n**Scope:**\n- `src/models/repository/repository-file.ts` (new)\n- `src/models/repository/repository-file.manager.ts` (new)\n- Storage: `{storageFolder}/repository-files/{repoId}.json` (lazy directory creation)\n\n**Deliverables:**\n- `RepositoryFile`, `RepositoryFileInput`, `REPOSITORY_FILE_MAX_COUNT = 64`, `RESERVED_REPOSITORY_FILE_SEGMENTS = ['.git']`, `validateRepositoryFileInput()`, `repositoryFileRelativePath()` in `repository-file.ts`, built on `file-definition.ts` (WP-001).\n- `RepositoryFileManager(config, repositoryManager)` in `repository-file.manager.ts` with `list`, `get`, `add`, `update` (returns `{ previous, updated }`), `remove`, `replaceAll(repoId, files)`, `removeStore(repoId)`, a module-local `REPOSITORY_FILES_SUBDIR = 'repository-files'` constant, and a private `mutate(repoId, fileId, operationLabel, fn)` helper for `update`/`remove`.\n- All methods synchronous; `repositories.json` is never touched by this manager.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A per-repository store file (`{storageFolder}/repository-files/{repoId}.json`) keeps the frequently re-read `repositories.json` small — up to 64 × 256 KB of content would otherwise be parsed on every repository lookup — and mirrors the existing per-aggregate pattern of `projects/{id}.json`. `Executable` is kept as an explicit field rather than only the disk-mode heuristic, because the heuristic is unreliable to round-trip through git on Windows and decision 7 requires an explicit flag.\n\n**Rejected Approaches:**\n- Content storage: inline `Repository.Files` in `repositories.json` was rejected because it bloats the hot, always-re-read file; raw files under a per-file subfolder plus a separate metadata JSON was rejected because it needs a two-phase write for no gain over one JSON document per aggregate.\n- Executable source: heuristic-only (as for project files) was rejected because Windows commits cannot rely on the disk mode; git file mode alone was rejected as unreliable across platforms. An explicit `Executable` flag, defaulted from the heuristic, was chosen instead.\n\n**Notes:** Depends on WP-001 for `file-definition.ts` exports. `RepositoryFileManager` is a required dependency for WP-005 (sync orchestrator constructor), WP-008 (REST routes), WP-009 (workspace index), WP-010 (deletion cascade) and WP-011 (CLI) — those WPs construct or receive this manager but do not change its internals. `ProjectManager` is explicitly not modified by this WP (Structural Improvements: rejected shared-collection-module alternative).\n\n**Code Observations:** `src/models/project/project.manager.ts` L350–L435 is the mirrored reference: `randomUUID()`, injected clock, find-by-ID, `NotFoundError` with scope-specific messages, `updateCustomFile` returning `{ previous, updated }` [brief]. `src/models/repository/repository.manager.ts` has a private `mutate(id, operationLabel, fn)` convention documented in `constraints.md` L64–L66, which this WP's manager follows for `update`/`remove` [brief]. `src/models/project/project.manager.ts` L16–L17 shows the module-local storage-name constant convention (`INDEX_FILE`, `PROJECTS_SUBDIR`) that `REPOSITORY_FILES_SUBDIR` follows; `src/config/config.constants.ts` holds only limits/bounds and is not touched [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`RepositoryFile`, `RepositoryFileInput` and the store shape `{ SchemaVersion: 1; Files: RepositoryFile[] }` match the plan's Approach §2; files are stored at `{storageFolder}/repository-files/{repoId}.json`, and `repositories.json` is unchanged. Type audit passes.",
+      "met": true
+    },
+    {
+      "criterion": "Validation enforces the shared segment rules, the reserved `.git` segment (case-insensitive), case-insensitive path uniqueness, text-only content, 256 KB per file and the 64-file count limit, reusing `file-definition.ts` rather than reimplementing any check.",
+      "met": true
+    },
+    {
+      "criterion": "`list`/`get`/`add`/`update`/`remove`/`replaceAll` behave per `src/tests/repository-file.manager.test.ts`: CRUD round-trip, an unknown repository throws `NotFoundError`, an unknown file ID throws `NotFoundError` via `mutate()` with the operation label in the message, and a rename onto an existing path differing only by case is rejected inside the same load/save cycle.",
+      "met": true
+    },
+    {
+      "criterion": "`removeStore(repoId)` deletes the store file when present and is a no-op when absent.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:42:16Z",
+      "completed_at": "2026-11-20T18:47:17Z",
+      "duration_ms": 301000,
+      "summary": [
+        "Implemented the pure repository-file model (src/models/repository/repository-file.ts) and its stateless RepositoryFileManager (src/models/repository/repository-file.manager.ts), mirroring ProjectManager's custom-file CRUD and RepositoryManager's mutate() convention, storing one JSON document per repository at {storageFolder}/repository-files/{repoId}.json. Added the full unit test suite for both modules and documented the new model/manager in api-surface.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.manager.test.ts",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1434,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:47:17Z",
+          "note": "repository-file.ts does not re-export isExecutableFile/applyLineEndingPolicy/normaliseDirectory the way custom-file.ts does — WP-002's scope is model+manager only; a later orchestration WP (folder read/write) can import those directly from file-definition.ts.",
+          "loc": "src/models/repository/repository-file.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:47:17Z",
+          "note": "removeStore() deliberately skips the repository-existence check that every other method performs, since the deletion cascade must be able to call it either before or after the repository record is removed from repositories.json.",
+          "loc": "src/models/repository/repository-file.manager.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:47:17Z",
+          "note": "No further observations beyond the two decisions above — the touched files are clean and consistent with the mirrored project/repository manager patterns."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T18:55:43Z",
+      "completed_at": "2026-11-20T18:57:19Z",
+      "duration_ms": 96000,
+      "summary": [
+        "Full Verification Stack passed. Build (tsc + npm run build) is clean. All 4 ACs independently re-verified against source and via throwaway exercise scripts. Full regression suite: 1464/1464 tests pass. 4 additional edge cases stress-tested (empty content, deep nesting, replaceAll bypassing count limit per documented contract, repoId path-traversal rejected safely) with no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 1464,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T18:57:19Z",
+          "note": "repoId path-traversal and replaceAll-bypasses-count-limit scenarios are verified behaviorally but not in the committed test file; consider adding them as regression guards in a future WP touching this manager.",
+          "loc": "src/tests/repository-file.manager.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-11-20T18:58:54Z",
+      "completed_at": "2026-11-20T19:00:48Z",
+      "duration_ms": 114000,
+      "summary": [
+        "Audited src/models/repository/repository-file.ts, repository-file.manager.ts, the shared file-definition.ts rules, repository.manager.ts (for repoId provenance), path-guard.ts and json-storage.ts across all 14 audit areas. 1 Medium finding (A01/Input Validation — path traversal via unsanitised repoId in removeStore()) blocks approval. Add/update/remove/list/get/replaceAll are all sound: repoId is always gated by assertRepositoryExists() before touching the filesystem, and RepositoryManager.add() constrains every stored repository Id to isValidKebabCase() (no \"/\", \".\", or \"..\" possible), so those six methods cannot be driven outside storageFolder/repository-files/. Directory/FileName validation in validateRepositoryFileInput() correctly reuses file-definition.ts's checkPathSegment()/normaliseDirectory() and additionally rejects the reserved \".git\" segment and case-insensitive path collisions. FAIL — routes to Developer for remediation of the removeStore() finding."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/models/file-definition.ts",
+          "src/models/repository/repository.manager.ts",
+          "src/utils/path-guard.ts",
+          "src/storage/json-storage.ts",
+          "src/tests/repository-file.manager.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:00:48Z",
+          "note": "Severity: Medium. Audit area: A01 Broken Access Control / Path Traversal (CWE-22, CWE-73 arbitrary file deletion), also Project-Level Input Validation. File: src/models/repository/repository-file.manager.ts, removeStore(repoId: string) at lines 242-247. Reachable path: every other public method on RepositoryFileManager (list, get, add, update, remove, replaceAll) calls assertRepositoryExists(repoId, ...) BEFORE building any filesystem path, and that check only ever succeeds for an Id already present in repositories.json — which RepositoryManager.add() constrains to isValidKebabCase() (/^[a-z0-9]+(-[a-z0-9]+)*$/), so no stored repoId can ever contain \"/\", \".\", or \"..\". removeStore() is the one exception: it computes `filePath = this.storeFilePath(repoId)` = path.join(storeDir, `${repoId}.json`) and calls fs.existsSync/fs.unlinkSync on it directly, with zero validation of repoId's shape and no call to assertRepositoryExists or any path-containment guard (the project already has guardedFileTarget()/isLexicallyContained() in src/utils/path-guard.ts for exactly this purpose, used by workspace-index.ts, repository-orchestrator.ts and custom-files.ts, but not reused here). This WP's own notes declare removeStore() a required dependency for WP-010 (repository deletion cascade), and the deletion flow will originate from a REST DELETE /repositories/{id} or CLI command where the path segment reaches this method without first being re-validated as kebab-case. A repoId such as \"../../../../some/other/store\" (or any path containing \"..\" segments) would resolve outside repository-files/ and fs.unlinkSync would delete the first existing \".json\" file on that resolved path — e.g. another repository's or project's store file, or any other .json file the process can reach — before any existence check on the actual repository runs. Remediation: before building storeFilePath(repoId) in removeStore(), either (a) validate repoId with the same isValidKebabCase()-style check used by RepositoryManager.add() and reject anything else, independent of whether the repository still exists in the store, or (b) route the resolved path through the project's own guardedFileTarget()/isLexicallyContained() containment check (src/utils/path-guard.ts) before calling fs.existsSync/fs.unlinkSync, treating a non-contained or non-kebab-case repoId as a no-op rather than throwing — matching removeStore()'s existing no-op-when-absent contract. The existence-skip itself (not re-checking repositories.json) is fine for the cascade use case; only the missing format/containment guard needs fixing."
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:01:23Z",
+      "completed_at": "2026-11-20T19:03:02Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Security-audit rework: fixed the Medium path-traversal finding (CWE-22/CWE-73) in RepositoryFileManager.removeStore() by validating repoId via isValidKebabCase() and confirming the resolved store path stays lexically contained under repository-files/ (isLexicallyContained from path-guard.ts) before touching the filesystem. Either check failing is a silent no-op, matching the method's existing \"no-op when absent\" contract rather than throwing. Added regression tests (path-traversal attempt, a battery of non-kebab-case repoId values) and updated api-surface.md's removeStore() documentation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.manager.test.ts",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1474,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-20T19:03:02Z",
+          "note": "removeStore() now validates repoId via isValidKebabCase() and isLexicallyContained() before touching the filesystem, closing the path-traversal gap the security audit flagged, while preserving the no-op-when-invalid/absent contract the deletion cascade relies on.",
+          "loc": "src/models/repository/repository-file.manager.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:03:02Z",
+          "note": "No further observations beyond the fix above — the rest of repository-file.manager.ts was already found sound by the security audit (add/update/remove/list/get/replaceAll all gated by assertRepositoryExists() before touching the filesystem)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:03:27Z",
+      "completed_at": "2026-11-20T19:04:52Z",
+      "duration_ms": 85000,
+      "summary": [
+        "Re-verified WP-002 after the security-audit rework (removeStore() path-traversal fix). Build (tsc --noEmit + npm run build) is clean. All 4 ACs re-confirmed, with focus on the fixed removeStore() method: isValidKebabCase() + isLexicallyContained() guards are correctly layered before any filesystem call, and the no-op-when-invalid/absent contract is preserved. Full regression suite: 1474/1474 tests pass, no regressions. 3 additional edge cases stress-tested against the compiled manager (dotted non-kebab repoId, exactly-256KB content boundary, replaceAll case-colliding paths) with no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 1474,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:04:52Z",
+          "note": "Build check: tsc --noEmit and npm run build both clean.",
+          "loc": "src/models/repository/repository-file.manager.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:04:52Z",
+          "note": "Full regression suite 1474/1474 passing; new path-traversal and non-kebab-case repoId test batteries close the previous QA pass's coverage-gap note.",
+          "loc": "src/tests/repository-file.manager.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:04:52Z",
+          "note": "3 edge cases stress-tested (dotted non-kebab repoId, exactly-256KB content boundary, replaceAll case-colliding paths) with no defects found.",
+          "loc": "src/models/repository/repository-file.manager.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:05:13Z",
+      "completed_at": "2026-11-20T19:06:12Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Re-audit after Developer remediation. Prior Medium finding (A01/CWE-22/CWE-73 path traversal via unsanitised repoId in RepositoryFileManager.removeStore()) is CLOSED: removeStore() now rejects any repoId that fails isValidKebabCase() (regex disallows '/', '.', and '..' entirely) and, as a second independent layer, confirms the resolved store path is lexically contained under repository-files/ via isLexicallyContained() before any fs.existsSync/fs.unlinkSync call — either check failing is a silent no-op, preserving the method's existing no-op-when-absent contract rather than throwing. Verified the fix closes the exact reachable path described in the prior finding (a crafted repoId resolving outside repository-files/ and deleting an arbitrary sibling .json file such as repositories.json), not just the cited line. New regression tests (repository-file.manager.test.ts lines 396-416) directly exercise the outside-target deletion scenario plus a battery of non-kebab-case repoId values (path segments, uppercase, whitespace, leading/trailing hyphen, empty string), and all pass. Re-swept the remediated surface (A01, A04 Insecure Design, and the project-level Input Validation check) plus a confirmatory pass over the other six RepositoryFileManager methods, which remain gated by assertRepositoryExists() as previously found. tsc --noEmit clean; full regression suite 1474/1474 passing. No new findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.manager.ts",
+          "src/models/repository/repository-file.ts",
+          "src/utils/path-guard.ts",
+          "src/utils/slug.ts",
+          "src/tests/repository-file.manager.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:06:12Z",
+          "note": "No verdict-affecting findings in this re-audit. Prior Medium finding (path traversal in removeStore()) is CLOSED — verified via code read (isValidKebabCase() + isLexicallyContained() guard chain, src/models/repository/repository-file.manager.ts lines 258-271) and via the new regression tests at src/tests/repository-file.manager.test.ts lines 396-416, which reproduce the exact outside-target deletion scenario from the original finding and confirm it no longer executes."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:07:49Z",
+      "completed_at": "2026-11-20T19:08:34Z",
+      "duration_ms": 45000,
+      "summary": [
+        "Reviewed 2 files (repository-file.ts, repository-file.manager.ts) plus the test suite. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Security-audit's remediated removeStore() path-traversal fix (isValidKebabCase() + isLexicallyContained(), each a silent no-op on failure) is correctly layered and well-documented in the method's docstring. CRUD methods consistently gate on assertRepositoryExists() before touching disk, the mutate() helper cleanly centralizes the load/findIndex/NotFoundError/save sequence for update/remove, and validateRepositoryFileInput() reuses file-definition.ts rules without reimplementation. tsc --noEmit is clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.manager.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:08:34Z",
+          "note": "No blocking issues found. removeStore()'s intentional skip of assertRepositoryExists() and its two independent guards (kebab-case format + lexical containment) are both clearly documented inline, which keeps the deliberate asymmetry with the other six methods legible to future maintainers."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:09:57Z",
+      "completed_at": "2026-11-20T19:10:53Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Verified api-surface.md's RepositoryFile model/RepositoryFileManager entries (already updated during the implementation and rework passes) against the final source of repository-file.ts and repository-file.manager.ts — the documented types, method signatures, storage shape, removeStore() guard chain (isValidKebabCase + isLexicallyContained, silent no-op), and mutate() helper all match the code exactly. Code-review surfaced 0 documentation-forward items. Gap analysis found one adjacent doc out of sync: data-flows.md §11 \"Storage File Layout\" listed every per-aggregate store file under {storageFolder}/ but was missing the new repository-files/{repoId}.json store this WP introduced. Added it to the tree diagram plus a short callout note explaining the pattern (per-repository document, mirrors project custom files which live inline in projects/{project-id}.json instead, keeps repositories.json small). No other README/docs/ references to repository custom files exist yet since REST/GUI/CLI surfaces land in later WPs."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T19:10:53Z",
+          "note": "data-flows.md §11 Storage File Layout tree was missing the repository-files/{repoId}.json store; added entry plus callout note cross-referencing api-surface.md.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-11-20T19:10:53Z",
+  "last_updated": "2026-11-20T19:10:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Developer",
+      "timestamp": "2026-11-20T19:00:48Z",
+      "notes": [
+        "Developer: add a kebab-case (or path-containment) guard to RepositoryFileManager.removeStore() before it builds the store file path, per the Medium finding above. Re-run security-audit after the fix — scope the re-audit to removeStore() and any new validation helper it calls."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T19:06:12Z",
+      "notes": [
+        "Prior Medium path-traversal finding on removeStore() is closed. No open security findings remain on WP-002. Ready for code-review."
+      ]
+    }
+  ]
+}

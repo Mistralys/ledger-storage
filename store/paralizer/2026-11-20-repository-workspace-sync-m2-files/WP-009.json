@@ -1,0 +1,155 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Workspace Index: Repository Files Listing",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Add a data-driven \"Repository Files\" table to the generated workspace `AGENTS.md`, sourced from Paralizer's own data for sync-enabled repositories, with no filesystem check against the workspace clone.\n\n**Scope:**\n- `src/orchestration/workspace-index.ts` (modified)\n- `src/orchestration/workspace-artifacts.ts` (modified: context building)\n\n**Deliverables:**\n- `WorkspaceIndexRepositoryFileRow { repositoryId; path; label; description }` and `repositoryFiles?: WorkspaceIndexRepositoryFileRow[]` on `WorkspaceIndexContext`.\n- `renderRepositoryFilesSection()` rendering a \"Repository Files\" table (Repository | Path | Label | Description, workspace-relative path `{repoId}/.workspace/files/{path}`, escaped like the custom files table), with an intro stating git-only delivery, `sh <path>` invocation, and that edits happen only via `paralizer repo-files` or the GUI.\n- One CLI pointer line for `paralizer repo-files` in `renderCliSection()` when at least one repository row is present.\n- `workspace-artifacts.ts` fills `repositoryFiles` for sync-enabled repositories, `ListInAgents` files only, in `project.Repositories` order.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Sourcing the listing from Paralizer's own data (rather than reading each workspace clone's `.workspace/info.json`) keeps AGENTS.md regeneration filesystem-free and deterministic; the intro line explicitly covers the \"not pulled yet\" case so the listing is not misread as a guarantee of local presence.\n\n**Rejected Approaches:** AGENTS.md source — reading each workspace clone's `.workspace/info.json` was rejected because a clone read adds per-regeneration I/O and makes the output depend on pull state; this is the chosen option for this milestone, with a clone-read fallback for non-syncing teammates left as a documented follow-up (Deferred Items #7), not built here.\n\n**Notes:** Depends on WP-002 (`RepositoryFileManager`, for sourcing `ListInAgents` files) and the M1-established `workspace-index.ts`/`workspace-artifacts.ts` split. Does not depend on WP-005 beyond the manager being available; this WP reads committed metadata via the manager, not through the sync orchestrator.\n\n**Code Observations:** `src/orchestration/workspace-index.ts` L57–L66 `WorkspaceIndexCustomFileRow { path; label; description }`, L103 `customFiles?`, L220–L245 `renderCliSection()`, L253–L270 `renderCustomFilesSection()` with `escapeMarkdownCell()` are the mirrored reference for the new row type and section renderer [brief]. `src/orchestration/workspace-artifacts.ts` L139–L178 builds `WorkspaceIndexContext` including `customFiles` filtered by `ListInAgents` — the same filtering pattern this WP applies to `repositoryFiles` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The \"Repository Files\" table appears for sync-enabled repositories' `ListInAgents` files, with correctly escaped cells and the workspace-relative path format, and is absent entirely when there are no rows.",
+      "met": true
+    },
+    {
+      "criterion": "The intro text states the git-delivery contract and the `sh` invocation note; the CLI section gains the `paralizer repo-files` pointer line only when at least one row exists.",
+      "met": true
+    },
+    {
+      "criterion": "Rows are built with no filesystem check (deterministic regardless of pull state), only for sync-enabled repositories, limited to `ListInAgents` files, in `project.Repositories` order.",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/workspace-index.test.ts` (extended) and `src/tests/workspace-artifacts.test.ts` (extended) pass, covering escaping, intro note, CLI pointer, absence-when-empty, and row filtering/ordering.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:20:26Z",
+      "completed_at": "2026-11-20T19:24:54Z",
+      "duration_ms": 268000,
+      "summary": [
+        "Added a data-driven \"Repository Files\" table to generated AGENTS.md (workspace-index.ts) and wired workspace-artifacts.ts to build its rows from sync-enabled repositories' ListInAgents files via an optionally-injected RepositoryFileManager, with no filesystem check."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/tests/workspace-index.test.ts",
+          "src/tests/workspace-artifacts.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1507,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:24:54Z",
+          "note": "### Implementation Summary\nAdded `WorkspaceIndexRepositoryFileRow` and an optional `repositoryFiles` field to `WorkspaceIndexContext` (`workspace-index.ts`), a `renderRepositoryFilesSection()` mirroring the existing `renderCustomFilesSection()` pattern (intro note on git-only delivery, possible not-yet-pulled state, and `sh <path>` invocation; table columns Repository | Path | Label | Description; path rendered workspace-relative as `{repoId}/.workspace/files/{path}`), wired into `renderWorkspaceAgents()` (omitted when empty, never in the README), and a `paralizer repo-files` pointer line added to `renderCliSection()` only when at least one row exists. `workspace-artifacts.ts` gained an optional, last constructor parameter `repositoryFileManager?: RepositoryFileManager` and a private `buildRepositoryFileRows()` that filters `repositories` to `InfoSync?.Enabled === true`, lists each via `RepositoryFileManager.list()`, filters to `ListInAgents`, and maps to rows in `repositories`' own order (`project.Repositories` order) — with no filesystem check, matching the plan's determinism requirement.\n\n### Verification Summary\n- Tests run: `npm test` (full suite, `tsc` + `node --test`)\n- Static analysis run: `tsc --noEmit` (project has no ESLint config)\n- Result: PASS — 1507/1507 tests pass, build clean.\n\n### Code Insights\nRecorded live via `ledger_add_observation` during implementation; summarised below.\n\n#### Implementation Decisions\n- [low] src/orchestration/workspace-index.ts (`renderRepositoryFilesSection`): Hardcoded the `.workspace/files` path segment as a local constant rather than importing `REPOSITORY_INFO_FOLDER_NAME`/`REPOSITORY_FILES_FOLDER_NAME` from `repository-info.ts`/`repository-files.ts`, keeping this renderer a pure function of its `WorkspaceIndexContext` input with no cross-module dependency (matches the file's existing style).\n- [medium] src/orchestration/workspace-artifacts.ts (constructor): Added `RepositoryFileManager` as an optional, last constructor parameter rather than a required one, since this WP's scope is limited to `workspace-index.ts`/`workspace-artifacts.ts` and no WP in this plan currently wires it into `src/server/index.ts` or `src/cli/custom-files.ts`. Production shows no Repository Files section until a later WP injects a real `RepositoryFileManager` there.\n\n#### Follow-Up Items\nNone beyond the decision above (already actionable via the handoff note)."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:26:27Z",
+      "completed_at": "2026-11-20T19:27:07Z",
+      "duration_ms": 40000,
+      "summary": [
+        "Verified WP-009's \"Repository Files\" AGENTS.md listing against all 4 ACs: build (tsc) clean, full regression suite 1507/1507 pass. Table rendering/escaping/workspace-relative-path formatting and absence-when-empty are covered in workspace-index.test.ts (including a pipe-and-newline escaping test). Intro text (git-delivery, sh invocation) and the paralizer repo-files CLI pointer gating are covered. Row-building correctly filters to InfoSync.Enabled repositories and ListInAgents files, preserves project.Repositories order across multiple repos, and is proven filesystem-free by a test that never creates the files on disk. Reused repositoryFileRelativePath() utility is already covered by its own module's tests. No regressions, no gaps found. PASS."
+      ],
+      "metrics": {
+        "tests_passed": 1507,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:27:07Z",
+          "note": "No observations beyond what is already recorded incrementally — coverage is thorough for the scope of this WP.",
+          "loc": "src/orchestration/workspace-index.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:28:12Z",
+      "completed_at": "2026-11-20T19:28:47Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Reviewed src/orchestration/workspace-index.ts, src/orchestration/workspace-artifacts.ts, and their test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-index.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/tests/workspace-index.test.ts",
+          "src/tests/workspace-artifacts.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:47Z",
+          "note": "No Blocking issues found. renderRepositoryFilesSection() correctly mirrors renderCustomFilesSection()'s escaping pattern (escapeMarkdownCell + backtick-stripping on the code-spanned path), is correctly omitted from renderWorkspaceReadme() (AGENTS.md only, per the plan), and correctly returns '' when rows is empty so renderWorkspaceAgents() never inserts an empty section. renderCliSection()'s paralizer repo-files pointer is correctly gated on repositoryFiles.length > 0. buildRepositoryFileRows() in workspace-artifacts.ts correctly filters to repo.InfoSync?.Enabled === true, uses RepositoryFileManager.list(repo.Id).filter(f => f.ListInAgents), and preserves repositories' own iteration order (which is project.Repositories order per the WP's own invariant), with no filesystem access. The optional, last-parameter RepositoryFileManager? constructor injection is a deliberate, well-documented choice (confirmed in both the implementation summary and handoff notes) that keeps every existing construction site compiling without requiring this WP to also wire production call sites (src/server/index.ts, src/cli/custom-files.ts) — correctly scoped to this WP's stated boundaries. Test coverage in both workspace-index.test.ts and workspace-artifacts.test.ts explicitly exercises every AC, including a filesystem-free proof and multi-repository ordering. Build (tsc --noEmit) clean."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:31:01Z",
+      "completed_at": "2026-11-20T19:32:17Z",
+      "duration_ms": 76000,
+      "summary": [
+        "Updated api-surface.md's workspace-index.ts/WorkspaceArtifactsOrchestrator sections to document WP-009's new \"Repository Files\" AGENTS.md table: added WorkspaceIndexCustomFileRow and WorkspaceIndexRepositoryFileRow to the type block (the former was a pre-existing documentation gap predating this WP), the customFiles/repositoryFiles fields on WorkspaceIndexContext, the new optional repositoryFileManager constructor parameter, and a note on buildRepositoryFileRows()'s filtering/ordering/no-filesystem-check behavior plus the \"no production wiring yet\" state. Added a parallel note to data-flows.md's §13b Custom Files Sync section describing the new table and its not-yet-wired status. No code-review documentation-forward items were flagged (0 Documentation-Forward)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:32:17Z",
+          "note": "constraints.md and rest-api.md were checked for repository-files/AGENTS.md references and found to need no changes for this WP's scope (no new REST route or constraint was introduced by WP-009)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:32:17Z",
+  "last_updated": "2026-11-20T19:32:17Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T19:24:54Z",
+      "notes": [
+        "WorkspaceArtifactsOrchestrator now accepts an optional 6th constructor argument, repositoryFileManager?: RepositoryFileManager (src/orchestration/workspace-artifacts.ts), used to populate the AGENTS.md \"Repository Files\" table. No production wiring exists yet: src/server/index.ts and src/cli/custom-files.ts both construct WorkspaceArtifactsOrchestrator without this argument, so the section never renders in practice until a later WP (likely wherever RepositoryFileManager is first wired into the server/CLI, e.g. alongside WP-008/WP-011) passes a real RepositoryFileManager instance through."
+      ]
+    }
+  ]
+}

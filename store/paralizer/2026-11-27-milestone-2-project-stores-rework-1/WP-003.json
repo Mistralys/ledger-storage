@@ -1,0 +1,252 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Unavailable-status classification and ProjectManager resolution dedupe",
+  "description": "**Plan Context:** Rework of the Milestone 2 project stores: fix the correctness gaps (409 on unavailable stores, shared CLI services), close the low security findings L-1..L-5, consolidate duplicated store primitives, clean up the GUI, and close the test and documentation gaps.\n\n**Description:** Introduce one named unavailable-status set, use it in `ProjectManager`, collapse the repeated located-backend resolution into one helper, and validate `newId` in `renameWorkspace` (plan step 3).\n\n**Scope:**\n- `src/models/store/store.types.ts` (`UNAVAILABLE_STORE_STATUSES`, `isUnavailableStoreStatus`)\n- `src/models/project/project.manager.ts` (`requireWritableStore`, `listUnavailableStores`, `loadProject`, `assertWritable`, `remove`, `rename`, `renameWorkspace`)\n- Tests: `src/tests/project.manager.stores.test.ts`, `src/tests/project.manager.test.ts`\n\n**Deliverables:**\n- `UNAVAILABLE_STORE_STATUSES: ReadonlySet<StoreStatusCode>` (`unavailable`, `invalid-marker`) and `isUnavailableStoreStatus(status)`\n- Private `requireLocatedBackend(id, notFoundMessage)` used by `loadProject` (still returning `undefined` when absent), `assertWritable`, `remove` and `rename`; `rename` does one lookup for data and backend\n- `renameWorkspace` rejecting a `newId` failing `isValidWorkspaceId` with an `Error` before loading\n- Tests T-08 and the `renameWorkspace` part of T-09\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The unavailable pair is hand-listed twice and forgotten once. A named set prevents the next store-aware caller from missing it, with consumers `ProjectManager` (2 sites), the materialize orchestrator and later M3 pull.\n\n**Notes:** WP-006 consumes `UNAVAILABLE_STORE_STATUSES`; WP-006 must follow this WP. Overlaps with WP-001 (`store.types.ts`) and WP-004 (`project.manager.ts` create/update); the sequencer must order them. `isValidWorkspaceId` is the rule `WorkspaceManager` already enforces, so no successful path changes. `ProjectManager` public signatures are consumed by REST, CLI and orchestrators: internal refactor only.\n\n**Code Observations:** Duplicated resolution at `project.manager.ts` L61-L70, L192-L208, L395-L404; `rename` L358-L385 with a redundant `registry.backendOf`; `requireWritableStore` L105-L121 and `listUnavailableStores` L215-L220; `renameWorkspace` L938-L960; sole caller `workspace.manager.ts` L236 validates first [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`UNAVAILABLE_STORE_STATUSES` and `isUnavailableStoreStatus` are exported from `store.types.ts`, and `ProjectManager` has no hand-listed `'unavailable' || 'invalid-marker'` pair.",
+      "met": true
+    },
+    {
+      "criterion": "`loadProject`, `assertWritable`, `remove` and `rename` resolve the owning backend through the single private `requireLocatedBackend`.",
+      "met": true
+    },
+    {
+      "criterion": "`rename()` calls `registry.locate` exactly once (spy-based test).",
+      "met": true
+    },
+    {
+      "criterion": "`getById`, `assertWritable`, `remove` and `rename` on an unavailable store still throw `StoreUnavailableError` (T-08), and `loadProject` for an absent project id still returns `undefined`.",
+      "met": true
+    },
+    {
+      "criterion": "`renameWorkspace` with an invalid `newId` throws and writes nothing (T-09).",
+      "met": true
+    },
+    {
+      "criterion": "`api-surface.md` lists the new set and predicate, and the CHANGELOG entry is added.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:36:24Z",
+      "completed_at": "2026-11-27T13:39:50Z",
+      "duration_ms": 206000,
+      "summary": [
+        "Added UNAVAILABLE_STORE_STATUSES and isUnavailableStoreStatus to store.types.ts and replaced all three hand-listed pairs in ProjectManager. Added private overloaded requireLocatedBackend used by loadProject, assertWritable, remove and rename (rename now does one lookup for backend and data). renameWorkspace validates newId via isValidWorkspaceId before loading. Added tests for unavailable/invalid-marker stores, single-locate rename and invalid renameWorkspace IDs. Full npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store.types.ts",
+          "src/models/project/project.manager.ts",
+          "src/tests/project.manager.stores.test.ts",
+          "src/tests/fixtures/default-store-scenario.ts",
+          "src/tests/fixtures/default-store-baseline.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:39:50Z",
+          "note": "Baseline scenario workspace key DEV2 was invalid under isValidWorkspaceId; renamed to DEVB in scenario and baseline (key name is the only byte change).",
+          "loc": "src/tests/fixtures/default-store-baseline.ts"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:39:50Z",
+          "note": "moveToStore still hand-resolves locate plus the unavailable throw; could use requireLocatedBackend.",
+          "loc": "src/models/project/project.manager.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:42:40Z",
+      "completed_at": "2026-11-27T13:43:20Z",
+      "duration_ms": 40000,
+      "summary": [
+        "tsc clean. The set and predicate are exported and no hand-listed pair remains in ProjectManager. The four resolution paths use requireLocatedBackend. A spy test confirms rename does a single locate. Tests cover unavailable and invalid-marker for assertWritable, rename and remove. renameWorkspace rejects invalid ids ('dev', 'D', '../X', too long, '') and writes nothing. npm test: 2117 pass, 0 fail, 2 skipped. The baseline fixture key rename DEV2 to DEVB is justified because DEV2 fails /^[A-Z]{2,10}$/. The api-surface.md and CHANGELOG AC is deferred to later stages."
+      ],
+      "metrics": {
+        "tests_passed": 2117,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:43:20Z",
+          "note": "Default-store baseline bytes changed (workspace key DEV2 renamed to DEVB) because DEV2 was never a valid workspace id; the previous baseline captured an input the production validator rejects. Legitimate, but a flagged fixture change.",
+          "loc": "src/tests/fixtures/default-store-baseline.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:43:20Z",
+          "note": "moveToStore still hand-resolves locate plus unavailable throw; could use requireLocatedBackend (also noted by developer).",
+          "loc": "src/models/project/project.manager.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:44:10Z",
+      "completed_at": "2026-11-27T13:44:21Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited project.manager.ts and store.types.ts across all 14 areas. The change tightens input validation (renameWorkspace newId) and centralises unavailable-store classification, with no new attack surface and unchanged error semantics (StoreUnavailableError still thrown). Test fixture key rename is non-production. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store.types.ts",
+          "src/models/project/project.manager.ts",
+          "src/tests/project.manager.stores.test.ts",
+          "src/tests/fixtures/default-store-scenario.ts",
+          "src/tests/fixtures/default-store-baseline.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:44:21Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:45:07Z",
+      "completed_at": "2026-11-27T13:45:21Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Reviewed store.types.ts and project.manager.ts. The named unavailable set and predicate replace all hand-listed pairs, requireLocatedBackend dedupes the resolution, rename does a single lookup, and renameWorkspace validates before loading. The DEV2 to DEVB fixture rename is justified. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store.types.ts",
+          "src/models/project/project.manager.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:45:21Z",
+          "note": "[documentation-forward] api-surface.md must list UNAVAILABLE_STORE_STATUSES and isUnavailableStoreStatus; the CHANGELOG entry is also still due."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:46:20Z",
+      "completed_at": "2026-11-27T13:46:29Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Merged WP-003 into the existing WIP v1.7.0 changelog entry (two bullets: renameWorkspace ID validation, shared unavailable-status set). No bump needed; package.json already 1.7.0. No migration guide, no context.yaml changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:46:29Z",
+          "note": "WIP v1.7.0 stays; internal refactor plus stricter input validation, no breaking change. Test baseline fixture key DEV2 renamed to DEVB is test-only."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:47:04Z",
+      "completed_at": "2026-11-27T13:47:17Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Added UNAVAILABLE_STORE_STATUSES and isUnavailableStoreStatus to api-surface.md beside StoreStatusCode, and documented the renameWorkspace newId validation on the ProjectManager signature. Addressed the reviewer's documentation-forward item. CHANGELOG was already done by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:47:17Z",
+          "note": "api-surface.md listUnavailableStores() comment hand-lists the 'unavailable'/'invalid-marker' pair; could reference UNAVAILABLE_STORE_STATUSES instead.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T13:47:17Z",
+  "last_updated": "2026-11-27T13:47:17Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T13:39:50Z",
+      "notes": [
+        "api-surface.md and CHANGELOG ACs left for documentation/release stages. The spy test counts locate calls for the old ID only, since checkIdFree legitimately locates the new ID. The baseline fixture key DEV2 was renamed to DEVB (invalid under the new validation); see decision observation."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T13:43:20Z",
+      "notes": [
+        "QA PASS. The api-surface.md and CHANGELOG AC is still open for the documentation and release stages. Note the baseline key rename DEV2 to DEVB."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-27T13:44:21Z",
+      "notes": [
+        "Security PASS. Proceed to code review."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-27T13:46:29Z",
+      "notes": [
+        "Changelog updated. Documentation stage still owes api-surface.md entries for UNAVAILABLE_STORE_STATUSES and isUnavailableStoreStatus."
+      ]
+    }
+  ]
+}

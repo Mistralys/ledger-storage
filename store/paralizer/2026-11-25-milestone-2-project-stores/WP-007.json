@@ -1,0 +1,188 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Atomic writers, URL safety, repository references and alias map",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Build the pure and low-level helpers folder stores need: atomic file writers, the exported clone-URL allowlist, repository reference building/safety/resolution planning, and the repository alias map.\n\n**Scope:**\n- `src/storage/json-storage.ts` (`writeFileAtomic`, `writeJsonFileAtomic`)\n- `src/git/git-clone.ts` (export `isAllowedCloneUrl`)\n- `src/models/store/repository-reference.ts`, `src/models/store/repository-alias.ts` (new)\n- Tests: `src/tests/json-storage.test.ts`, `src/tests/git-clone.test.ts` (extend); `src/tests/repository-reference.test.ts`, `src/tests/repository-alias.test.ts` (new)\n\n**Deliverables:**\n- `writeFileAtomic(path, content)` and `writeJsonFileAtomic(path, data)` (temp file in the same directory + `rename`, cleanup on failure); existing writers untouched.\n- `isAllowedCloneUrl` exported with unchanged behaviour.\n- `buildReferences`, `isSafeStoreRepositoryUrl`, `planRepositoryResolution`.\n- `RepositoryAliasMap` (`toLocal`, `toStore`, `validateSet`, `findWriteCollisions`, `findDangling`).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The allowlist is exported and the stricter store check built on top instead of duplicating the prefix list, which would drift. The alias map is a pure boundary translation because repository IDs are immutable keys and clone folders are named by them.\n\n**Rejected Approaches:** Altering `writeJsonFile` itself (changes every manager and test, outside the blast radius); auto-renaming local repositories or adding an ID rename (clone folders, roles and lists key on the ID); store-side aliases (would push one machine's naming onto teammates).\n\n**Notes:** Uses `remoteUrlsMatch` from `src/git/git-remote.ts` (unchanged; SCP and https forms are treated as different, which is a documented limit). `RepositoryManager` itself is not edited here. Depends on WP-006 (types). Scope overlap: `src/storage/json-storage.ts` is also edited by WP-013 (a doc comment on `initializeStorage` only; this WP adds the two atomic writers). The Dependency Sequencer should order WP-007 before WP-013 (already implied by WP-013's dependency chain through WP-009 to WP-012).\n\n**Code Observations:** `isAllowedCloneUrl` is currently the private `isAllowedUrl()` at `git-clone.ts` L14-40 [brief]. `remoteUrlsMatch` at `git-remote.ts` L240-262 [brief]. `hasEmbeddedCredentials`/`stripEmbeddedCredentials` in `src/git/git-credentials.ts` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`writeFileAtomic`/`writeJsonFileAtomic` leave no temp file on success or failure and overwrite correctly; `writeJsonFile` and the other existing functions are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`isAllowedCloneUrl` is exported and behaves as before (existing clone tests pass unchanged).",
+      "met": true
+    },
+    {
+      "criterion": "`isSafeStoreRepositoryUrl` accepts https, ssh and scp-style URLs and rejects `file://`, absolute paths, `ext::`, `-`-prefixed hosts and embedded credentials.",
+      "met": true
+    },
+    {
+      "criterion": "`buildReferences` returns `Id, Name, Description?, Url` records with credentials stripped and never includes `CredentialId`, `InfoSync` or `LastRefreshedAt`.",
+      "met": true
+    },
+    {
+      "criterion": "`planRepositoryResolution` returns `match | aliased | create | blocked-id-conflict | blocked-url-conflict | unresolvable` per reference; blocked rows carry suggested resolutions (a free `{id}-2`-style local ID for an ID conflict, the matching local repository for a URL conflict); aliased rows note a URL difference; unresolvable rows allow `alias` only.",
+      "met": true
+    },
+    {
+      "criterion": "`RepositoryAliasMap.validateSet` enforces injectivity per store, a registered target, source kebab-case and different from target, and target not equal to another alias's source; `findWriteCollisions` and `findDangling` behave as specified; the map is pure (no filesystem access).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T16:41:02Z",
+      "completed_at": "2026-11-25T16:44:13Z",
+      "duration_ms": 191000,
+      "summary": [
+        "Added writeFileAtomic/writeJsonFileAtomic, exported isAllowedCloneUrl, and created pure repository-reference.ts (buildReferences, isSafeStoreRepositoryUrl, planRepositoryResolution) and repository-alias.ts (RepositoryAliasMap). Tests added; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/storage/json-storage.ts",
+          "src/git/git-clone.ts",
+          "src/models/store/repository-reference.ts",
+          "src/models/store/repository-alias.ts",
+          "src/tests/json-storage.test.ts",
+          "src/tests/git-clone.test.ts",
+          "src/tests/repository-reference.test.ts",
+          "src/tests/repository-alias.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T16:44:13Z",
+          "note": "isSafeStoreRepositoryUrl builds on isAllowedCloneUrl, so scp-style is limited to git@ hosts; RepositoryAliasMap uses a Map for prototype-safe keys and exposes extra helpers (hasSource, entries, toRecord).",
+          "loc": "src/models/store/repository-reference.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:19:27Z",
+      "completed_at": "2026-11-26T10:20:10Z",
+      "duration_ms": 43000,
+      "summary": [
+        "tsc builds clean; full suite 1876 tests, 1874 pass, 0 fail, 2 skipped. All six ACs verified via tests and code review. Probed isSafeStoreRepositoryUrl with 13 URLs (file://, absolute path, ext::, credentials, -host, token-only, newline, uppercase scheme): all behave as specified. RepositoryAliasMap has no fs imports (pure)."
+      ],
+      "metrics": {
+        "tests_passed": 1874,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:20:10Z",
+          "note": "isSafeStoreRepositoryUrl rejects uppercase schemes (HTTPS://) since it builds on the case-sensitive isAllowedCloneUrl prefix list; conservative, but a teammate's store with such a URL would be unresolvable. Consider a test documenting this.",
+          "loc": "src/models/store/repository-reference.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:20:10Z",
+          "note": "findFreeLocalId caps at suffix 1000; no test for exhaustion (blocked-id-conflict then has no create-as suggestion).",
+          "loc": "src/models/store/repository-reference.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:20:49Z",
+      "completed_at": "2026-11-26T10:21:10Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Audited 4 source files across all 14 areas. isSafeStoreRepositoryUrl correctly rejects file://, absolute paths, ext::, http/git, dash-prefixed hosts, whitespace/control chars and embedded credentials; buildReferences strips credentials and omits CredentialId/InfoSync; alias map is pure and prototype-safe (Map). No dependency changes. Two Low observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/storage/json-storage.ts",
+          "src/git/git-clone.ts",
+          "src/models/store/repository-reference.ts",
+          "src/models/store/repository-alias.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:21:10Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two Low observations recorded (ssh username dash-prefix; atomic temp file open flags)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:21:47Z",
+      "completed_at": "2026-11-26T10:21:58Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed 4 source files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Atomic writers are minimal and leave existing writers untouched; the allowlist export avoids prefix-list drift; reference planning and alias map are pure, well-documented and prototype-safe. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:21:58Z",
+          "note": "Low-priority follow-ups only: add tests documenting uppercase-scheme rejection and findFreeLocalId exhaustion (suffix cap 1000)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:22:34Z",
+      "completed_at": "2026-11-26T10:23:09Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Documented the atomic writers, exported isAllowedCloneUrl, repository reference helpers (buildReferences, isSafeStoreRepositoryUrl, planRepositoryResolution rule order) and RepositoryAliasMap in api-surface.md; updated module READMEs for storage, git and models. Included QA's uppercase-scheme rejection and suffix-cap behaviour. Corrected a misleading 'Atomic writes' label in src/storage/README.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "src/storage/README.md",
+          "src/git/README.md",
+          "src/models/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:23:09Z",
+          "note": "Observation on src/storage/README.md recorded separately (corrected). CTX regeneration skipped: no source files added or moved by this documentation pass."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:23:09Z",
+  "last_updated": "2026-11-26T10:23:09Z"
+}

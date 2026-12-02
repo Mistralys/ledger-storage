@@ -1,0 +1,228 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Git layer: remote, commit and clone extensions",
+  "description": "**Plan Context:** This plan adds an opt-in, per-repository workspace info sync that writes a versioned `.workspace/info.json` (Id, Name, Description, informational Url) into a Paralizer-managed main-folder clone, with hash-based direction detection and a GUI status/import/commit-&-push experience; custom files are deferred to Milestone 2.\n\n**Description:** Adds the git primitives the managed-clone and sync orchestrator need that do not exist today: partial/sparse clone options, remote URL read/set, fetch/push by explicit URL with a refspec, path-scoped status and path-scoped staging/commit, plus the shared commit-identity and timeout constants.\n\n**Scope:**\n- `src/git/git.types.ts` (extend `CloneOptions`, add `PathStatusEntry`)\n- `src/git/git-clone.ts` (filter/no-checkout options, `FILTER_UNSUPPORTED_WARNING`, `setSparseCheckout()`)\n- `src/git/git-remote.ts` (new)\n- `src/git/git-commit.ts` (new)\n- `src/git/git-cli.ts` (`runGitOrThrow()` stderr stripping)\n- `src/orchestration/orchestration.types.ts` (`PUSH_TIMEOUT_MS`)\n- `src/config/config.constants.ts` (`INFO_COMMIT_AUTHOR_NAME`, `INFO_COMMIT_AUTHOR_EMAIL`, `MAX_INFO_COMMIT_MESSAGE_LENGTH`)\n\n**Deliverables:**\n- `CloneOptions.filter?: 'blob:none'` and `CloneOptions.noCheckout?: boolean`, pushed through `cloneRepository()` as `--filter=<f>` / `--no-checkout`.\n- `FILTER_UNSUPPORTED_WARNING = 'filtering not recognized by server'` exported from `git-clone.ts`.\n- `setSparseCheckout(repoPath, paths: string[]): Promise<GitResult>` running `sparse-checkout set --cone -- <paths>`, rejecting any path starting with `-`.\n- `src/git/git-remote.ts`: `getRemoteUrl()`, `setRemoteUrl()`, `fetchBranch(repoPath, branch, { filter?, timeoutMs? })` (refspec `+refs/heads/<b>:refs/remotes/origin/<b>`), `pushHead(repoPath, branch, timeoutMs?)`, `mergeFastForward()`, `countAheadBehind()`, `changedPathsBetween()`, `remoteUrlsMatch(a, b)` (strip credentials, lowercase host, drop trailing `/` and `.git`). All branch/ref arguments validated against a safe refname pattern (`^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`).\n- `src/git/git-commit.ts`: `getPathStatus(repoPath, pathspec)` (`status --porcelain -- <pathspec>`), `stagePaths(repoPath, pathspec)` (`add -A -- <pathspec>`), `commitPaths(repoPath, pathspec, message, identity)` (`-c user.name=<name> -c user.email=<email> commit -m <message> -- <pathspec>`), rejecting an empty message and an identity value containing a newline or starting with `-`.\n- `runGitOrThrow()` applies `stripEmbeddedCredentials()` to stderr before building its error message.\n- `PUSH_TIMEOUT_MS = 60_000` in `orchestration.types.ts`.\n- `INFO_COMMIT_AUTHOR_NAME = 'Paralizer'`, `INFO_COMMIT_AUTHOR_EMAIL = 'paralizer@mistralys.eu'`, `MAX_INFO_COMMIT_MESSAGE_LENGTH = 500` in `config.constants.ts`, next to `MAX_REPOSITORY_DESCRIPTION_LENGTH` (L120).\n\n**Estimated Complexity:** High\n\n**Rationale:** Every operation that actually needs git (clone, fetch, ff, commit, push, status inspection) sits behind explicit, narrowly-scoped wrappers so the orchestrator layer stays free of raw git argument assembly, matching the existing stateless-wrapper pattern.\n\n**Rejected Approaches:** A clean `origin` with explicit per-command URLs, `-c http.extraHeader`, `GIT_CONFIG_*` env-based headers, and a per-command inline credential helper were all rejected for the managed clone's auth model (see WP-006) — `extraHeader` needs host-specific Basic formats, `GIT_CONFIG_COUNT` needs git ≥2.31 (above the documented 2.28 minimum), and the inline helper is unproven and needs a Windows/macOS spike (deferred, see WP-006 Notes).\n\n**Notes:** This WP covers only the git-layer primitives, not their use; WP-006 and WP-007 consume them. No existing git function covers remote URL read/set, fetch-by-URL-with-refspec, push, staging/commit or path-scoped status — all are new [brief]. Local-path (`/path`) clones ignore `--filter`, so the filter/sparse tests must use `file://` URLs with `uploadpack.allowFilter=true` on the fixture origin [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`cloneRepository()` accepts `filter`/`noCheckout` and builds the corresponding arguments; `setSparseCheckout()` rejects a `-`-prefixed path.",
+      "met": true
+    },
+    {
+      "criterion": "`remoteUrlsMatch()` correctly matches/rejects the matrix: https vs `.git` suffix, trailing slash, host case, embedded credentials.",
+      "met": true
+    },
+    {
+      "criterion": "`fetchBranch()`/`pushHead()`/`commitPaths()` build the exact arguments expected (verified via `setupFakeGit()`), and every branch/identity argument is validated against the refname/newline/`-`-prefix guard.",
+      "met": true
+    },
+    {
+      "criterion": "`getPathStatus()` and the commit/stage helpers operate only on the given pathspec.",
+      "met": true
+    },
+    {
+      "criterion": "`runGitOrThrow()`'s error message has no embedded token when stderr contains one.",
+      "met": true
+    },
+    {
+      "criterion": "`commitPaths()` rejects an empty message.",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/git-remote.test.ts`, `src/tests/git-commit.test.ts` (new) and the extensions to `src/tests/git-clone.test.ts` and `src/tests/git-cli.test.ts` cover the above.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T14:41:22Z",
+      "completed_at": "2026-11-20T14:48:13Z",
+      "duration_ms": 411000,
+      "summary": [
+        "Added the git-layer primitives needed for the managed-clone and sync orchestrator: partial/sparse clone options and setSparseCheckout() in git-clone.ts; a new git-remote.ts (getRemoteUrl, setRemoteUrl, fetchBranch, pushHead, mergeFastForward, countAheadBehind, changedPathsBetween, remoteUrlsMatch) with a shared safe-refname validation guard; a new git-commit.ts (getPathStatus, stagePaths, commitPaths) with pathspec-scoped operations and commit-identity/message validation; credential-stripping in runGitOrThrow()'s error message; and the PUSH_TIMEOUT_MS / INFO_COMMIT_* constants."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git.types.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-commit.ts",
+          "src/git/git-cli.ts",
+          "src/orchestration/orchestration.types.ts",
+          "src/config/config.constants.ts",
+          "src/tests/git-remote.test.ts",
+          "src/tests/git-commit.test.ts",
+          "src/tests/git-clone.test.ts",
+          "src/tests/git-cli.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 791,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T14:48:13Z",
+          "note": "A single isValidRefName() guard (pattern ^[A-Za-z0-9._/-]+$, reject leading '-' and '..' segments) is shared by every branch/ref-accepting function in git-remote.ts (fetchBranch, pushHead, mergeFastForward, countAheadBehind, changedPathsBetween), matching the WP's single safe-refname-pattern requirement rather than duplicating per-function checks.",
+          "loc": "src/git/git-remote.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T14:48:13Z",
+          "note": "setRemoteUrl(), setSparseCheckout(), and commitPaths() all resolve (never throw) a GitResult with exitCode 128 on pre-flight validation failure, consistent with the existing createBranch()/switchBranch() convention in git-branch.ts.",
+          "loc": "src/git/git-remote.ts, src/git/git-clone.ts, src/git/git-commit.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T14:48:13Z",
+          "note": "setRemoteUrl() documents (but cannot enforce) that a caller who temporarily points origin at an authenticated URL must restore the plain URL afterwards, since the authenticated URL is written to .git/config on disk for as long as it remains set -- this is a security-relevant contract for WP-006/WP-007's managed-clone consumers.",
+          "loc": "src/git/git-remote.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T14:48:13Z",
+          "note": "No further observations beyond the decisions above -- the new modules follow existing git-layer conventions (GitResult shape, runGit() delegation, pathspec/ref validation style) throughout.",
+          "loc": "src/git/git-remote.ts, src/git/git-commit.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T14:57:10Z",
+      "completed_at": "2026-11-20T14:58:12Z",
+      "duration_ms": 62000,
+      "summary": [
+        "All 7 acceptance criteria verified. cloneRepository() correctly builds --filter/--no-checkout arguments; setSparseCheckout() rejects '-'-prefixed paths; remoteUrlsMatch() correctly handles the full matrix (https/.git suffix/trailing slash/host case/embedded credentials/SCP-style SSH); fetchBranch()/pushHead()/commitPaths() build exact expected arguments with refname/identity validation guards rejecting unsafe input before invoking git; getPathStatus()/stagePaths()/commitPaths() are pathspec-scoped via a literal '--' separator; runGitOrThrow() strips embedded credential tokens from thrown error messages; commitPaths() rejects empty/whitespace-only messages. tsc --noEmit and full build pass clean. 73/73 tests pass across the 4 new/extended test files; full regression suite (846/846) passes with no failures."
+      ],
+      "metrics": {
+        "tests_passed": 846,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T14:58:12Z",
+          "note": "isValidIdentityValue() rejects \\n but not bare \\r in commit identity fields. Not currently exploitable since values are passed as argv elements (not shell-concatenated), but Security Auditor should confirm the spawn mechanism guarantees this across all git-cli.ts call sites.",
+          "loc": "src/git/git-commit.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:12:45Z",
+      "completed_at": "2026-11-20T15:14:26Z",
+      "duration_ms": 101000,
+      "summary": [
+        "Audited 11 files across all 14 areas (git.types.ts, git-clone.ts, git-remote.ts, git-commit.ts, git-cli.ts, orchestration.types.ts, config.constants.ts, plus 4 test files). No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git.types.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-commit.ts",
+          "src/git/git-cli.ts",
+          "src/orchestration/orchestration.types.ts",
+          "src/config/config.constants.ts",
+          "src/tests/git-remote.test.ts",
+          "src/tests/git-commit.test.ts",
+          "src/tests/git-clone.test.ts",
+          "src/tests/git-cli.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:14:26Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Every new git-invoking function passes a pre-split argv array to spawn (shell: false), never a shell string, so no command-injection vector exists regardless of argument content. Branch/ref arguments are validated by a shared isValidRefName() guard (rejects leading '-', '..' segments, and non-[A-Za-z0-9._/-] characters) before being interpolated into refspecs, closing both flag-injection and ref-path-traversal vectors. Pathspec arguments in git-commit.ts are always passed after a literal '--' separator, preventing flag injection via a pathspec value. cloneRepository()'s URL allowlist (ALLOWED_URL_PREFIXES) continues to exclude the dangerous ext:: and rsh:: transports; the new filter/no-checkout options are typed as literal values, not free-form strings. Credential handling is sound: runGitOrThrow() strips embedded credential tokens from stderr before building its thrown error message, and I independently verified (sandbox test) that a carriage-return character embedded in a -c user.name=<value> config override cannot inject a second commit-object header line, since '\\r' alone does not terminate a line in git's '\\n'-delimited raw commit format and the OS-level argv boundaries are already fixed by spawn. Three Low/Info hardening observations were recorded (CommitIdentity \\r handling, missing refname validation on the optional 'remote' parameter in getRemoteUrl()/setRemoteUrl(), and an unenforced MAX_INFO_COMMIT_MESSAGE_LENGTH constant) — none are reachable with attacker-controlled input in this WP's actual usage (CommitIdentity values are the hardcoded INFO_COMMIT_AUTHOR_NAME/EMAIL constants; 'remote' always defaults to 'origin')."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:17:24Z",
+      "completed_at": "2026-11-20T15:18:08Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Reviewed 11 files (git.types.ts, git-clone.ts, git-remote.ts, git-commit.ts, git-cli.ts, orchestration.types.ts, config.constants.ts, plus 4 test files). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. All new git-layer wrappers share a single, well-documented ref/identity validation guard per module, resolve (never throw) GitResult on pre-flight validation failure consistent with existing git-branch.ts conventions, and pathspec/ref arguments are always passed after a literal '--' separator. tsc --noEmit confirmed clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git.types.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-commit.ts",
+          "src/git/git-cli.ts",
+          "src/orchestration/orchestration.types.ts",
+          "src/config/config.constants.ts",
+          "src/tests/git-remote.test.ts",
+          "src/tests/git-commit.test.ts",
+          "src/tests/git-clone.test.ts",
+          "src/tests/git-cli.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:18:08Z",
+          "note": "MAX_INFO_COMMIT_MESSAGE_LENGTH is defined but not yet consumed/enforced anywhere — expected per this WP's explicit scope (git-layer primitives and constants only); enforcement is deferred to the WP-006/WP-007 commit-message builders that will use it. Not blocking."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:20:49Z",
+      "completed_at": "2026-11-20T15:22:37Z",
+      "duration_ms": 108000,
+      "summary": [
+        "Documented the new git-layer primitives (git-remote.ts, git-commit.ts, and git-clone.ts/git-cli.ts extensions): rewrote src/git/README.md's Files table and added Key Concepts bullets plus new Remote URL Lifecycle and Pathspec-Scoped Operations sections; updated docs/agents/project-manifest/api-surface.md's Git Layer section with the extended CloneOptions/PathStatusEntry types, the runGitOrThrow() credential-stripping note, a new git-clone.ts setSparseCheckout()/FILTER_UNSUPPORTED_WARNING entry, and new Remote/Commit module sections; added PUSH_TIMEOUT_MS to the orchestration.types.ts constants block. INFO_COMMIT_AUTHOR_NAME/EMAIL and MAX_INFO_COMMIT_MESSAGE_LENGTH were left undocumented in api-surface.md, consistent with the existing convention of documenting config.constants.ts values only at their point of use — they have no consumer yet per this WP's own code-review note (deferred to WP-006/WP-007)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/README.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:22:37Z",
+          "note": "No documentation-forward items were flagged by code-review (0 Documentation-Forward). Gap analysis found the git module README and api-surface manifest both lagging significantly behind this WP's two new modules; both brought up to date."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T15:22:37Z",
+  "last_updated": "2026-11-20T15:22:37Z"
+}

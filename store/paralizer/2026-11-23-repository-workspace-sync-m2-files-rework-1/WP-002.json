@@ -1,0 +1,200 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Folder reader: content-kind discriminator, new problem sources, and `skipped` dedupe",
+  "description": "**Plan Context:** This plan closes the open `applyImport()` file-validation bypass left by M2 (import-added or overwritten files skip the 64-file cap and the Label/Description caps because `RepositoryFileManager.replaceAll()` performs no validation), and adds related hardening around it.\n\n**Description:** Give the folder reader early per-row feedback on metadata and case-collision problems without breaking the existing sync hash, by recording how each file's content was decoded independently of whether it can be imported; also deduplicate the writer's `skipped` list.\n\n**Scope:**\n- `src/orchestration/repository-files.ts` (`RepositoryFolderFile`, `readRepositoryFilesFolder()`, `canonicalFilesForHash()`, `writeRepositoryFiles()`)\n- `src/orchestration/repository-info-sync.ts` — `toFolderFiles()` literal only (adds the new required field so the file compiles; no behavioural change to this function)\n- `src/tests/repository-files.test.ts` (extended)\n\n**Deliverables:**\n- `RepositoryFolderFile` gains a required field `contentKind: 'text' | 'raw' | 'unreadable'`, set at every existing return point of `readRepositoryFilesFolder()` (`'unreadable'` on read failure, `'raw'` for path-segment/oversized/binary returns, `'text'` for the utf8 return). `content` JSDoc rewritten to tie encoding to `contentKind`, not `problem`.\n- `readRepositoryFilesFolder()` adds two new problem sources after the existing path/size/binary checks: (a) `repositoryFileMetadataProblem()` (from WP-001) on joined or defaulted metadata; (b) folder files whose lowercased paths collide, each flagged \"Another file under `files/` uses the same path with different letter case.\" Both apply only to `'text'` files with no earlier problem; `content`/`contentKind` are left as `'text'`.\n- `canonicalFilesForHash()` rewritten to branch on `contentKind` instead of `problem`: `'unreadable'` → `'unreadable'`, `'raw'` → `sha256` of latin1 bytes, `'text'` → `sha256` of LF-normalised utf8. `PROBLEM_UNREADABLE` stays the unreadable problem text but is no longer read by the hash. JSDoc bullets rewritten to name `contentKind`.\n- Every other `RepositoryFolderFile` literal in `src/` updated so the project compiles under `tsc`, specifically `toFolderFiles()` in `repository-info-sync.ts` (`contentKind: 'text'`, since it builds literals from stored files with no problem) and the `folderFile()` test helper and problem-file hash tests in `src/tests/repository-files.test.ts` (`'text'` for the helper default, `'raw'`/`'unreadable'` for the existing binary/oversized/unreadable hash tests, values unchanged).\n- `writeRepositoryFiles()`: `skipped` collected in a `Set` and returned as an array in first-seen order; `written`/`removed` unchanged. `WriteRepositoryFilesResult.skipped` doc updated to state uniqueness.\n- `readRepositoryFilesFolder()`'s JSDoc updated for the new problem sources.\n- `docs/agents/project-manifest/api-surface.md`: `writeRepositoryFiles()` unique `skipped`; `RepositoryFolderFile.contentKind`; `canonicalFilesForHash()` branching on it rather than `problem`.\n- `docs/agents/project-manifest/constraints.md`, \"Repository Custom Files (Milestone 2)\": incoming metadata violations and case collisions are problem files.\n- `src/orchestration/README.md`: note on `contentKind` and the new problem sources.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Recording the content decoding in its own field (`contentKind`) makes the hash rule state what it actually depends on, rather than inferring it from `problem`, which only coincided by accident because every existing problem source happened to decode as latin1. A required field means the compiler flags every `RepositoryFolderFile` constructor, so a future problem source cannot silently pick the wrong hash branch.\n\n**Rejected Approaches:** Special-casing the new problem messages inside `canonicalFilesForHash()` by matching their text was rejected — it couples the hash to message strings, and the next new problem source would repeat the same bug. Recording the new problems on a separate field (e.g. `importProblem`) that the hash ignores was also rejected — it splits \"cannot be imported\" across two fields, so the diff join, the `info-sync-files-invalid-incoming` health issue, `resolveFileImportAction()` and the import modal would all need to read both; the discriminator instead names the real dependency (the decoding) and leaves `problem` with its single existing meaning.\n\n**Notes:** Depends on WP-001 for `repositoryFileMetadataProblem()`. The one-line `contentKind: 'text'` addition to `toFolderFiles()` in `repository-info-sync.ts` is a compile-only fix with no behavioural change to that function; this WP's scope on that file is limited to that single field. WP-004 separately edits `repository-info-sync.ts` for `applyImport()`'s ordering/validation/logging — the two WPs' edits to this file do not overlap in lines but both touch it, flagged here for the Dependency Sequencer. WP-004 depends on this WP's `contentKind` field existing before it builds/validates `resultFiles`. This WP's `toFolderFiles()` edit also sits in the same file as WP-005's `saveSettings()`/`refresh()`/`recreateManagedClone()` edits, with no overlapping lines and no dependency between the two.\n\n**Code Observations:** `canonicalFilesForHash()` today branches on `problem` presence rather than on how content was decoded, and every existing problem source happens to decode as latin1 — the new text-decoded problem sources would otherwise flip the hash for CRLF/non-latin1 content, breaking M2 AC-06 [brief]. `toFolderFiles()` in `repository-info-sync.ts` (L85–L96) builds `RepositoryFolderFile` literals from stored files with no `problem`, and needs `contentKind: 'text'` once the field is required [brief, Plan Auditor-sourced]. `writeRepositoryFiles()` pushes a symlink at a write-target leaf to `skipped` twice (guard refusal, then `unsafeEntries`) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An incoming folder file whose joined/defaulted info.json metadata has an over-length or empty Label, or an over-length Description, carries a problem; the file keeps contentKind: 'text' and its utf8 content (AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "Two folder files whose paths differ only by case each carry the case-collision problem, keep contentKind: 'text' and utf8 content, and can only be discarded or kept (AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "canonicalFilesForHash()'s content-hash entry for a file that gains a metadata or case-collision problem equals the entry the same file produced without the problem, including for CRLF line endings and characters above U+00FF (AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "Every file kind that existed before this plan (normal, path-segment, oversized, binary, unreadable) hashes exactly as before (AC-03).",
+      "met": true
+    },
+    {
+      "criterion": "writeRepositoryFiles() never returns a path twice in skipped, including for a symlink at a write-target leaf (AC-07).",
+      "met": true
+    },
+    {
+      "criterion": "The existing raw/unreadable hash tests pass unchanged after gaining contentKind (part of AC-12); the folderFile() helper and problem-file hash tests in src/tests/repository-files.test.ts are updated only to add the field, with assertions unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "Existing problem precedence (unreadable -> path-segment -> oversized -> binary -> metadata -> case-collision) is preserved.",
+      "met": true
+    },
+    {
+      "criterion": "docs/agents/project-manifest/api-surface.md, docs/agents/project-manifest/constraints.md and src/orchestration/README.md listed under Deliverables are present and accurate (part of AC-13).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:26:12Z",
+      "completed_at": "2026-11-23T10:32:16Z",
+      "duration_ms": 364000,
+      "summary": [
+        "Added a contentKind discriminator ('text' | 'raw' | 'unreadable') to RepositoryFolderFile, two new reader-side problem sources (metadata violations and case collisions), rewrote canonicalFilesForHash() to branch on contentKind instead of problem, and deduplicated writeRepositoryFiles()'s skipped list."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-files.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:32:16Z",
+          "note": "### Implementation Summary\nAdded `contentKind: 'text' | 'raw' | 'unreadable'` to RepositoryFolderFile, set at every return point of readRepositoryFilesFolder() independent of `problem`. Added two new problem sources after the existing path/size/binary checks: a metadata-validation check via repositoryFileMetadataProblem() (WP-001), and a lowercased-path case-collision check (via an up-front count map over regularFiles), both applied only to 'text' files with no earlier problem, leaving content/contentKind unchanged. Rewrote canonicalFilesForHash() to branch on contentKind rather than problem presence, so a 'text' file that also carries a new problem hashes identically to the same file without it. Deduplicated writeRepositoryFiles()'s skipped list via a pushSkipped() helper backed by a Set, preserving first-seen order. Added the one-line contentKind: 'text' compile fix to toFolderFiles() in repository-info-sync.ts (no behavioural change, per WP scope).\n\n### Verification Summary\n- Tests run: node --test on dist/tests/repository-files.test.js (full new + existing suite) and the full dist/ test tree (1651 tests)\n- Static analysis run: tsc --noEmit (project has no configured eslint.config in this environment; tsc is the project's compile-time check)\n- Result: PASS — 36/38 repository-files tests pass, 2 skipped (case-collision tests gated on a runtime case-sensitive-filesystem probe, since this dev machine's APFS volume is case-insensitive); full suite 1649/1651 pass, 2 skipped (same two), 0 failures\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) src/orchestration/repository-files.ts: contentKind is set independently of problem — a 'text' file keeps contentKind: 'text' even when it also carries a metadata/case-collision problem — so canonicalFilesForHash() (and any future caller) cannot infer decoding from problem's presence and must always read contentKind.\n\n#### Follow-Up Items\n- [low] (improvement) src/orchestration/repository-files.ts: readRepositoryFilesFolder() builds a lowercasedPathCounts map from regularFiles up front (before the per-file map()) so the case-collision check is O(1) per file rather than requiring a second traversal of the built RepositoryFolderFile array.\n- [low] (convention) src/tests/repository-files.test.ts: the two new case-collision reader tests are necessarily filesystem-dependent (two paths differing only by case cannot coexist on a case-insensitive volume); gated with a runtime case-sensitivity probe computed once at module load, mirroring the existing process.platform === 'win32' skip pattern used elsewhere in this file. A CI runner on a case-sensitive filesystem (most Linux CI) will exercise these; this dev machine (macOS/APFS) will skip them."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:35:47Z",
+      "completed_at": "2026-11-23T10:38:40Z",
+      "duration_ms": 173000,
+      "summary": [
+        "All 8 acceptance criteria verified. Build (tsc) clean. Full regression suite 1650/1650 passing with 0 skipped when run on a case-sensitive filesystem (created a temporary case-sensitive APFS RAM volume to actually exercise the 2 case-collision tests that are normally skipped on this macOS/APFS dev machine, rather than relying on code inspection alone). Two additional ad-hoc edge cases (3-way case collision, unreadable-vs-collision precedence across sibling files) confirmed correct behavior with no defects."
+      ],
+      "metrics": {
+        "tests_passed": 1650,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:38:39Z",
+          "note": "The committed case-collision tests in src/tests/repository-files.test.ts are gated by a runtime case-sensitivity probe and will keep being silently skipped on case-insensitive filesystems (macOS/Windows default). Consider adding a CI job on a case-sensitive filesystem (most Linux runners already are) if not already present, so these do not permanently go unexercised outside manual QA runs like this one."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:40:12Z",
+      "completed_at": "2026-11-23T10:41:41Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Audited src/orchestration/repository-files.ts (contentKind discriminator, two new problem sources, skipped dedupe) and the one-line toFolderFiles() compile fix in repository-info-sync.ts across all 14 audit areas. No Critical, High, or Medium findings. The new metadata/case-collision checks correctly treat incoming info.json content as untrusted and are scoped only to 'text' files with no earlier problem, preserving the documented precedence order. The writer's symlink/path-traversal guard chain and lstat-before-delete pattern are unaffected by the skipped-dedupe change. npm audit reports 0 vulnerabilities; no new dependency was introduced. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-files.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:41:41Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns); no Critical, High, or Medium issues identified. Six non-blocking info/posture/hardening observations were recorded via ledger_add_observation during the sweep."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:41:54Z",
+      "completed_at": "2026-11-23T10:42:44Z",
+      "duration_ms": 50000,
+      "summary": [
+        "Reviewed all 6 declared files (repository-files.ts, the one-line toFolderFiles() compile fix in repository-info-sync.ts, repository-files.test.ts, and the 3 doc deliverables). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The contentKind discriminator is set independently of problem at every return point, canonicalFilesForHash() branches purely on contentKind, the documented precedence order (unreadable -> path-segment -> oversized -> binary -> metadata -> case-collision) is implemented exactly as stated, and the skipped-dedupe uses a Set-backed first-seen-order helper. Tests cover every new behavior including CRLF/non-ASCII hash equivalence and the double-report symlink race. Docs (api-surface.md, constraints.md, README.md) accurately describe the new field and checks. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-files.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-files.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:42:44Z",
+          "note": "No Fix-Forward or Documentation-Forward items — JSDoc and manifest docs already precisely describe the new contentKind field, problem sources, and skipped dedupe."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:43:25Z",
+      "completed_at": "2026-11-23T10:46:04Z",
+      "duration_ms": 159000,
+      "summary": [
+        "Verified the three declared doc deliverables (api-surface.md, constraints.md, src/orchestration/README.md) already accurately describe contentKind, the two new problem sources, and the skipped dedupe — no changes needed there.",
+        "Gap analysis across adjacent docs found the info-sync-files-invalid-incoming health issue was under-described in four locations (two spots in api-surface.md, one in data-flows.md, one in rest-api.md): all said it covers only binary/oversized/unreadable/invalid-path files, but buildFilesHealthIssues()'s actual filter (f.problem !== undefined) also catches the two new WP-002 problem sources (metadata violations, case collisions). Corrected the source JSDoc in repository-info-sync.ts and all four manifest doc locations to list all six causes.",
+        "Delegated .context/ regeneration to ctx-architect (context.yaml present); ctx generate completed cleanly, syncing the corrected prose into .context/project-manifest.md and .context/modules/orchestration/architecture-core.md.",
+        "tsc --noEmit clean after all edits."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/rest-api.md",
+          ".context/project-manifest.md",
+          ".context/modules/orchestration/architecture-core.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-11-23T10:46:04Z",
+          "note": "info-sync-files-invalid-incoming was described in four places as covering only binary/oversized/unreadable/invalid-path incoming files; it also fires for metadata violations and case collisions (new in WP-002). Fixed source JSDoc and api-surface.md/data-flows.md/rest-api.md.",
+          "loc": "src/orchestration/repository-info-sync.ts, docs/agents/project-manifest/{api-surface,data-flows,rest-api}.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-23T10:46:04Z",
+  "last_updated": "2026-11-23T10:46:04Z"
+}

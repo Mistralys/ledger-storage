@@ -1,0 +1,149 @@
+{
+  "work_package_id": "WP-010",
+  "title": "Repository Deletion Cascade for File Store",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Extend the global repository deletion cascade to also remove the repository's file store, best-effort, so deleting a repository does not leave an orphaned `repository-files/{repoId}.json`.\n\n**Scope:**\n- `src/orchestration/repository-orchestrator.ts` (modified)\n- `src/server/index.ts` (modified: pass the `RepositoryFileManager` instance into the constructor)\n\n**Deliverables:**\n- `repositoryFileManager?: RepositoryFileManager` added as a **new optional trailing constructor parameter** to `RepositoryOrchestrator`, after the existing optional `repositoryInfoSync`.\n- In `deleteRepositoryGlobally()`, after `repositoryManager.remove(repositoryId)` succeeds and before the audit entry: a best-effort `this.repositoryFileManager?.removeStore(repositoryId)` call, with a thrown error caught and logged via `errorLogManager?.append()` as a warning (same shape as the managed-folder warning) and not rethrown.\n- The audit message gains `\" Repository file store removed.\"` when a store existed and was removed, mirroring the existing `\" Managed main folder removed.\"` suffix.\n\n**Estimated Complexity:** Low\n\n**Notes:** Follows the existing optional-trailing-dependency convention (`errorLogManager?`, `repositoryInfoSync?`) rather than the required-parameter pattern used for `RepositoryInfoSyncOrchestrator` (WP-005) — omitting this one only skips the store cascade, it does not risk deleting live committed files. Depends on WP-002 (`RepositoryFileManager.removeStore`) and on WP-005, which constructs the `RepositoryFileManager` instance in `src/server/index.ts`; this WP's edit to that same file (passing the instance into `RepositoryOrchestrator`'s constructor) must land after WP-005's construction-site change. Every existing construction site (`src/tests/repository-orchestrator.test.ts`, the fakes in `src/server/__tests__/routes/`) must keep compiling and passing unchanged.\n\n**Code Observations:** `src/orchestration/repository-orchestrator.ts` L44–L51 constructor `(config, projectManager, repositoryManager, workspaceArtifacts, errorLogManager?, repositoryInfoSync?)`; `deleteRepositoryGlobally()` L341 ends with `repositoryManager.remove()` (L361), then best-effort `repositoryInfoSync.removeManagedFolder()` with a logged warning (L366–L380), then the audit entry appending `\" Managed main folder removed.\"` (L387–L395) — this WP adds one more best-effort step in the same place [brief]. Construction sites verified: `src/server/index.ts` L112 (5 args), `src/tests/repository-orchestrator.test.ts` (4- and 5-arg forms), `src/server/__tests__/routes/projects.test.ts` L62 and `repositories.test.ts` L50 (standalone fakes, not subclasses) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "With a `RepositoryFileManager` injected, deletion removes the file store and the audit entry's message ends with `\" Repository file store removed.\"` when a store existed.",
+      "met": true
+    },
+    {
+      "criterion": "A `removeStore` failure is caught, logged as a warning, and does not block the deletion or its audit entry from completing.",
+      "met": true
+    },
+    {
+      "criterion": "Without the manager injected (the existing 4-, 5- and 6-argument constructor forms), deletion behaves exactly as before — the cascade addition is a no-op.",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/repository-orchestrator.test.ts` (extended) covers all three cases above; existing test cases pass unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:14:20Z",
+      "completed_at": "2026-11-20T20:16:50Z",
+      "duration_ms": 150000,
+      "summary": [
+        "Added an optional trailing repositoryFileManager parameter to RepositoryOrchestrator and wired a best-effort removeStore() call into deleteRepositoryGlobally()'s cascade, mirroring the existing managed-main-folder cleanup's warning-on-failure and audit-suffix pattern. Wired the instance through in src/server/index.ts."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/server/index.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:16:50Z",
+          "note": "No further observations beyond the fileStoreRemoved/managedFolderRemoved precedent already recorded as a decision comment during implementation."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:26:43Z",
+      "completed_at": "2026-11-20T20:27:32Z",
+      "duration_ms": 49000,
+      "summary": [
+        "Verified WP-010's repository-deletion file-store cascade. Build is clean; all 4 ACs confirmed against the implementation and repository-orchestrator.test.ts: successful removeStore() with audit suffix, warning-on-failure without blocking deletion, no-op behavior without the manager injected (4/5/6-arg constructor forms unchanged), and src/server/index.ts correctly wires the new trailing arg. Full regression suite (1583 tests) passes with 0 failures."
+      ],
+      "metrics": {
+        "tests_passed": 1583,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:27:32Z",
+          "note": "fileStoreRemoved (like the pre-existing managedFolderRemoved) becomes true whenever removeStore() does not throw, not only when a store actually existed, since removeStore() silently no-ops when absent. The audit suffix can therefore appear for a repository that never had files. Pre-existing imprecision in an established pattern, not introduced by this WP — flagging for awareness only."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:36:31Z",
+      "completed_at": "2026-11-20T20:37:00Z",
+      "duration_ms": 29000,
+      "summary": [
+        "Reviewed repository-orchestrator.ts's deleteRepositoryGlobally() cascade addition, server/index.ts's constructor wiring, and the extended test file. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The new best-effort removeStore() step correctly mirrors the existing managed-main-folder cleanup's warning-on-failure and audit-suffix pattern; tests verify call ordering (record removed before removeStore() runs), failure handling, and no-op behavior with all pre-existing constructor arities. tsc build clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-orchestrator.ts",
+          "src/server/index.ts",
+          "src/tests/repository-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:37:00Z",
+          "note": "Carried forward from QA, confirmed not a defect: fileStoreRemoved becomes true whenever removeStore() does not throw (not only when a store existed), mirroring the pre-existing managedFolderRemoved imprecision. Cosmetic audit-message precision only; no action needed."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:42:38Z",
+      "completed_at": "2026-11-20T20:43:46Z",
+      "duration_ms": 68000,
+      "summary": [
+        "Updated api-surface.md's RepositoryOrchestrator constructor signature to include the new trailing repositoryFileManager? parameter and added a callout describing the Milestone 2 file-store cleanup step in deleteRepositoryGlobally() (mirroring the managed-folder cleanup, including the fileStoreRemoved \"true whenever removeStore() doesn't throw\" imprecision). Updated data-flows.md's §15 Global Repository Deletion Cascade ASCII diagram and \"Completion boundaries\" prose to show the new best-effort removeStore() step and its audit-message suffix. Confirmed .context/modules/orchestration/*.md already reflects the new constructor signature (regenerated by ctx generate during WP-007's documentation pass), so no further CTX regeneration was needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:43:46Z",
+          "note": "Documentation pass complete for WP-010 — no further observations beyond those already recorded via ledger_add_observation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T20:43:46Z",
+  "last_updated": "2026-11-20T20:43:46Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T20:16:50Z",
+      "notes": [
+        "fileStoreRemoved mirrors the existing managedFolderRemoved precedent: it becomes true whenever removeStore() does not throw, not only when a store actually existed (removeStore() silently no-ops when absent and returns void). So the audit suffix can appear even for a repository that never had files — a pre-existing imprecision in the established pattern, not something this WP introduced or was asked to fix."
+      ]
+    }
+  ]
+}

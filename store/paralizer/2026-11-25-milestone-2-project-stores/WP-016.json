@@ -1,0 +1,232 @@
+{
+  "work_package_id": "WP-016",
+  "title": "StoreMaterializeOrchestrator (materialize and store-wide regeneration)",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Implement materialize preview/apply with alias/create-as resolutions and `regenerateStore` with per-workspace failure isolation.\n\n**Scope:**\n- `src/orchestration/store-materialize-orchestrator.ts` (new)\n- Test: `src/tests/store-materialize-orchestrator.test.ts` (new)\n\n**Deliverables:**\n- `StoreMaterializeOrchestrator` built from one `StoreMaterializeOrchestratorDeps` object (registry, `ProjectManager`, `RepositoryManager`, `WorkspaceArtifactsOrchestrator`, `ErrorLogManager`, all required) with `previewMaterialize`, `applyMaterialize`, `regenerateStore`, and the `StoreRegenerateResult` type.\n\n**Estimated Complexity:** High\n\n**Rationale:** Materialize and store-wide regeneration form their own orchestrator because their dependency set (`RepositoryManager` writes, `WorkspaceArtifactsOrchestrator`) differs from the lifecycle flows, and M3 adds sync flows to the lifecycle side. `regenerateStore` calls `regenerateWorkspace` per workspace to keep full regeneration with isolation (index-only refresh skips custom files and `.code-workspace`).\n\n**Rejected Approaches:** `regenerateProject` per project (stops at the first failing workspace); `refreshProjectIndexes` (skips custom files and `.code-workspace`); a new `regenerateProjectIsolated` in `WorkspaceArtifactsOrchestrator` (that file is the choke-point this plan leaves unchanged); auto-cloning every workspace (long-running, credentialed, already has a per-workspace setup action); report-only for blocked rows (leaves projects unresolvable).\n\n**Notes:** Depends on WP-007, WP-012, WP-013 and WP-015 (shares the audit/alias plumbing and registry usage; it does not edit `store-orchestrator.ts`). Consumed by WP-019 and WP-020. `workspace-artifacts.ts` is not edited.\n\n**Code Observations:** `regenerateWorkspace` silently skips repository IDs missing from the repository store; `refreshProjectIndexes` already isolates per workspace with `ProjectIndexRefreshResult` [brief]. `RepositoryManager.add` rejects duplicate IDs and exact-string duplicate URLs [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-012",
+    "WP-013",
+    "WP-015"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`previewMaterialize` classifies every reference of every project as `match`, `aliased`, `create`, `blocked-id-conflict`, `blocked-url-conflict` or `unresolvable` with suggested resolutions and a warning row when an alias targets a repository whose URL differs; its help text states the SCP-versus-https limit.",
+      "met": true
+    },
+    {
+      "criterion": "`applyMaterialize(storeId, resolutions)`: `create` rows register the repository via `RepositoryManager.add` with the store's Id/Name/Description/Url only after the safe-URL check and create no credential; resolutions `{ storeRepositoryId, action: 'alias' | 'create-as', localId }` are validated (missing target, non-injective, `create-as` with an already registered URL or non-free local ID, unsafe URL are rejected and the row stays blocked with the reason); unresolved blocked rows and existing local repositories are never modified.",
+      "met": true
+    },
+    {
+      "criterion": "`regenerateStore(storeId)` calls `regenerateWorkspace` per workspace each in its own try/catch and returns `{ projects: { projectId; refreshed: string[]; failed: { workspaceId; error }[] }[] }`; one failing workspace or project does not stop the rest; a project whose `getById` throws is reported with empty `refreshed` and one `failed` entry with `workspaceId: '*'`; it never throws for a single failure.",
+      "met": true
+    },
+    {
+      "criterion": "After apply, the store's projects are regenerated best-effort through `regenerateStore`, and the result lists workspaces not yet set up on this machine.",
+      "met": true
+    },
+    {
+      "criterion": "Both flows take one deps object; `errorLogManager` is required.",
+      "met": true
+    },
+    {
+      "criterion": "End to end: same-URL-under-another-local-ID and same-ID-for-another-remote are resolved through `alias`/`create-as`, after which the project renders and regenerates with local IDs.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:13:48Z",
+      "completed_at": "2026-11-26T11:17:12Z",
+      "duration_ms": 204000,
+      "summary": [
+        "Added StoreMaterializeOrchestrator with previewMaterialize, applyMaterialize and regenerateStore, plus the deps, preview, resolution, result and StoreRegenerateResult types.",
+        "Tests cover the six classifications, create/alias/create-as end to end, rejected resolutions, per-workspace and per-project failure isolation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-materialize-orchestrator.ts",
+          "src/tests/store-materialize-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:17:12Z",
+          "note": "Extra required `locations` dep (projectsFolder) for the not-set-up listing; rows are deduplicated per store repository ID.",
+          "loc": "src/orchestration/store-materialize-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:17:12Z",
+          "note": "Safe-URL rejection of create-as/create is defensive only and untested end to end, since the store parser drops projects with unsafe URLs before materialize sees them.",
+          "loc": "src/orchestration/store-materialize-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:17:45Z",
+      "completed_at": "2026-11-26T11:18:28Z",
+      "duration_ms": 43000,
+      "summary": [
+        "tsc clean; full npm test 2026 pass / 0 fail / 2 skipped; new suite 9/9 pass.",
+        "Code review against each AC confirms: six classifications, help text, resolution validation, regenerateStore isolation with '*' entry, best-effort regenerate + notSetUp after apply, required deps object, end-to-end alias/create-as."
+      ],
+      "metrics": {
+        "test_coverage": "89% line / 76% branch for store-materialize-orchestrator.js",
+        "tests_passed": 2026,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:18:28Z",
+          "note": "Untested: unsafe-URL rejection in createRepository/resolveByCreateAs (needs stubbed backend), conflicting-references and alias-url-differs warnings, notSetUp listing, duplicate/unknown-ID resolutions, audit-log write failure fallback.",
+          "loc": "src/orchestration/store-materialize-orchestrator.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:18:28Z",
+          "note": "Two create rows sharing one URL under different IDs: plan is computed once, so the second add throws on duplicate URL and the row is reported blocked with a reason (safe, but not tested).",
+          "loc": "src/orchestration/store-materialize-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:18:37Z",
+      "completed_at": "2026-11-26T11:18:54Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Audited store-materialize-orchestrator.ts across all 14 areas. Store-controlled data (IDs, URLs, names) is validated by the store parser, and re-checked here with isSafeStoreRepositoryUrl and kebab-case checks before RepositoryManager.add. No credentials are created and no shell or git invocations occur. Alias writes go through validateSet and are audit-logged. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-materialize-orchestrator.ts",
+          "src/tests/store-materialize-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:18:54Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:19:14Z",
+      "completed_at": "2026-11-26T11:19:36Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Reviewed 2 files (orchestrator and its test suite). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. Clean layering, one deps object, per-workspace failure isolation, validated resolutions with rollback of own registration."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:19:36Z",
+          "note": "[documentation-forward] Add StoreMaterializeOrchestrator, its deps (including the extra required `locations: { projectsFolder }`), preview/resolution/apply/StoreRegenerateResult types and the STORE_REGENERATE_SOURCE / '*' workspaceId constants to api-surface.md and data-flows.md; src/orchestration/README.md should list the new orchestrator."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:19:43Z",
+      "completed_at": "2026-11-26T11:20:21Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Addressed the documentation-forward item: documented StoreMaterializeOrchestrator (deps including required locations, preview/resolution/apply/regenerate types, constants, behaviour) in api-surface.md, added data-flows section 11c, listed the orchestrator in src/orchestration/README.md, regenerated CTX."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "src/orchestration/README.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:20:21Z",
+          "note": "rest-api.md and gui-frontend.md do not yet cover materialize/regenerate endpoints or UI; expected to land with WP-019/020. data-flows 11c says 'not yet routed' and must be updated then.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:20:21Z",
+          "note": "data-flows.md 11c states the orchestrator is not yet routed; update when WP-019/020 add the REST endpoints, and add them to rest-api.md.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T11:20:21Z",
+  "last_updated": "2026-11-26T11:20:21Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T11:17:12Z",
+      "notes": [
+        "Deps has an extra required `locations: { projectsFolder }`; WP-019/020 must pass it.",
+        "The unsafe-URL checks in applyMaterialize are not reachable via hand-written store files, because parseProject already invalidates a project with an unsafe URL; QA may want a stubbed-backend test.",
+        "Manifest api-surface/data-flows updates are left to the documentation stage."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-26T11:18:28Z",
+      "notes": [
+        "Coverage 89%/76%; unsafe-URL branches and notSetUp listing untested. Nothing blocking."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T11:19:36Z",
+      "notes": [
+        "Code review PASS. Documentation: see documentation-forward comment (api-surface, data-flows, orchestration README). Note the extra required `locations` dep for WP-019/020 wiring."
+      ]
+    }
+  ]
+}

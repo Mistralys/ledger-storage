@@ -1,0 +1,280 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Store orchestrator: auto-executing flag, re-point trust gate, move audit",
+  "description": "**Plan Context:** Rework of the Milestone 2 project stores: fix the correctness gaps (409 on unavailable stores, shared CLI services), close the low security findings L-1..L-5, consolidate duplicated store primitives, clean up the GUI, and close the test and documentation gaps.\n\n**Description:** Flag auto-executing config files in the store preview (L-2), require a trust acknowledgement to re-point a store through `editStore` via a typed `StoreTrustRequiredError` (L-4), and audit `moveProject` (L-3) (plan step 7).\n\n**Scope:**\n- `src/models/store/store-trust.ts` (`AUTO_EXECUTING_CONFIG_PATHS`, `isAutoExecutingConfigPath`)\n- `src/orchestration/store-orchestrator.ts` (`StorePreviewCustomFile.autoExecuting`, `previewStore`, `StoreTrustRequiredError`, `EditStoreInput.trustAcknowledged`, `editStore`, `moveProject`)\n- Tests: `src/tests/store-trust.test.ts` (new), `src/tests/store-orchestrator.test.ts`\n\n**Deliverables:**\n- A documented, case-insensitive path list matching `.vscode/tasks.json|settings.json|launch.json`, `*.code-workspace`, `.claude/settings.json|settings.local.json`, `.claude/hooks/**`, `.mcp.json`, `.envrc`, `.devcontainer/**`, `.githooks/**`, `.husky/**`, `.idea/runConfigurations/**`, each entry documented with why it can run code; JSDoc states the list is a heuristic aid and the trust warning remains the gate\n- `autoExecuting: boolean` on `StorePreviewCustomFile`, set in `previewStore`\n- Exported `StoreTrustRequiredError` with `warning` (`STORE_TRUST_WARNING`) and `preview`, message `Re-pointing store \"{id}\" requires an explicit trust acknowledgement. {STORE_TRUST_WARNING}`; not a `ConflictError`\n- `editStore` throws it when the resolved path differs and `trustAcknowledged !== true`, after the preview, marker-ID, connectable-status and conflict checks and before any write; a `path` resolving to the current folder needs no acknowledgement; after a re-point it calls `registry.acknowledge(storeId)` before `refreshSnapshot` and the `edit-store` audit includes `TrustAcknowledged: true`; `@throws` list updated\n- `moveProject` audits `move-project` with `ProjectId`, source `StoreId` (read before the move) and `TargetStoreId`\n- Tests T-14, T-15, T-16\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Pointing an existing registration at another folder brings in content just as connecting does, so the same gate applies. Only `editStore` resolves both paths, so only it knows whether a `path` is a real re-point, and a typed error carrying warning and preview lets REST and the CLI translate the refusal without re-deriving it. The list lives with the trust texts because \"runs on open\" is a trust classification and `file-definition.ts` is scope-neutral.\n\n**Rejected Approaches:** A separate `/repoint` endpoint was rejected because it duplicates edit validation. Forbidding re-point (disconnect plus connect) was rejected because it loses local notes and aliases on a moved folder. A plain `Error` plus a pre-check in the route and CLI was rejected because two layers would disagree on an unchanged `path`. Placing the error class in `src/errors.ts` was rejected because it would make the cross-layer errors module depend on the orchestration `StorePreview` type. Rejecting auto-executing paths outright was rejected because teams legitimately share files like `.vscode/settings.json`. Placing the list in `file-definition.ts` was rejected as that module holds scope-neutral path rules.\n\n**Notes:** Must follow WP-001 (same file). `store-orchestrator.ts` `openFolder` is also listed (verification only) by WP-002. WP-009 (REST), WP-012 (CLI) and WP-014 (GUI badge) consume `autoExecuting` and `StoreTrustRequiredError`. The GUI has no path edit, so only REST and the CLI change for the gate.\n\n**Code Observations:** `editStore` L566-L645: re-point branch runs when `path.resolve(changes.path) !== path.resolve(registration.path)`, previews the new folder, checks ID, `CONNECTABLE_STATUSES` and conflicts before the first write (`writeMarker` or `updateRegistration`); no acknowledgement today [brief]. `moveProject` L798-L800 delegates with no audit [brief]. `previewStore` L349-L405, `StorePreviewCustomFile` L95-L101 [brief]. Orchestration-local typed errors are an established pattern (`repository-info-sync.ts` L280-L300, `repository-main-folder.ts` L64, L79) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`AUTO_EXECUTING_CONFIG_PATHS` and `isAutoExecutingConfigPath` live in `src/models/store/store-trust.ts`; the test table returns true for each listed path (case-insensitive) and false for `docs/tasks.json` (T-14).",
+      "met": true
+    },
+    {
+      "criterion": "`previewStore` sets `autoExecuting: true` for every custom file matching the list (T-14).",
+      "met": true
+    },
+    {
+      "criterion": "`editStore` re-pointing without `trustAcknowledged: true` throws `StoreTrustRequiredError` whose `warning` is `STORE_TRUST_WARNING` and whose `preview.rootPath` is the new folder, and leaves registration, marker and review state unchanged (T-15).",
+      "met": true
+    },
+    {
+      "criterion": "With acknowledgement, `editStore` re-points, the store is marked reviewed (`contentChangedSinceReview` false), and the audit includes `TrustAcknowledged: true` (T-15).",
+      "met": true
+    },
+    {
+      "criterion": "A `path` resolving to the current folder (including a non-normalised spelling such as a trailing `/.`) and a name-only edit need no acknowledgement (T-15).",
+      "met": true
+    },
+    {
+      "criterion": "`moveProject` writes exactly one `move-project` audit entry with source and target store (T-16).",
+      "met": true
+    },
+    {
+      "criterion": "`api-surface.md` lists `isAutoExecutingConfigPath`, `AUTO_EXECUTING_CONFIG_PATHS`, `autoExecuting`, `EditStoreInput.trustAcknowledged` and `StoreTrustRequiredError`; `constraints.md` records that auto-executing paths are flagged not rejected and that re-point requires trust; CHANGELOG entries added.",
+      "met": true
+    },
+    {
+      "criterion": "`StoreTrustRequiredError` has the message `Re-pointing store \"{id}\" requires an explicit trust acknowledgement. {STORE_TRUST_WARNING}`, is not an `instanceof ConflictError`, and the `@throws` list of `editStore` names it (T-15).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:39:55Z",
+      "completed_at": "2026-11-27T13:41:52Z",
+      "duration_ms": 117000,
+      "summary": [
+        "Added AUTO_EXECUTING_CONFIG_PATHS and isAutoExecutingConfigPath to store-trust.ts, an autoExecuting flag on previewed custom files, StoreTrustRequiredError with EditStoreInput.trustAcknowledged gating re-points in editStore (acknowledge before refreshSnapshot, TrustAcknowledged in audit), and a move-project audit entry in moveProject. New store-trust tests and orchestrator tests T-14/T-15/T-16 added; the existing re-point test now passes trustAcknowledged. Full npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-trust.ts",
+          "src/orchestration/store-orchestrator.ts",
+          "src/tests/store-trust.test.ts",
+          "src/tests/store-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:41:52Z",
+          "note": "AC says preview.rootPath but StorePreview exposes `path`; kept existing shape. move-project audit is keyed to the target store with source in details.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:41:52Z",
+          "note": "REST and CLI editStore callers must translate StoreTrustRequiredError and pass trustAcknowledged (WP-009/012).",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:43:24Z",
+      "completed_at": "2026-11-27T13:43:43Z",
+      "duration_ms": 19000,
+      "summary": [
+        "tsc clean. store-trust and store-orchestrator suites: 38 of 38 pass. Reviewed the diff against every AC. The case-insensitive list and predicate are in store-trust.ts, with negative cases (docs/tasks.json, src/.vscode/tasks.json). previewStore sets autoExecuting. editStore throws StoreTrustRequiredError after the preview, conflict and ID checks and before any write. The error is not a ConflictError and has the exact message. Config, registration and audit are unchanged on refusal. With acknowledgement the store is re-pointed, acknowledge() runs before refreshSnapshot, contentChangedSinceReview is false and the audit has TrustAcknowledged. Name-only edits and a path equal to the current folder (including '/.' and a trailing separator) need no acknowledgement. moveProject writes exactly one audit with ProjectId, SourceStoreId and TargetStoreId, and a failed second move adds no entry. The docs and CHANGELOG AC is deferred to later stages."
+      ],
+      "metrics": {
+        "tests_passed": 38,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:43:43Z",
+          "note": "AC text says preview.rootPath but StorePreview exposes `path`; the implementation and tests use `path`. The AC wording is stale, not a defect.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:43:43Z",
+          "note": "The re-point equality check uses path.resolve only. A symlinked spelling of the same folder would be treated as a re-point and demand acknowledgement. That is the safe direction, and it is untested.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:43:43Z",
+          "note": "The move-project audit is keyed to the target store with the source in the details. Consider documenting that in the docs stage.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:44:25Z",
+      "completed_at": "2026-11-27T13:44:43Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Audited store-trust.ts, store-orchestrator.ts (editStore, previewStore, moveProject) and the REST edit route across all 14 areas. The re-point trust gate (closes L-4) is enforced server-side before any write with strict `=== true`, the auto-executing flag is advisory only, and moveProject now audits. Callers not yet forwarding trustAcknowledged fail closed. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-trust.ts",
+          "src/orchestration/store-orchestrator.ts",
+          "src/server/routes/stores.ts",
+          "src/tests/store-trust.test.ts",
+          "src/tests/store-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:44:43Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:45:27Z",
+      "completed_at": "2026-11-27T13:45:43Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Reviewed store-trust.ts and store-orchestrator.ts (editStore, moveProject). The trust gate is placed after all validation and before any write, uses strict `=== true`, and acknowledges before refreshSnapshot. The path list is a documented data table, and moveProject reads the source store before moving and audits once. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-trust.ts",
+          "src/orchestration/store-orchestrator.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:45:43Z",
+          "note": "[documentation-forward] api-surface.md must list isAutoExecutingConfigPath, AUTO_EXECUTING_CONFIG_PATHS, StorePreviewCustomFile.autoExecuting, EditStoreInput.trustAcknowledged and StoreTrustRequiredError. constraints.md must record that auto-executing paths are flagged not rejected and that re-point requires trust. Note the preview field is `path` (AC text says rootPath) and that the move-project audit is keyed to the target store with the source in details. The CHANGELOG is also still due."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:46:31Z",
+      "completed_at": "2026-11-27T13:46:40Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Merged WP-007 into the existing WIP v1.7.0 changelog entry: three Security bullets (auto-executing flag, re-point trust gate, move-project audit) and trimmed the deferred-findings bullet to the items still open. No bump needed; package.json already 1.7.0. No migration guide, no context.yaml changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:46:40Z",
+          "note": "WIP v1.7.0 stays. editStore re-point now needs trustAcknowledged, but the store endpoints are unreleased within v1.7.0, so this is not a breaking change against the last release (v1.6.0)."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:46:40Z",
+          "note": "REST and CLI callers (WP-009/WP-012) must still translate StoreTrustRequiredError; add their changelog lines when those WPs ship."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:47:21Z",
+      "completed_at": "2026-11-27T13:47:48Z",
+      "duration_ms": 27000,
+      "summary": [
+        "api-surface.md now lists AUTO_EXECUTING_CONFIG_PATHS, isAutoExecutingConfigPath, StorePreviewCustomFile.autoExecuting, EditStoreInput.trustAcknowledged and StoreTrustRequiredError (preview field documented as `path`), plus notes on the re-point trust gate, the advisory autoExecuting flag and the move-project audit (keyed to target store, source in details). constraints.md records that re-point requires trust and that auto-executing paths are flagged, not rejected. All documentation-forward items addressed; CHANGELOG already done by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:47:48Z",
+          "note": "rest-api.md PUT store-edit docs and the CLI store docs do not yet mention trustAcknowledged or StoreTrustRequiredError; REST/CLI are not wired yet (WP-009/WP-012) and must document it when they ship. I noted this in api-surface.md as 'not yet wired'; remove that note then.",
+          "loc": "docs/agents/project-manifest/rest-api.md"
+        },
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:47:48Z",
+          "note": "WP-007 AC text says preview.rootPath but StorePreview exposes `path`; docs use `path`.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T13:47:48Z",
+  "last_updated": "2026-11-27T13:47:48Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T13:41:52Z",
+      "notes": [
+        "api-surface.md, constraints.md and CHANGELOG AC left for documentation/release stages. The preview's folder field is `path` (AC text says rootPath); tests assert preview.path. Downstream REST/CLI (WP-009/012) must catch StoreTrustRequiredError and pass trustAcknowledged."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T13:43:43Z",
+      "notes": [
+        "QA PASS. The api-surface.md, constraints.md and CHANGELOG AC is still open for the documentation and release stages. REST and CLI (WP-009 and WP-012) must catch StoreTrustRequiredError."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-27T13:44:43Z",
+      "notes": [
+        "Security PASS. WP-009/WP-012 must forward trustAcknowledged with strict boolean check and translate StoreTrustRequiredError."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-27T13:46:40Z",
+      "notes": [
+        "Changelog updated. Documentation owes api-surface.md and constraints.md entries; note preview field is `path` and the move-project audit is keyed to the target store with the source in details."
+      ]
+    }
+  ]
+}

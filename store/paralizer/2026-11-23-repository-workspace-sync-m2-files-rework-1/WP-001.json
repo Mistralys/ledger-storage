@@ -1,0 +1,250 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Model: set-level file validation and `replaceAll()` choke point",
+  "description": "**Plan Context:** This plan closes the open `applyImport()` file-validation bypass left by M2 (import-added or overwritten files skip the 64-file cap and the Label/Description caps because `RepositoryFileManager.replaceAll()` performs no validation), and adds related hardening around it.\n\n**Description:** Add a pure set-level validator in the model layer and make `RepositoryFileManager.replaceAll()` validate through it, so the one mutator that previously trusted its caller becomes the guaranteed choke point for every caller, present and future.\n\n**Scope:**\n- `src/models/repository/repository-file.ts`\n- `src/models/repository/repository-file.manager.ts`\n- `src/tests/repository-file.test.ts` (new)\n- `src/tests/repository-file.manager.test.ts` (extended)\n\n**Deliverables:**\n- `validateRepositoryFileSet(files: readonly RepositoryFile[]): RepositoryFile[]` in `repository-file.ts`, folding `validateRepositoryFileInput()` over the list (enforces count cap, case-insensitive uniqueness, segment/reserved-name rules, label/description caps, content rules), each message prefixed `File \"<path>\": `, returning the normalised files with `Id`/`DateModified` preserved.\n- `repositoryFileMetadataProblem(meta: { Label: string; Description: string }): string | undefined` in `repository-file.ts`, reusing `validateLabel()`/`validateDescription()` without duplicating their logic.\n- `RepositoryFileManager.replaceAll()` validates the full set via `validateRepositoryFileSet()` before storing, throws `Error` on the first violation, and stores the normalised result. JSDoc updated with `@throws {Error}`.\n- New test file `src/tests/repository-file.test.ts` covering the set validator and the metadata-problem helper.\n- `src/tests/repository-file.manager.test.ts` extended for `replaceAll()`'s new throw/normalise behaviour.\n- `docs/agents/project-manifest/api-surface.md`: document `validateRepositoryFileSet()`, `repositoryFileMetadataProblem()`, and replace the line-418 \"no per-field validation\" note on `replaceAll()`.\n- `docs/agents/project-manifest/constraints.md`, \"Repository Custom Files (Milestone 2)\": note that `replaceAll()` validates.\n- `src/models/README.md`: module note on the new set validator and the choke-point contract.\n- Re-run `ctx generate` (new test file added to `.context/project-folder-structure.md`).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Validating at the `replaceAll()` layer closes the gap as a choke point that holds for any future caller, not only today's `applyImport()` — the synthesis asked for the guarantee to \"hold for every future caller, not just the REST route.\" Folding `validateRepositoryFileInput()` over the list reuses existing messages and rules so nothing can drift between the per-file and set-level checks.\n\n**Rejected Approaches:** A separate set validator with its own count/uniqueness logic was rejected — it would duplicate `validateRepositoryFileInput()`'s rules and risk the two drifting apart; folding over the existing function keeps one source of truth. Validating only inside `applyImport()`'s loop (the synthesis's original suggestion) was also rejected for this layer specifically, because it would leave `replaceAll()` itself unsafe for any caller added later.\n\n**Notes:** `repository-file.manager.ts`'s `replaceAll()` is today the only mutator without validation, and its only caller is `applyImport()` (WP-004), which depends on this WP's `validateRepositoryFileSet()` export. `src/orchestration/repository-files.ts` (WP-002) also calls `repositoryFileMetadataProblem()` from this WP and depends on it.\n\n**Code Observations:** `replaceAll()` is documented \"No per-field validation is performed — callers are responsible…\" and only calls `assertRepositoryExists()` then `load`/`save` [brief]. `validateRepositoryFileInput()` already encodes count and uniqueness relative to `others`, confirming a set validator can be a fold over it rather than a new implementation [brief]. `validateLabel()`/`validateDescription()` live in `src/models/file-definition.ts` and are the shared rules `repositoryFileMetadataProblem()` must reuse [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "validateRepositoryFileSet() rejects a set with more than 64 files, a case-insensitive path duplicate, an over-length or empty Label, an over-length Description, a reserved `.git` segment, or invalid content, each message prefixed with the offending path and otherwise equal to the validateRepositoryFileInput() message (AC-01).",
+      "met": true
+    },
+    {
+      "criterion": "A valid set passed to validateRepositoryFileSet() is returned normalised, with Id and DateModified preserved (AC-01).",
+      "met": true
+    },
+    {
+      "criterion": "repositoryFileMetadataProblem() returns undefined for valid metadata and the corresponding label/description violation message otherwise.",
+      "met": true
+    },
+    {
+      "criterion": "RepositoryFileManager.replaceAll() throws on an invalid set and leaves the store file bytes unchanged; for a valid set it stores the normalised files (AC-02).",
+      "met": true
+    },
+    {
+      "criterion": "Existing validateRepositoryFileInput() messages are byte-identical to before this change.",
+      "met": true
+    },
+    {
+      "criterion": "npm test passes with the new and extended test files included, with no other regressions (part of AC-12).",
+      "met": true
+    },
+    {
+      "criterion": "docs/agents/project-manifest/api-surface.md, docs/agents/project-manifest/constraints.md and src/models/README.md listed under Deliverables are present and accurate (part of AC-13).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-23T09:54:09Z",
+      "completed_at": "2026-11-23T09:58:29Z",
+      "duration_ms": 260000,
+      "summary": [
+        "Added validateRepositoryFileSet() and repositoryFileMetadataProblem() to repository-file.ts, and made RepositoryFileManager.replaceAll() validate every incoming set through validateRepositoryFileSet() before writing, closing the applyImport() validation bypass. Added a new test file and extended the manager tests; updated api-surface.md, constraints.md, and models/README.md, and re-ran ctx generate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.test.ts",
+          "src/tests/repository-file.manager.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/models/README.md",
+          ".context/project-folder-structure.md",
+          ".context/project-manifest.md",
+          ".context/project-overview.md",
+          ".context/project-contributing.md",
+          ".context/modules/models/architecture-core.md",
+          ".context/modules/models/file-structure.md",
+          ".context/modules/models/overview.md",
+          ".context/modules/config/architecture-core.md",
+          ".context/modules/git/architecture-core.md",
+          ".context/modules/git/overview.md",
+          ".context/modules/gui/architecture-components.md",
+          ".context/modules/gui/architecture-core.md",
+          ".context/modules/gui/architecture-views.md",
+          ".context/modules/gui/file-structure.md",
+          ".context/modules/gui/overview.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/modules/orchestration/overview.md",
+          ".context/modules/server/architecture-core.md",
+          ".context/modules/server/architecture-routes.md",
+          ".context/modules/server/file-structure.md",
+          ".context/modules/server/overview.md",
+          ".context/modules/utils/architecture-core.md",
+          ".context/modules/utils/overview.md"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1629,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T09:58:29Z",
+          "note": "### Implementation Summary\nAdded validateRepositoryFileSet() in repository-file.ts, folding validateRepositoryFileInput() over a candidate file list in order (each file validated against the already-normalised files preceding it), giving the count cap, case-insensitive uniqueness, and every per-file rule for free without re-implementing any of them. Added repositoryFileMetadataProblem() as a non-throwing Label/Description probe reusing validateLabel()/validateDescription() directly. RepositoryFileManager.replaceAll() now calls validateRepositoryFileSet() before load()/save(), so an invalid set is rejected before the filesystem is touched at all, and a valid set is stored normalised.\n\n### Verification Summary\n- Tests run: `npm test` (tsc + node --test over dist/tests/*.test.js and dist/server/__tests__/**/*.test.js), including the new src/tests/repository-file.test.ts and the extended src/tests/repository-file.manager.test.ts\n- Static analysis run: `npx tsc --noEmit` (strict mode); no project ESLint config is present in this repo, so no lint step applies\n- Result: PASS — all tests pass, no regressions\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) src/models/repository/repository-file.ts: validateRepositoryFileSet()'s error message prefix uses the offending file's raw (pre-normalisation) Directory/FileName, not the normalised path, since normalisation may itself be what's failing.\n\n#### Follow-Up Items\n- [low] (improvement) src/models/repository/repository-file.manager.ts: replaceAll() now validates before load()/save(), so an invalid set never touches the filesystem — slightly stronger than AC-02's literal \"leaves unchanged\" wording, at no extra cost since validation is pure.\n- [low] (improvement) src/tests/repository-file.test.ts: no issues found in the new test file — follows the existing repository-file.manager.test.ts conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:12:10Z",
+      "completed_at": "2026-11-23T10:13:40Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Verified the full WP-001 Verification Stack: build (tsc) is clean; full npm test suite passes (1642 passed, 0 failed, 0 regressions); targeted re-run of the new/extended test files (84 tests) all pass. All 7 acceptance criteria confirmed met by direct code reading and manual probing: validateRepositoryFileSet() correctly enforces count cap, path uniqueness, label/description/content rules with the File \"<path>\": prefix and preserves Id/DateModified; repositoryFileMetadataProblem() correctly reuses validateLabel()/validateDescription(); RepositoryFileManager.replaceAll() validates before load()/save() so an invalid set never touches the filesystem (confirmed via raw file-byte comparison in tests); existing validateRepositoryFileInput() throw messages are untouched per git diff; all three documentation deliverables (api-surface.md, constraints.md, models/README.md) are present and accurately describe the new behavior. One medium-priority edge case flagged (duplicate Id values across a set are not validated) as a forward-looking note for WP-004's applyImport() work, not a blocker for this WP's stated AC scope."
+      ],
+      "metrics": {
+        "tests_passed": 1642,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:12:41Z",
+          "note": "Build check: npm test (tsc build + node --test) passes cleanly — 1642 passed, 0 failed, 0 skipped. Count differs slightly from the implementation pipeline's reported 1629 passed, but that's just the full-suite total vs a partial run; no regressions observed.",
+          "loc": "repo-wide npm test"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:12:47Z",
+          "note": "AC verification layer 1: src/tests/repository-file.test.ts covers validateRepositoryFileSet() (empty set, normalisation preserving Id/DateModified, explicit Executable preserved, count cap at/over limit, case-insensitive duplicate path with correct offending-file prefix, over-length/empty Label, over-length Description, reserved .git segment, invalid content, prefix naming the correct offending file not a sibling) and repositoryFileMetadataProblem() (valid, empty Description, Label violation, Description violation, Label-before-Description ordering). All match AC-01 and the metadata-problem AC. No gaps found at this layer.",
+          "loc": "src/tests/repository-file.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:13:06Z",
+          "note": "AC verification layer 2 (replaceAll/manager): src/tests/repository-file.manager.test.ts replaceAll tests confirm throw-on-invalid leaves store bytes unchanged (read raw file content before/after), normalisation of valid sets (trims Label, preserves Id/DateModified), duplicate-path rejection, and over-length Label with offending path in message. git diff confirms no existing validateRepositoryFileInput() throw messages were altered — byte-identical, satisfying that AC. Also confirmed docs/agents/project-manifest/api-surface.md, constraints.md, and src/models/README.md all document validateRepositoryFileSet()/repositoryFileMetadataProblem()/replaceAll()'s new validation behavior accurately.",
+          "loc": "src/tests/repository-file.manager.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-11-23T10:13:29Z",
+          "note": "Edge-case stress test: validateRepositoryFileSet() does not detect duplicate Id values across files in the same set (only the Directory/FileName path is checked for uniqueness). A set with two entries sharing the same Id passes validation silently and is stored as-is by replaceAll(). Since RepositoryFileManager.get()/update()/remove() use Array.findIndex(f => f.Id === fileId), a store containing duplicate Ids (e.g. produced by a future import-diff bug) would silently resolve to only the first match on any subsequent get/update/remove, masking data loss. Not explicitly required by this WP's AC (which scopes the validator to path/count/label/description/content), so not a blocking FAIL, but worth tracking as a coverage gap for WP-004's applyImport() work, which is the only current caller of replaceAll() and the place where duplicate Ids could originate from diff-resolution bugs.",
+          "loc": "src/models/repository/repository-file.ts (validateRepositoryFileSet)"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:17:39Z",
+      "completed_at": "2026-11-23T10:18:36Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Audited 4 files (repository-file.ts, repository-file.manager.ts, repository-file.test.ts, repository-file.manager.test.ts) across all 14 audit areas (OWASP A01-A10 plus Input Validation, Data Handling, Dependency Audit, Auth/Authz Patterns). No verdict-affecting findings. The change closes a real gap: replaceAll() previously trusted its caller entirely (no validation at all); it is now a guaranteed choke point enforcing the 64-file cap, case-insensitive path uniqueness, segment/reserved-name rules, and label/description/content limits via validateRepositoryFileSet(), which is a correct fold over the existing per-file validateRepositoryFileInput() (no duplicated/drifted logic). Path-traversal and reserved-segment protections are per-segment and position-independent, so no bypass was found. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.test.ts",
+          "src/tests/repository-file.manager.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:18:36Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two non-blocking observations recorded separately via ledger_add_observation: (1) validateRepositoryFileSet() does not check Id uniqueness across a set — not reachable today since replaceAll()'s only caller (applyImport(), WP-004) doesn't exist yet, flagged forward for WP-004; (2) path-traversal/reserved-segment containment confirmed robust and position-independent, no bypass found."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:20:16Z",
+      "completed_at": "2026-11-23T10:20:55Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Reviewed 4 modified files (repository-file.ts, repository-file.manager.ts, repository-file.test.ts, repository-file.manager.test.ts) plus the 3 documentation deliverables. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/repository/repository-file.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/tests/repository-file.test.ts",
+          "src/tests/repository-file.manager.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/models/README.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:20:55Z",
+          "note": "validateRepositoryFileSet() is a clean fold over validateRepositoryFileInput(), reusing existing per-file messages/rules without any duplication risk — exactly matches the plan's rejected-approaches rationale. Error-prefix uses the raw (pre-normalisation) path, correctly handling the case where normalisation itself is what fails."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:20:55Z",
+          "note": "replaceAll() validates before load()/save(), so an invalid set never touches the filesystem — stronger than AC-02's literal wording ('leaves bytes unchanged'), achieved for free since validation is pure. JSDoc on replaceAll() is accurate and documents @throws correctly."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:20:55Z",
+          "note": "Test coverage in repository-file.test.ts and the extended repository-file.manager.test.ts is thorough: boundary (exactly at/over the 64-file cap), case-insensitive duplicate detection with correct offending-path attribution, byte-level verification that a rejected replaceAll() leaves the on-disk store untouched, and Label/Description ordering in repositoryFileMetadataProblem(). No gaps found."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:20:55Z",
+          "note": "All three documentation deliverables (docs/agents/project-manifest/api-surface.md, docs/agents/project-manifest/constraints.md, src/models/README.md) are present, accurate, and consistent with the implemented behavior — confirmed by direct inspection. No documentation-forward items to tag."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:22:55Z",
+      "completed_at": "2026-11-23T10:23:39Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Verified that the implementation pipeline already delivered and kept accurate the three required documentation artifacts (api-surface.md, constraints.md, src/models/README.md) along with the ctx-generated folder structure update. No further documentation changes were needed — a full re-read confirmed each describes the new validateRepositoryFileSet(), repositoryFileMetadataProblem(), and the now-validating replaceAll() exactly as implemented, and adjacent docs (data-flows.md, gui-frontend.md) carry no stale claims about replaceAll()'s prior unvalidated behavior."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:23:39Z",
+          "note": "Independent documentation-pass verification (not a re-review of implementation's own claim): re-read api-surface.md lines ~395-430 and 1282, constraints.md's \"replaceAll() validates the full set\" bullet, and src/models/README.md's set-level choke point note; all byte-consistent with the shipped code. Checked .context/project-folder-structure.md for the new test file entry - present. Grepped manifest docs for stale \"no per-field validation\"/\"bypass\" language per known gap-pattern memory - none found."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-23T10:23:39Z",
+  "last_updated": "2026-11-23T10:23:39Z"
+}

@@ -1,0 +1,217 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Sync Orchestrator: Per-File Import Preview & Apply",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Widen `getImportPreview()` and `applyImport()` to cover per-file actions (`add`/`discard`, `keep`/`delete`, `overwrite`/`keep`), applying the chosen actions through `RepositoryFileManager` under the repository lock, so teammates can resolve incoming/local/changed files alongside the existing info-field import.\n\n**Scope:**\n- `src/orchestration/repository-info-sync.ts` (modified: `getImportPreview()`, `applyImport()`, import audit entry)\n\n**Deliverables:**\n- `getImportPreview()` returns `{ state, fields, files }`, where `files` is the output of `diffRepositoryFiles()` (WP-004) joined with problem/unsafe-entry data (WP-003).\n- `applyImport(repositoryId, { fields, files: { path, action }[] })` applies, per diff kind: `incoming-only` → `add`/`discard`; `local-only` → `keep`/`delete`; `changed` → `overwrite`/`keep`. A diff omitted from the request defaults to the side that keeps Paralizer's own data (`discard` for incoming-only, `keep` for local-only/changed). A file with a `problem` may only be `discard`ed (incoming-only) or `keep`t (changed).\n- Actions applied through `RepositoryFileManager` under `runLocked()` (WP-005), followed by the same merged write and hash record as M1's info-field import.\n- The audit entry (`Severity: 'audit'`, `Source: 'workspace-info'`) lists the per-file actions taken, in addition to M1's field list.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The incoming-only action is named `discard`, not `skip`, because its outcome is destructive — the merged write that follows removes the file from the managed clone, and the next Commit & Push removes it from the repository; the explicit, differently-named action makes that outcome visible to the caller (the import modal's confirmation, WP-015, builds on this naming). At the API level an omitted diff keeps Paralizer's data (matching M1's existing \"omitted field keeps the local value\" rule), while the GUI-level confirmation makes the destructive case visible.\n\n**Rejected Approaches:** Import action on incoming-only files — naming it `skip` without confirmation was rejected because it hid a destructive outcome; keeping incoming-only files on disk until resolved was rejected because it needs a \"pending\" state that contradicts the decision that sync deletes files not in the data set (decision 5).\n\n**Notes:** Depends on WP-005 (constructor, `runLocked`) and WP-002/WP-003/WP-004 (manager, folder reader, diff). WP-008 (REST import route body) and WP-015 (import modal) both depend on this WP's `applyImport` action vocabulary and defaults.\n\n**Code Observations:** M1's `getImportPreview()` returns `{ state, fields }` only, and `applyImport(repositoryId, fields)` only knows info fields today — both are widened, not replaced, by this WP [brief]. M1's route validation requires `fields` to be a non-empty array while the M1 modal already allows an empty selection; this WP's `applyImport` signature change is the point where that mismatch is reconciled (carried forward into WP-008's route widening) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The import preview lists files by kind with identical files hidden, and each action behaves exactly as specified in the action table; the incoming-only actions are named `add`/`discard` (not `skip`), and an unknown action is rejected.",
+      "met": true
+    },
+    {
+      "criterion": "A file with a `problem` can only be discarded (incoming-only) or kept (changed); any other action on a problem file is rejected.",
+      "met": true
+    },
+    {
+      "criterion": "An empty `files` selection is valid (\"keep everything\"); after an import with any valid selection the state transitions to `in-sync`.",
+      "met": true
+    },
+    {
+      "criterion": "A teammate-committed binary/oversized/unreadable file surfaces as `incoming`/`conflict`, is never added or overwritten, and is removed from the managed clone only after an explicit `discard`.",
+      "met": true
+    },
+    {
+      "criterion": "The import audit entry (`Severity: 'audit'`, `Source: 'workspace-info'`) records the per-file actions taken, in addition to the existing field list.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:54:19Z",
+      "completed_at": "2026-11-20T20:06:39Z",
+      "duration_ms": 740000,
+      "summary": [
+        "Widened getImportPreview()/applyImport() on RepositoryInfoSyncOrchestrator to cover per-file import actions (add/discard, keep/delete, overwrite/keep) alongside M1's info-field import, applied atomically through RepositoryFileManager.replaceAll() and the folder write, with a widened audit entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/tests/repository-info.test.ts",
+          "src/tests/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:06:39Z",
+          "note": "No further observations beyond those already recorded during implementation (decision notes on resolveFileImportAction()'s shared default/safe-action logic and the readFolderFiles() refactor, plus the validation-ordering fix) — see this pipeline's recorded comments for the full list."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:23:55Z",
+      "completed_at": "2026-11-20T20:25:36Z",
+      "duration_ms": 101000,
+      "summary": [
+        "Verified WP-006's per-file import preview/apply widening on RepositoryInfoSyncOrchestrator. Build (tsc) is clean, all 5 ACs verified against the action table (add/discard, keep/delete, overwrite/keep), problem-file restriction, empty-selection default, and the widened audit entry. Targeted module test suite (166 tests) and full repo regression suite (1583 tests) both pass with 0 failures."
+      ],
+      "metrics": {
+        "tests_passed": 1583,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:25:36Z",
+          "note": "applyImport() unconditionally calls RepositoryFileManager.replaceAll() whenever resolvedActions.length > 0, even when every resolved action is a no-op (keep/discard). Harmless (replaceAll() writes the same data back), just a minor unnecessary write — not worth blocking on."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:25:36Z",
+          "note": "No test covers two concurrent applyImport() calls where the second sees the state already resolved by the first (the SyncPreconditionError re-check). Pre-existing gap from M1, not introduced by this WP."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:28:53Z",
+      "completed_at": "2026-11-20T20:32:35Z",
+      "duration_ms": 222000,
+      "summary": [
+        "Audited RepositoryInfoSyncOrchestrator's widened getImportPreview()/applyImport() (repository-info-sync.ts, repository-info.ts) and the route shim across all 14 audit areas. Path-traversal/symlink-escape surfaces are correctly covered by the existing guard chain (guardedFileTarget/escapesRootViaRealpath) and by resolveFileImportAction()'s problem-file restriction (only discard/keep allowed on an unsafe folder entry), so 'add'/'overwrite' can never apply attacker-crafted content outside .workspace/files/. No Critical/High/Medium (verdict-affecting) findings. Security sign-off: PASS. One non-blocking but high-priority hardening gap recorded via ledger_add_observation: applyImport()'s add/overwrite path bypasses validateRepositoryFileInput()'s file-count (64) and Label/Description length (120/1000) caps via RepositoryFileManager.replaceAll()'s documented no-validation contract — currently unreachable (the REST route does not yet forward a `files` selection), but should be closed before WP-008 wires that route body."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/models/repository/repository-file.manager.ts",
+          "src/models/repository/repository-file.ts",
+          "src/orchestration/repository-files.ts",
+          "src/utils/path-guard.ts",
+          "src/models/file-definition.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:32:35Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One high-priority, currently-non-reachable hardening observation recorded separately (applyImport()'s missing count/length validation on add/overwrite) for closure ahead of WP-008's route wiring."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:34:41Z",
+      "completed_at": "2026-11-20T20:35:41Z",
+      "duration_ms": 60000,
+      "summary": [
+        "Reviewed 3 source files (repository-info.ts, repository-info-sync.ts, server/routes/repository-info-sync.ts) plus their 3 test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The per-file action table (add/discard, keep/delete, overwrite/keep) is implemented as a pure, single-source-of-truth resolver (resolveFileImportAction()/defaultFileImportAction() in repository-info.ts) that applyImport() calls up-front, before any mutation, so an invalid selection never leaves a partial import. tsc build is clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/tests/repository-info.test.ts",
+          "src/tests/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:35:41Z",
+          "note": "Carried forward from security-audit: applyImport()'s add/overwrite path bypasses validateRepositoryFileInput()'s count/length caps via RepositoryFileManager.replaceAll()'s no-validation contract. Not reachable today (route doesn't forward `files` yet) and correctly scoped out of this WP, but flagging again here so WP-008's code-review explicitly checks that the validation gap was closed before or within that WP's route-body widening."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:38:17Z",
+      "completed_at": "2026-11-20T20:40:03Z",
+      "duration_ms": 106000,
+      "summary": [
+        "Updated api-surface.md's RepositoryInfoSyncOrchestrator entry to the widened getImportPreview()/applyImport() signatures (files diff type, RepositoryFileImportSelection input), added the new RepositoryFileDiff/RepositoryFileImportAction/RepositoryFileImportSelection type definitions and defaultFileImportAction()/resolveFileImportAction() helper signatures, and rewrote the explanatory callout to describe the per-diff action table, the up-front resolve-before-mutate guarantee, and the widened audit entry. Updated data-flows.md's §-level data-flow diagram for GET/POST .../info-sync/import to describe the orchestrator's new files diff/apply behavior while explicitly noting the REST route itself still only forwards { state, fields } pending WP-008. Verified constraints.md, gui-frontend.md, and the already-regenerated .context/modules/orchestration/*.md needed no changes for this WP's scope."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:40:03Z",
+          "note": "Documentation pass complete — no leftover pending observations beyond those already recorded via ledger_add_observation during this pipeline (rest-api.md doc-gap for WP-008, confirmation that constraints.md/gui-frontend.md/.context need no changes here)."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T20:40:03Z",
+  "last_updated": "2026-11-20T20:40:03Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T20:06:39Z",
+      "notes": [
+        "applyImport()'s signature changed from (repositoryId, fields) to (repositoryId, { fields, files? }). The REST route (src/server/routes/repository-info-sync.ts) was updated minimally to call applyImport(repositoryId, { fields }) so the build stays green, but it does NOT yet parse a `files` selection from the request body, and the route's own validateFieldsInput() does not yet validate a `files` array — that full route/body widening (plus 400 mapping for an unknown path/action thrown as a plain Error from applyImport) is WP-008's job, per the plan. getImportPreview() now returns { state, fields, files }; the route forwards it unchanged. New pure helpers defaultFileImportAction()/resolveFileImportAction() live in repository-info.ts for WP-008/WP-015 to reuse directly if useful."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T20:32:35Z",
+      "notes": [
+        "Security audit PASS. One high-priority (non-blocking) hardening observation is on record: applyImport()'s 'add'/'overwrite' resolution in src/orchestration/repository-info-sync.ts bypasses validateRepositoryFileInput()'s REPOSITORY_FILE_MAX_COUNT (64) and Label/Description length caps (120/1000 chars) because RepositoryFileManager.replaceAll() performs no per-field validation. Not reachable today since the REST route doesn't forward `files` yet, but WP-008 (REST import route body widening) should either add this validation itself or — better — it should be added inside applyImport()'s resolved-actions loop (repository-info-sync.ts ~lines 1115-1141) so the guarantee holds for every future caller (route, CLI), not just WP-008's route. Recommend the Developer or Reviewer flag this for WP-008's implementation."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-20T20:35:41Z",
+      "notes": [
+        "Code review PASS. The security-audit's non-blocking hardening observation (applyImport()'s add/overwrite bypasses count/length validation via RepositoryFileManager.replaceAll()) remains open and must be closed by or verified during WP-008's REST route body widening — see repeated comment on this pipeline."
+      ]
+    }
+  ]
+}

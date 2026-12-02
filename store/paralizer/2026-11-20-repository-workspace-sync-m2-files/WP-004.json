@@ -1,0 +1,161 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Widen Repository Info Module for Files",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Widen M1's `repository-info.ts` payload, hash and `info.json` rendering/validation to cover the file set, with a compatibility rule so repositories that have no files keep M1's exact hash and baseline, and extend the generated README with the `files/` section.\n\n**Scope:**\n- `src/orchestration/repository-info.ts` (modified)\n\n**Deliverables:**\n- `RepositoryInfoFileEntry { Path; Label; Description; Executable; ListInAgents; ContentHash }` (`ContentHash` in memory only, from `canonicalFilesForHash()`), `Files: RepositoryInfoFileEntry[]` added to `RepositoryInfoPayload`.\n- `Files` added to the private `KNOWN_TOP_LEVEL_KEYS` set.\n- `buildRepositoryInfoPayload(repo, files)`, updated `hashRepositoryInfoPayload()` applying the compatibility rule (empty `Files` → byte-identical to M1's `JSON.stringify([Id, Name, Description])`; otherwise `canonicalFilesForHash` output appended as a fourth element).\n- `info.json` rendering of `Files` sorted by path (empty array when no files; content never included); read-side validation marking the file `invalid` when `Files` is malformed.\n- `diffRepositoryFiles(local, folder)` returning `RepositoryFileDiff[]` with `kind: 'incoming-only' | 'local-only' | 'changed'` and `changes`.\n- `renderRepositoryInfoReadme()` extended with the fixed `files/` section (purpose, git-only delivery, Paralizer-maintained/local-edits-overwritten, `sh .workspace/files/<name>.sh` invocation note, pointer to `info.json` `Files`), with no absolute paths.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The hash compatibility rule means repositories already synced under M1 with no files keep a valid baseline, so the upgrade causes no spurious conflict. Keeping file content out of `info.json` (metadata only) lets the files stay real, runnable files in git while teammates still see labels, flags and descriptions without a second metadata file. `SchemaVersion` stays unchanged because `Files` is additive and M1 readers already preserve unknown top-level keys; a bump would make M1 installations report `unsupported-schema` and stop syncing.\n\n**Rejected Approaches:**\n- Metadata transport: a sidecar `files.json` was rejected because `info.json` is already hashed, imported and owned by Paralizer; front-matter in each file was rejected because it would break the scripts themselves.\n- Hash of files: hashing raw bytes was rejected because it breaks under `autocrlf`; always appending an empty list (even with no files) was rejected because it would invalidate every M1 baseline.\n\n**Notes:** Depends on WP-003 for `canonicalFilesForHash()`. WP-005 depends on this WP's widened payload and hash before it can call `evaluateRepositoryInfoSync()` with files. The M1 plan document itself (`docs/agents/plans/2026-11-19-repository-workspace-sync-m1-info/plan.md`) is not modified by this WP — only the shipped `repository-info.ts` module is.\n\n**Code Observations:** `src/orchestration/repository-info.ts` (483 lines, as implemented): L42 private `KNOWN_TOP_LEVEL_KEYS = new Set(['SchemaVersion','Id','Name','Url','Description','Settings'])`; L66 `RepositoryInfoPayload { Id; Name; Description }`; L147 `hashRepositoryInfoPayload()` = SHA-256 of `JSON.stringify([Id, Name, Description])`; L293 `renderRepositoryInfoReadme()`; L374 `diffRepositoryInfo()` [brief]. `Url` stays informational only, excluded from payload/hash/diff/import, per M1 (L19 of the M1 plan, superseded-but-confirmed by the \"as implemented\" section) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A repository with no files hashes identically to M1 (`JSON.stringify([Id, Name, Description])`), and an existing M1 baseline stays `in-sync` after the upgrade; `SchemaVersion` stays `1`.",
+      "met": true
+    },
+    {
+      "criterion": "`info.json` renders `Files` sorted by path, with exactly `Path`, `Label`, `Description`, `Executable`, `ListInAgents` per entry and no content/`Id`; `Files` is rendered once from the payload and is never duplicated as a preserved unknown key.",
+      "met": true
+    },
+    {
+      "criterion": "A teammate-added, -changed or -removed file yields `diffRepositoryFiles` kind `incoming-only`/`changed`/`local-only` as appropriate; a CRLF-only or file-mode-only difference yields no diff entry.",
+      "met": true
+    },
+    {
+      "criterion": "The README's `files/` section is present, deterministic across machines, and contains no absolute path.",
+      "met": true
+    },
+    {
+      "criterion": "A malformed `Files` value on read (not an array, or an entry with the wrong field types) makes the file status `invalid`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:11:53Z",
+      "completed_at": "2026-11-20T19:20:20Z",
+      "duration_ms": 507000,
+      "summary": [
+        "Widened repository-info.ts's payload, hash, read/render and diff functions to cover the Milestone 2 Files set, preserving M1's exact hash/baseline for repositories with no files, and extended the generated README with a files/ section."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info.ts",
+          "src/tests/repository-info.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1498,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:20:20Z",
+          "note": "### Implementation Summary\nWidened `src/orchestration/repository-info.ts` for Milestone 2's per-repository files: added `RepositoryInfoFileEntry`/`RepositoryInfoFileMetadata` types and `Files` on `RepositoryInfoPayload`/`RepositoryInfoFile`; `Files` added to `KNOWN_TOP_LEVEL_KEYS`; `buildRepositoryInfoPayload(repo, files = [])` converts `canonicalFilesForHash()`-shaped tuples into sorted `RepositoryInfoFileEntry[]`; `hashRepositoryInfoPayload()` keeps M1's exact hash when `Files` is empty and otherwise appends the sorted tuples as a fourth array element; `readRepositoryInfoFile()` validates `Files` (array of objects with the right field types) and treats an absent key as `[]`, setting `ContentHash: ''` since `info.json` never stores one; `renderRepositoryInfoFile()` renders `Files` sorted by path with only the 5 metadata fields; `renderRepositoryInfoReadme()` gained a `files/` section (purpose, git-only delivery, Paralizer-maintained, invocation note, pointer to `info.json`'s `Files`); new `diffRepositoryFiles(local, folder)` reports `incoming-only`/`local-only`/`changed` (with per-field `changes`) by case-insensitive path.\n\n### Verification Summary\n- Tests run: `npm test` (full suite, `tsc` + `node --test`)\n- Static analysis run: `tsc --noEmit` (project has no ESLint config)\n- Result: PASS — 1498/1498 tests pass, build clean.\n\n### Code Insights\nRecorded live via `ledger_add_observation` during implementation; summarised below.\n\n#### Implementation Decisions\n- [low] src/orchestration/repository-info.ts: Used a type-only import of `RepositoryFileHashEntry` from `repository-files.ts` to avoid a real runtime circular dependency (that module already imports `REPOSITORY_INFO_FOLDER_NAME`, a value, from this one); type-only imports are erased at compile time.\n- [medium] src/orchestration/repository-info.ts (`buildRepositoryInfoPayload`): Made `files` an optional parameter defaulting to `[]` (and `RepositoryInfoPayload.Files` optional) rather than required, so every pre-M2 call site (`repository-info-sync.ts`, the existing M1 test file) keeps compiling and behaving identically.\n- [low] src/orchestration/repository-info.ts (`diffRepositoryFiles`): Content differences surface as a `'Content'` field change carrying the two `ContentHash` strings rather than full file bodies, keeping the diff summary small.\n\n#### Follow-Up Items\n- [low] (convention) src/tests/repository-info.test.ts: Updated 3 pre-existing M1 assertions that hardcoded the old Id/Name/Description-only shape, since `Files` is now always present on the payload and in rendered `info.json`; no behavioral narrowing, only the widened shape reflected."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:25:08Z",
+      "completed_at": "2026-11-20T19:26:21Z",
+      "duration_ms": 73000,
+      "summary": [
+        "Verified WP-004's widened repository-info.ts against all 5 acceptance criteria: build (tsc) clean, full regression suite 1507/1507 pass, all AC explicitly covered by tests (M1 hash compatibility rule, Files rendering/sort/shape, diffRepositoryFiles kinds including CRLF/mode no-op equivalence, README files/ section with no absolute path, malformed-Files invalid status). Manually verified two additional edge cases beyond the existing suite: large Files arrays (5000 entries) hash/build in ~2ms with no performance concern, and duplicate case-variant Path entries in a hand-corrupted info.json silently collapse via the lowercased-Path map instead of being flagged invalid (low-priority gap, logged as an observation — not a hard failure since it requires external file corruption to trigger). No regressions found. PASS."
+      ],
+      "metrics": {
+        "tests_passed": 1507,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:26:21Z",
+          "note": "readRepositoryInfoFile() does not reject Files entries whose Path differs only by case — such duplicates silently collapse in the lowercased-Path map used by diffRepositoryFiles()/sortFilesByPath() rather than being flagged invalid. Requires a hand-corrupted info.json; low priority, not blocking.",
+          "loc": "src/orchestration/repository-info.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:27:20Z",
+      "completed_at": "2026-11-20T19:28:06Z",
+      "duration_ms": 46000,
+      "summary": [
+        "Reviewed src/orchestration/repository-info.ts (290-line diff) and src/tests/repository-info.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info.ts",
+          "src/tests/repository-info.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:06Z",
+          "note": "No Blocking issues found. hashRepositoryInfoPayload()'s M1-compatibility rule is correctly implemented (omits the Files element entirely when empty rather than appending []), matching the AC exactly and verified byte-identical in tests. readRepositoryInfoFile()'s Files validation (array check, per-field type check for Path/Label/Description/Executable/ListInAgents) correctly returns 'invalid' on malformance and treats an absent key as []. renderRepositoryInfoFile() renders Files sorted by path with exactly the 5 metadata fields (no ContentHash, no Id), and Files is correctly excluded from extractUnknownTopLevelKeys() via KNOWN_TOP_LEVEL_KEYS, avoiding duplication. diffRepositoryFiles() correctly reports incoming-only/local-only/changed with case-insensitive path matching, and the ContentHash-based Content comparison correctly makes CRLF-only and file-mode-only differences into no-ops (since ContentHash comes from canonicalFilesForHash()'s LF-normalised content and Executable is the metadata flag, not a filesystem mode bit). renderRepositoryInfoReadme()'s new files/ section contains no absolute paths and is deterministic. The type-only import of RepositoryFileHashEntry from repository-files.ts to avoid a runtime circular dependency is a well-documented, sound technique. Test coverage (73 tests in repository-info.test.ts) explicitly covers all 5 acceptance criteria including edge cases (order-independence of the hash, CRLF no-op, case-insensitive path matching). Build (tsc --noEmit) clean."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:28:06Z",
+          "note": "QA's case-insensitive-duplicate-Path gap (readRepositoryInfoFile does not flag a hand-corrupted info.json with two Files entries differing only by case) was reviewed and confirmed low-priority/non-blocking — it requires external file corruption, is pre-existing in spirit with the case-insensitive design throughout the module, and does not affect any of the 5 AC. Logged as an observation rather than a blocking finding."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T19:29:01Z",
+      "completed_at": "2026-11-20T19:30:55Z",
+      "duration_ms": 114000,
+      "summary": [
+        "Brought the project manifest in step with WP-004's widened repository-info.ts: api-surface.md's repository-info.ts section now documents RepositoryInfoFileEntry/RepositoryInfoFileMetadata, the widened RepositoryInfoPayload/RepositoryInfoFile (Files), RepositoryFileFieldChange/RepositoryFileDiff, buildRepositoryInfoPayload(repo, files), the hashRepositoryInfoPayload() M1-compatibility rule, and diffRepositoryFiles() semantics (case-insensitive matching, CRLF/file-mode no-op equivalence). constraints.md's Repository Info Sync section now lists Files in the PascalCase key convention (with its 5-field shape), notes KNOWN_TOP_LEVEL_KEYS prevents Files from being duplicated as an unknown key, explains Files does participate in the hash (unlike Url) subject to the compatibility rule, and why SchemaVersion was not bumped. data-flows.md §16 was checked and left unchanged — the orchestrator-level decision table there is still accurate because WP-005 (not yet done) is what wires Files into evaluateRepositoryInfoSync(); repository-info-sync.ts still calls buildRepositoryInfoPayload(repo) with no files argument. rest-api.md's info-sync/import routes were checked and are unaffected (file-level import is WP-005's scope). No code-review documentation-forward items were flagged (0 Documentation-Forward in the code-review pipeline)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T19:30:55Z",
+          "note": "No further documentation observations surfaced beyond the two doc-stale items already logged (api-surface.md, constraints.md) — data-flows.md and rest-api.md were checked and found current for WP-004's scope."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T19:30:55Z",
+  "last_updated": "2026-11-20T19:30:55Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T19:20:20Z",
+      "notes": [
+        "buildRepositoryInfoPayload(repo, files) and RepositoryInfoPayload.Files/RepositoryInfoFileEntry are ready for WP-005's evaluateRepositoryInfoSync() wiring. For the folder side, WP-005 will need to: read info.json's Files metadata via readRepositoryInfoFile() (ContentHash is '' there, by design), pass that metadata into readRepositoryFilesFolder(mainFolder, metadata) (repository-files.ts), run canonicalFilesForHash() on the result, then convert those tuples into RepositoryInfoFileEntry[] (the same shape buildRepositoryInfoPayload's internal mapping uses) before calling hashRepositoryInfoPayload()/diffRepositoryFiles() for the folder-side payload."
+      ]
+    }
+  ]
+}

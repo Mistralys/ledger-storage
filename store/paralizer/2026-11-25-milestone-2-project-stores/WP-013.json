@@ -1,0 +1,236 @@
+{
+  "work_package_id": "WP-013",
+  "title": "Rewire ProjectManager onto the registry",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Replace `ProjectManager`'s private persistence helpers with calls to the owning backend through the registry, keeping its public API and adding store-aware create, ID checks and writability pre-checks.\n\n**Scope:**\n- `src/models/project/project.manager.ts` (persistence helpers, `create`, `rename`, `remove`, `list`, `getById`, `updateLastActivity`, new `assertIdFree`, `assertWritable`, `getStoreIdOf`, constructor)\n- `src/models/project/project.types.ts` (doc comment), `src/storage/json-storage.ts` (`initializeStorage` doc comment)\n- Test: `src/tests/project.manager.stores.test.ts` (new), existing `src/tests/project.manager.test.ts` (unchanged)\n\n**Deliverables:**\n- Optional third constructor argument `registry?: StoreRegistry` (default `new StoreRegistry(config, { repositories: repositoryManager })`); optional fifth argument `storeId?` on `create()`; `ProjectIndexEntry.StoreId?` on `list()`.\n- `assertIdFree(id)`, `assertWritable(projectId)`, `getStoreIdOf(projectId)`.\n\n**Estimated Complexity:** High\n\n**Rationale:** Routing by project requires the registry to sit under `ProjectManager`, because every consumer (CLI by-ID addressing, REST, generation) already resolves projects through it; keeping its public API leaves ~20 call sites untouched. An orphaned workspace folder reserves its ID because disconnect releases only the registry entry while the ID also names the workspace folder.\n\n**Rejected Approaches:** One `ProjectManager` per store (pushes store awareness into every caller); IDs simply free after disconnect (a new project would land on the old project's clones); keeping the disconnected store's snapshot reserved indefinitely (no way to release the ID).\n\n**Notes:** High complexity justified: a single class rewire verified by one byte oracle; splitting the persistence swap across WPs would leave `ProjectManager` half-migrated. Notes/local-state routing, `moveToStore`, `setWorkspaceNotes` and overlay maintenance for workspace rename/remove are in WP-014 on the same file (`project.manager.ts`, also touched by WP-002; also `project.manager.stores.test.ts`, shared with WP-014). Depends on WP-009, WP-012, WP-002, WP-001. `assertWritable` is consumed by WP-017. Scope overlap: `src/storage/json-storage.ts` is also edited by WP-007 (atomic writers); this WP touches only the `initializeStorage` doc comment, so it must run after WP-007.\n\n**Code Observations:** `create()`/`rename()` check duplicates only against the index and throw plain `Error` (REST 400); `NotFoundError` is used for unknown project/workspace [brief]. Construction sites: `src/server/index.ts` L101, `src/cli/custom-files.ts` L156, `src/cli/repo-files.ts` L163, M1's CLI factories, ~9 test files [brief]. `ProjectOrchestrator.createProject` does `create` then `mkdirSync` with no existing-folder check [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-007",
+    "WP-009",
+    "WP-012"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`new ProjectManager(config, repoManager)` still compiles and works at every existing and M1 construction site without edits.",
+      "met": true
+    },
+    {
+      "criterion": "`create(name, repositoryIds, description?, id?, storeId?)` uses the default store when `storeId` is omitted and rejects an unknown, unavailable or read-only store.",
+      "met": true
+    },
+    {
+      "criterion": "`assertIdFree(id)` fails with a plain `Error` (message names the orphaned folder path and possible cause) when `{projectsFolder}/{id}` exists without a visible owner; it is called by `create` and by `rename` for the target ID, writes nothing and never touches the folder; the same ID works after the folder is removed; a visible project's own folder does not block rename-away; connecting a store that owns the folder is not blocked.",
+      "met": true
+    },
+    {
+      "criterion": "`create` and `rename` reject an ID owned by another store with a message naming the owning store.",
+      "met": true
+    },
+    {
+      "criterion": "`assertWritable(projectId)` throws `NotFoundError` for an unknown ID and `StoreUnavailableError`/`StoreReadOnlyError` when the owning store cannot take a write.",
+      "met": true
+    },
+    {
+      "criterion": "`list()` returns merged entries with `StoreId`; `getById` of a project in an unavailable store throws `StoreUnavailableError`; `updateLastActivity` always calls `backend.writeLocalState(id, { LastActivity })` and returns silently on `StoreUnavailableError`.",
+      "met": true
+    },
+    {
+      "criterion": "All mutators (custom files, directives, roles, workspaces, repositories, `rename`, `remove`) persist correctly for a project in a folder store; adding a local repository whose ID equals an alias source throws `StoreConflictError`.",
+      "met": true
+    },
+    {
+      "criterion": "The WP-001 scenario replays the baseline byte-for-byte, the legacy `project.manager.test.ts` passes unchanged against the default store, and the old persistence helpers are gone from `ProjectManager` (step 2's own-property lookups, `addWorkspace` check and `pruneRoles` are kept).",
+      "met": true
+    },
+    {
+      "criterion": "The default registry receives the `RepositoryManager` the manager already holds (T-85), and `ProjectManager` never builds or passes reference records.",
+      "met": true
+    },
+    {
+      "criterion": "`ProjectData` and `initializeStorage` doc comments describe the default store and the backend delegation.",
+      "met": true
+    },
+    {
+      "criterion": "`getStoreIdOf(projectId)` returns the ID of the owning store (`default` for a default-store project, the registered ID for a folder-store project).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:48:52Z",
+      "completed_at": "2026-11-26T10:52:24Z",
+      "duration_ms": 212000,
+      "summary": [
+        "Rewired ProjectManager onto StoreRegistry: private index/file helpers removed; reads/writes/rename/remove delegate to the owning backend; optional registry constructor arg, create(storeId?), list() with StoreId, getStoreIdOf, assertWritable, assertIdFree (store-owner and orphaned workspace folder checks, used by create and rename), updateLastActivity via writeLocalState silent on StoreUnavailableError.",
+        "Added project.manager.stores.test.ts; full npm test passes (legacy project.manager.test.ts unchanged, WP-001 baseline replay green)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/project/project.manager.ts",
+          "src/models/project/project.types.ts",
+          "src/storage/json-storage.ts",
+          "src/models/store/default-project-store.ts",
+          "src/tests/project.manager.stores.test.ts",
+          "src/tests/default-project-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:52:24Z",
+          "note": "getStoreIdOf returns the owning store ID even for an unavailable store; folder-store writes refresh the last-known snapshot with the pre-write fingerprint; duplicate-ID messages name the owning store while keeping legacy 'already exists' wording. Updated one assertion in default-project-store.test.ts (manager.list() now carries StoreId, per spec)."
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:52:24Z",
+          "note": "StoreRegistry rebuilds all backends on every call; ProjectManager mutators trigger several rebuilds each. Consider a per-call memo if polling paths get slow."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:52:55Z",
+      "completed_at": "2026-11-26T10:53:27Z",
+      "duration_ms": 32000,
+      "summary": [
+        "npm test (tsc + node --test): 1970 tests, 1968 pass, 0 fail, 2 skipped. Legacy project.manager.test.ts and WP-001 baseline replay green. New project.manager.stores.test.ts (14 tests) covers the new API. Old persistence helpers are absent from project.manager.ts; assertIdFree, assertWritable and getStoreIdOf are present."
+      ],
+      "metrics": {
+        "tests_passed": 1968,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:53:27Z",
+          "note": "StoreRegistry is rebuilt on every call, so each mutator triggers several backend rebuilds (developer noted). No performance test exists for polling paths; consider one if list()/getById get hot."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:53:34Z",
+      "completed_at": "2026-11-26T10:53:49Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited ProjectManager registry rewire, json-storage atomic writers and default store across all 14 areas. Project IDs are kebab-case validated before any path.join (create/rename/assertIdFree) and in backends; no new dependencies, npm audit reports 0 vulnerabilities; atomic temp-file writes are same-dir with cleanup. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/project/project.manager.ts",
+          "src/models/project/project.types.ts",
+          "src/storage/json-storage.ts",
+          "src/models/store/default-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:53:49Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:54:09Z",
+      "completed_at": "2026-11-26T10:54:22Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed project.manager.ts (rewire onto StoreRegistry). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Clean delegation to backends, public API preserved, shared checkIdFree and withSnapshot helpers. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/project/project.manager.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:54:22Z",
+          "note": "[documentation-forward] docs/agents/project-manifest/api-surface.md needs ProjectManager updates: optional registry constructor arg, create(..., storeId?), assertIdFree, assertWritable, getStoreIdOf, and ProjectIndexEntry.StoreId; data-flows.md should note persistence now goes through StoreRegistry backends."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:54:22Z",
+          "note": "Non-blocking: duplicated location/unavailable resolution in loadProject, assertWritable, remove and a redundant second owner lookup in rename(); StoreRegistry rebuild-per-call cost across mutators."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:54:32Z",
+      "completed_at": "2026-11-26T10:54:53Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Updated api-surface.md (ProjectManager registry constructor arg, create storeId, assertIdFree/assertWritable/getStoreIdOf, ProjectIndexEntry.StoreId, updateLastActivity semantics, removed stale \"not yet rewired\" notes) and data-flows.md (create flow, new ProjectManager persistence routing section). Addressed the documentation-forward item."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:54:53Z",
+          "note": "Stale \"not yet rewired\" notes in api-surface.md (store backend/registry sections) and a projectFilePath() remark fixed; grep \"not yet\" after each store WP. Notes/moveToStore (WP-014) not yet documented in ProjectManager block.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:54:53Z",
+  "last_updated": "2026-11-26T10:54:53Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T10:52:24Z",
+      "notes": [
+        "QA: run npm test (tsc + node --test). New tests in src/tests/project.manager.stores.test.ts. Notes/local-state routing, moveToStore and setWorkspaceNotes remain WP-014. Manifest docs (api-surface.md) not updated in this stage."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T10:54:22Z",
+      "notes": [
+        "Docs: update api-surface.md and data-flows.md per the documentation-forward comment."
+      ]
+    }
+  ]
+}

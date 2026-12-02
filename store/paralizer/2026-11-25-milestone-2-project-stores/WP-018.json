@@ -1,0 +1,208 @@
+{
+  "work_package_id": "WP-018",
+  "title": "Router safety net and error-status mapping in existing routes",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Make store errors surface with consistent status codes in existing routes: a dispatch-level safety net in `Router.handle()` plus `errorStatus` at the route sites that choose their own fallback.\n\n**Scope:**\n- `src/server/router.ts`\n- `src/server/routes/projects.ts` (`DELETE /api/projects/:id`, inline `NotFoundError` sites), `workspaces.ts`, `status.ts`, `branches.ts` (`resolveWorkspace` helpers, inline sites), `repositories.ts` (`DELETE /api/repositories/:id`)\n- Tests: `src/server/__tests__/router.test.ts`, `routes/workspaces.test.ts`, `routes/status.test.ts`, `routes/branches.test.ts`, `routes/projects.test.ts`, `routes/repositories.test.ts` (extend)\n\n**Deliverables:**\n- Router net: synchronous throws caught at the call site and joined to the rejection path; the error-log entry is kept; a response is written only when neither `res.headersSent` nor `res.writableEnded` is true, status `errorStatus(err, 500)`, message as body for 404/409 and the fixed `Internal server error.` otherwise.\n- Route changes: inline `instanceof NotFoundError` sites use `errorStatus` with their existing fallback; the catch-all-404 `resolveWorkspace` helpers answer `errorStatus(err, 404)`; `DELETE /api/projects/:id` moves `getById` inside the `try` and maps through the helper.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Stores make `getById` throw where it never did, so \"every handler catches\" becomes load-bearing across ~40 handlers; one response boundary at dispatch covers bare lookups today and future routes. Where one layer is provably redundant only one is kept: the net replaces per-site wrapping whose fallback would equal the net's.\n\n**Rejected Approaches:** Net plus wrapping the `resolveProject` helpers and three bare `getById` calls (duplicates the net with no behavioural difference); a `wrapHandler()` at every registration (~40 sites, easy to forget); merging the `resolveWorkspace` copies into one helper (they differ in messages and manager; unrelated cleanup).\n\n**Notes:** Depends on WP-003 (`errorStatus`, mock-http flags) and WP-006 (`Store*Error`). Edits `projects.ts` and `workspaces.ts` also touched by WP-003 (body reader) and `projects.ts` by WP-019 (new `storeId`/`StoreId`/move routes): WP-019 depends on this WP. `routes/projects.test.ts` is extended by WP-019 as well. `repository-files.ts`, `repository-info-sync.ts`, `notes.ts` and `repositories.ts` L138 stay unchanged.\n\n**Code Observations:** `Router.handle()` (L93-130) invokes handlers via `void Promise.resolve(entry.handler(...)).catch(...)` which only logs, so an async rejection hangs; a sync throw reaches the 500 fallback at `src/server/index.ts` L195 with the fixed body [brief]. Inline `instanceof NotFoundError` sites: `projects.ts` L318/L452/L480/L548, `workspaces.ts` L178/L224/L295/L349/L369, `status.ts` L156, `branches.ts` L103, `repositories.ts` L386/L443/L536 (pre-M1 numbering; re-locate in the post-M1 source) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An async handler rejecting with `StoreUnavailableError` without writing a response gets 409 with the error message as body, and a sync handler that throws gets the same.",
+      "met": true
+    },
+    {
+      "criterion": "A generic `Error` carrying a file path gets 500 with the fixed body `Internal server error.` (message not exposed).",
+      "met": true
+    },
+    {
+      "criterion": "A handler that already called `writeHead`, and one that already called `end`, is not answered again (the test first asserts the mock sets `headersSent`/`writableEnded`, so it cannot pass vacuously); the error-log entry is appended in every case.",
+      "met": true
+    },
+    {
+      "criterion": "A manager stub throwing `StoreUnavailableError` yields 409 with the message through the `resolveWorkspace` paths of `workspaces.ts`, `status.ts` and `branches.ts`, while `NotFoundError` stays 404.",
+      "met": true
+    },
+    {
+      "criterion": "`DELETE /api/projects/:id`: `StoreUnavailableError` from `getById` -> 409 (not 404, not unhandled), `StoreReadOnlyError` from `remove` -> 409, unknown ID still 404; `DELETE /api/repositories/:id` maps `StoreReadOnlyError` from the cascade to 409 and keeps 500 otherwise.",
+      "met": true
+    },
+    {
+      "criterion": "The unwrapped lookups (`resolveProject` in `projects.ts` and `status.ts`, the bare `getById` calls in `workspaces.ts`) are left unmodified and answered by the net: one end-to-end case per route family (`GET .../health`, `GET .../status`, `GET /api/projects/:id` with `getById` throwing `StoreUnavailableError` -> 409) dispatches through `router.handle` and asserts a response was written, so a hang fails the test.",
+      "met": true
+    },
+    {
+      "criterion": "The router comment stating that it never sends a response is updated.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T16:47:27Z",
+      "completed_at": "2026-11-25T16:49:30Z",
+      "duration_ms": 123000,
+      "summary": [
+        "Added a response safety net to Router.handle (sync throws joined to the rejection path, log kept, response only when not already started/ended, errorStatus(err,500), message body for 404/409 else fixed text). Switched inline NotFoundError sites and resolveWorkspace helpers in projects/workspaces/status/branches/repositories routes to errorStatus; DELETE /api/projects/:id now wraps getById+remove; DELETE /api/repositories/:id maps via errorStatus. Added tests per AC; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/router.ts",
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/server/routes/status.ts",
+          "src/server/routes/branches.ts",
+          "src/server/routes/repositories.ts",
+          "src/server/__tests__/router.test.ts",
+          "src/server/__tests__/routes/workspaces.test.ts",
+          "src/server/__tests__/routes/status.test.ts",
+          "src/server/__tests__/routes/branches.test.ts",
+          "src/server/__tests__/routes/projects.test.ts",
+          "src/server/__tests__/routes/repositories.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T16:49:30Z",
+          "note": "router.ts: net logic lives in a private handleUncaught(); logging and sendError are each wrapped in try/catch so the net itself can never throw/unhandled-reject.",
+          "loc": "src/server/router.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-25T16:49:30Z",
+          "note": "DELETE /api/projects/:id: kept the existing 404 fallback for any non-Conflict error (previous behaviour), body is the err message only for 409.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-11-25T16:49:30Z",
+          "note": "The 'status === 500 || !(err instanceof Error) ? generic : err.message' sendError idiom is now repeated across routes (workspaces, repositories); a sendErrorFor(res, err, fallback) helper in requestUtils would remove it.",
+          "loc": "src/server/routes/*.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-25T16:49:30Z",
+          "note": "Several remaining catch blocks in projects.ts/repositories.ts still use fixed 400/500 fallbacks without errorStatus (e.g. projects.ts DELETE repositories/:repoId catch); out of WP scope.",
+          "loc": "src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:20:28Z",
+      "completed_at": "2026-11-26T10:20:42Z",
+      "duration_ms": 14000,
+      "summary": [
+        "tsc clean; full suite 1874 pass, 0 fail. Router tests (21) pass, including async/sync StoreUnavailableError -> 409, generic path-bearing error -> 500 fixed body, and already-started/ended responses not re-answered but logged. Reviewed router.ts: sync throws joined to rejection path, logging and sendError each guarded, comment updated. Route files use errorStatus with prior fallbacks; 23 Store*Error assertions across route tests."
+      ],
+      "metrics": {
+        "tests_passed": 1874,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:20:42Z",
+          "note": "Net exposes err.message for any 404 (e.g. NotFoundError or other errors mapped to 404 by errorStatus); verify no handler throws a 404-mapped error carrying a file path.",
+          "loc": "src/server/router.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:21:26Z",
+      "completed_at": "2026-11-26T10:21:39Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Audited router.ts net and error-status mapping (requestUtils/errors) across all 14 areas. Net exposes message only for 404/409, fixed text otherwise (no stack/path leak); logging and send are guarded; no double responses. Error log retains stack server-side only. No dependency changes. One Medium-priority posture observation (non-blocking, no current producers). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/router.ts",
+          "src/server/requestUtils.ts",
+          "src/errors.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:21:39Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One non-blocking posture observation recorded (Store*Error message content discipline)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:22:14Z",
+      "completed_at": "2026-11-26T10:22:27Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed router.ts, requestUtils.ts, errors.ts and 5 route files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Safety net is robust (guarded logging/send, no double-response, message exposure limited to 404/409). One medium maintainability follow-up (duplicated error-response idiom). PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "refactor",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:22:27Z",
+          "note": "Extract a shared sendErrorFor(res, err, fallback) helper in requestUtils to replace the repeated 'status === 500 || !(err instanceof Error) ? generic : err.message' idiom across routes and align with Router.handleUncaught."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:23:30Z",
+      "completed_at": "2026-11-26T10:23:49Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Corrected the stale Router docblock in api-surface.md (it said no response is sent) and documented the handleUncaught() safety net; added store-error 409 mapping and the DELETE route behaviour to rest-api.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:23:49Z",
+          "note": "api-surface.md Router docblock stated 'No additional error response is sent to the client'; now fixed. The rest-api.md 'Error Mapping' section sits under the repository info-sync routes; a general cross-route error-mapping section would fit better."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:23:49Z",
+  "last_updated": "2026-11-26T10:23:49Z"
+}

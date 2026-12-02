@@ -1,0 +1,212 @@
+{
+  "work_package_id": "WP-013",
+  "title": "REST endpoints for directives and repository roles",
+  "description": "**Plan Context:** Improve the generated workspace files (README.md / AGENTS.md / CLAUDE.md) so an AI agent entering a workspace gets accurate orientation, directly usable guidance and durable, owner-defined rules.\n\n**Description:** Expose project directives, workspace directives and repository roles through REST with best-effort regeneration.\n\n**Scope:**\n- `src/server/routes/projects.ts` (project directives, role endpoint, route-table header)\n- `src/server/routes/workspaces.ts` (workspace directives, route-table header)\n- `src/server/__tests__/routes/projects.test.ts`, `src/server/__tests__/routes/workspaces.test.ts`\n\n**Deliverables:**\n- `GET/POST /api/projects/:id/directives` and `PUT/DELETE .../:directiveId` (manager called with `{ kind: 'project' }`, mutation followed by best-effort `refreshProjectIndexes`, failures logged).\n- `GET/POST /api/projects/:id/workspaces/:wid/directives` and `PUT/DELETE .../:directiveId` (manager called with `{ kind: 'workspace', workspaceId: wid }`, best-effort `regenerateWorkspace`).\n- `PUT /api/projects/:id/repositories/:repoId/role` with body `{ role: string }` (best-effort `refreshProjectIndexes`).\n- Tests T-29, T-30, T-31.\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-008 (shares `workspaces.ts` and the refresh helper), WP-010 and WP-011. Documentation: `rest-api.md` for every endpoint, including which regeneration each triggers, and the workspace create/rename/delete entries gain the sibling-refresh note (from WP-008).\n\n**Code Observations:**\n- Custom-files endpoints at `projects.ts` L360-500 are the template, each mutation followed by best-effort regeneration; `parseJsonBody`, `sendJson`, `sendError`, `isPlainObject` from `src/server/requestUtils.ts`. [brief]\n- `GET /api/projects/:id` returns the full `ProjectData` (`projects.ts` L146-154). [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-008",
+    "WP-010",
+    "WP-011"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Project directive endpoints return 200/201/204 on success, 400 on validation errors and 404 for unknown project/directive, call the manager with project scope and call `refreshProjectIndexes`; a refresh failure is tolerated (T-29).",
+      "met": true
+    },
+    {
+      "criterion": "Workspace directive endpoints call the manager with workspace scope carrying the route's `wid`, call `regenerateWorkspace`, and return 404 for unknown workspace/directive (T-30).",
+      "met": true
+    },
+    {
+      "criterion": "The role endpoint sets and clears a role, returns 400 on validation errors and 404 for unknown project/repository, and calls `refreshProjectIndexes` with failures tolerated (T-31).",
+      "met": true
+    },
+    {
+      "criterion": "`GET /api/projects/:id` exposes `Directives` and `RepositoryRoles` as part of `ProjectData`.",
+      "met": true
+    },
+    {
+      "criterion": "The route-table header comments in both route files list the new endpoints.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:33:51Z",
+      "completed_at": "2026-11-24T17:35:21Z",
+      "duration_ms": 90000,
+      "summary": [
+        "Added project directive CRUD, the repository role PUT endpoint (best-effort refreshProjectIndexes, failures logged) and workspace directive CRUD (best-effort regenerateWorkspace). Updated both route-table header comments. Added tests T-29, T-30, T-31 and a GET /api/projects/:id exposure test. Full npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/server/__tests__/routes/projects.test.ts",
+          "src/server/__tests__/routes/workspaces.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:35:21Z",
+          "note": "Request bodies use camelCase { text } and { role }; the role endpoint responds { role } (stored text, empty when cleared). Manager NotFoundError maps to 404, any other error to 400.",
+          "loc": "src/server/routes/projects.ts"
+        },
+        {
+          "type": "refactor",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:35:21Z",
+          "note": "Duplicate single-string-field body readers in projects.ts and workspaces.ts; extract to requestUtils.",
+          "loc": "src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:36:09Z",
+      "completed_at": "2026-11-24T17:36:39Z",
+      "duration_ms": 30000,
+      "summary": [
+        "tsc build clean; full npm test: 1754 tests, 1752 pass, 0 fail, 2 skipped. Endpoints inspected: project/workspace directive CRUD and role PUT use correct scope, best-effort regeneration, 400/404 mapping; T-29/T-30/T-31 tests present and passing; route-table headers updated."
+      ],
+      "metrics": {
+        "tests_passed": 1752,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:36:39Z",
+          "note": "DELETE project directive does not pre-check project existence via resolveProject (relies on manager NotFoundError); consistent but unlike POST/PUT. Duplicate readStringField helpers in projects.ts/workspaces.ts could move to requestUtils.",
+          "loc": "src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:37:10Z",
+      "completed_at": "2026-11-24T17:37:33Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Audited the new directive and role REST routes (projects.ts, workspaces.ts) and the manager paths they call across all 14 areas. Body validation is typed, and the manager validates the text. Workspace and repository lookups use own-property checks, and failures map to 404/400 without stack leakage. One pre-existing Low path-handling observation (unvalidated project id in projectFilePath) was recorded and is not introduced by this WP. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/models/project/project.manager.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:37:33Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:38:01Z",
+      "completed_at": "2026-11-24T17:38:14Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed projects.ts and workspaces.ts. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Endpoints follow the custom-files template, scope is correct, regeneration is best-effort and error mapping is consistent. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-24T17:38:14Z",
+          "note": "[documentation-forward] rest-api.md needs entries for the project and workspace directive CRUD endpoints and PUT /api/projects/:id/repositories/:repoId/role, including request bodies ({ text } and { role }), status codes, and which regeneration each triggers (refreshProjectIndexes vs regenerateWorkspace)."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:39:07Z",
+      "completed_at": "2026-11-24T17:39:16Z",
+      "duration_ms": 9000,
+      "summary": [
+        "WIP v1.8.0 kept (minor, additive REST endpoints); package.json already 1.8.0. Added a REST feature bullet and a Tests bullet to the WIP changelog entry. No breaking changes, no migration guide."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:39:16Z",
+          "note": "New endpoints are backwards-compatible; joins the open v1.8.0 WIP entry, marker left in place."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-24T17:39:16Z",
+          "note": "Documentation needed: rest-api.md entries for directive CRUD and PUT role endpoints (bodies { text } / { role }, status codes, which regeneration each triggers)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:40:15Z",
+      "completed_at": "2026-11-24T17:40:41Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Added rest-api.md entries for project directive CRUD, the repository role PUT endpoint and workspace directive CRUD, with request bodies, status codes and which best-effort regeneration each triggers (refreshProjectIndexes vs regenerateWorkspace). Addressed the reviewer's documentation-forward item in full."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:40:41Z",
+          "note": "Directive record response shape (fields) is not documented in rest-api.md.",
+          "loc": "docs/agents/project-manifest/rest-api.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-24T17:40:41Z",
+  "last_updated": "2026-11-24T17:40:41Z"
+}

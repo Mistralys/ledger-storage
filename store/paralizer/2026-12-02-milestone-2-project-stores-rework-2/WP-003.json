@@ -1,0 +1,189 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Terminal-safe output in custom-files and repo-files",
+  "description": "**Plan Context:** A small hardening pass over the Milestone 2 project stores that closes the actionable items of the Rework 1 synthesis: terminal safety in every CLI group, store-layer tidy-ups, retirement of the cancelled Milestone 3 leftovers, recorded security decisions, and test and documentation gaps.\n\n**Description:** Route the `custom-files` and `repo-files` CLI groups through `terminalSafeWriters()`, with `show` content byte-exact when redirected and escaped on a terminal.\n\n**Scope:**\n- `src/cli/custom-files.ts`\n- `src/cli/repo-files.ts`\n- `src/tests/cli-custom-files.test.ts`\n- `src/tests/cli-repo-files.test.ts`\n\n**Deliverables:**\n- `runCustomFilesCommand` and `runRepoFilesCommand` wrap their deps with `terminalSafeWriters`.\n- `handleShow` writes `file.Content` through `writeContent` and the `--json` form through `writeJson`. `list --json` goes through `writeJson`.\n- `CustomFilesCliDeps` and `RepoFilesCliDeps` gain a required `stdoutIsTerminal: boolean`. `createDefaultCustomFilesDeps()` and `createDefaultRepoFilesDeps()` set it to `process.stdout.isTTY === true`. Every test deps literal is updated.\n- One extra line in both help texts: \"On a terminal, control characters in the content are shown as escapes; redirected output is byte-exact.\"\n- Test cases in both CLI test files.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `show` is documented as a byte-exact export (`> /tmp/deploy.sh`), so escaping TAB and CR in a redirected file would corrupt scripts. Only the terminal case is dangerous, so only that case is escaped. A required field makes missing wiring a compile error.\n\n**Rejected Approaches:** Always escaping: it breaks the documented export. Never escaping: it keeps the flagged injection gap. A `--raw` flag: it makes the safe behaviour opt-in for the dangerous case.\n\n**Notes:** Depends on WP-002 (helper). Edits to the two group files are independent of WP-004. Deps literals for these two groups are constructed only in the `src/cli/*` factories and in `cli-custom-files.test.ts` (L48) and `cli-repo-files.test.ts` (L51) per the Plan Auditor addition.\n\n**Code Observations:**\n- `custom-files.ts` `handleShow` (L193–L201) writes `file.Content` or `JSON.stringify(file, null, 2)` through `deps.out`. The help text documents `show ... > /tmp/deploy.sh` (L101). `createDefaultCustomFilesDeps()` is at L150–L158. [brief]\n- `repo-files.ts` `handleShow` (L221–L229) has the same shape. The help example is at L109 and `createDefaultRepoFilesDeps()` at L159–L169. [brief]\n- `CustomFilesCliDeps`/`RepoFilesCliDeps` are constructed only in `src/cli/*` factories and the two named test files. [brief, unverified by the Plan Auditor]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`show` with `stdoutIsTerminal: false` emits content containing `\\t`, `\\r` and `\\x1b` byte-exact, and with `true` emits escapes (tested for both groups).",
+      "met": true
+    },
+    {
+      "criterion": "`list` escapes a label containing ESC, `list --json` output goes through `writeJson` and parses back to the identical value, and `show --json` escapes C1 characters (tested for both groups).",
+      "met": true
+    },
+    {
+      "criterion": "`CustomFilesCliDeps` and `RepoFilesCliDeps` declare `stdoutIsTerminal` as a required field, so a missing value is a compile error, and both default factories set it to `process.stdout.isTTY === true`.",
+      "met": true
+    },
+    {
+      "criterion": "Both help texts contain the added byte-exact/escape line.",
+      "met": true
+    },
+    {
+      "criterion": "All human-readable output of both groups goes through the escaping writers.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:21:28Z",
+      "completed_at": "2026-12-02T08:23:12Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Routed the custom-files and repo-files CLI groups through terminalSafeWriters; show content uses writeContent (byte-exact when not a terminal), JSON output uses writeJson.",
+        "Added required stdoutIsTerminal to both deps interfaces, set from process.stdout.isTTY in default factories, added the help line, updated test harnesses and added tests for both groups."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/tests/cli-custom-files.test.ts",
+          "src/tests/cli-repo-files.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:23:12Z",
+          "note": "Followed storage.ts pattern: run*Command takes rawDeps and builds a SafeDeps (deps & SafeCliWriters) shared by handlers; same in repo-files.ts. Help line placed in the Notes section.",
+          "loc": "src/cli/custom-files.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:23:12Z",
+          "note": "No other observations - the two groups still duplicate near-identical list/show/report handler shapes; a shared helper could be considered later.",
+          "loc": "src/cli/repo-files.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:27:03Z",
+      "completed_at": "2026-12-02T08:27:48Z",
+      "duration_ms": 45000,
+      "summary": [
+        "tsc --noEmit clean; full npm test: 2195 tests, 2193 pass, 0 fail, 2 skipped.",
+        "Verified diff: both groups wrap deps with terminalSafeWriters; show content via writeContent, JSON via writeJson; required stdoutIsTerminal set from process.stdout.isTTY === true in both default factories; help line added in both; all handlers use SafeDeps (no raw out/err use).",
+        "New tests in both CLI test files cover byte-exact vs escaped show, list label escaping, list --json round trip, show --json C1 escaping, and help text."
+      ],
+      "metrics": {
+        "tests_passed": 2193,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:27:48Z",
+          "note": "No test observations - test infrastructure and coverage are adequate for the verified scope. Optional: add a test that error/warning paths (deps.err with store-sourced text) are escaped.",
+          "loc": "src/tests/cli-custom-files.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:28:43Z",
+      "completed_at": "2026-12-02T08:29:02Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Audited custom-files.ts, repo-files.ts and terminal-safe-io.ts across all 14 areas. All human-readable output and JSON go through the escaping writers, and the safe writers override raw out/err in the spread. Verbatim output is limited to show content when stdout is explicitly not a TTY. No new dependencies. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/cli/terminal-safe-io.ts",
+          "src/tests/cli-custom-files.test.ts",
+          "src/tests/cli-repo-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:29:02Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:29:19Z",
+      "completed_at": "2026-12-02T08:29:33Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Reviewed 2 source files plus tests. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Deps wrapped once at the entry point, handlers typed SafeDeps, required stdoutIsTerminal, show content byte-exact only when stdout is explicitly not a TTY."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/tests/cli-custom-files.test.ts",
+          "src/tests/cli-repo-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:29:33Z",
+          "note": "[documentation-forward] CLI docs / constraints.md should mention that custom-files and repo-files now use terminalSafeWriters and that CustomFilesCliDeps/RepoFilesCliDeps require stdoutIsTerminal (api-surface.md)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-02T08:30:16Z",
+      "completed_at": "2026-12-02T08:30:34Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Updated api-surface.md: CustomFilesCliDeps and RepoFilesCliDeps now list the required stdoutIsTerminal field and the wrap-once writer note; Terminal-Safe CLI Writers section lists all three consuming groups.",
+        "Updated constraints.md: replaced the stale 'custom-files show / repo-files show are out of scope' sentence with the terminal-safe contract for both groups (byte-exact when redirected, escaped on a terminal, JSON through writeJson). Addressed the reviewer documentation-forward item."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-02T08:30:34Z",
+          "note": "No further documentation observations - adjacent manifest docs (data-flows.md CLI entry points) remain accurate; they do not mention output sinks.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-02T08:30:34Z",
+  "last_updated": "2026-12-02T08:30:34Z"
+}

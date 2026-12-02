@@ -1,0 +1,229 @@
+{
+  "work_package_id": "WP-011",
+  "title": "Terminal-safe storage CLI output sink and CLI 409 behaviour",
+  "description": "**Plan Context:** Rework of the Milestone 2 project stores: fix the correctness gaps (409 on unavailable stores, shared CLI services), close the low security findings L-1..L-5, consolidate duplicated store primitives, clean up the GUI, and close the test and documentation gaps.\n\n**Description:** Add the terminal-text sanitisers and wrap the `storage` command's output once at the sink in `runStorageCommand`, with a lossless JSON channel (plan step 10, sink part).\n\n**Scope:**\n- `src/utils/terminal-text.ts` (new)\n- `src/cli/storage.ts` (`runStorageCommand`, internal `StorageIo`, three `--json` sites)\n- Tests: `src/tests/terminal-text.test.ts` (new), `src/tests/cli-storage.test.ts`\n\n**Deliverables:**\n- `toTerminalSafe(text)`: replaces U+0000-U+0009, U+000B-U+001F, U+007F and U+0080-U+009F with `\\xNN`, keeps LF and printable Unicode; JSDoc states it is a sink-level sanitiser and that LF is kept on purpose\n- `toJsonTerminalSafe(json)`: replaces raw U+007F and U+0080-U+009F with `\\u00NN`, result parses to the identical value\n- `runStorageCommand` building a wrapped deps object once before dispatch (`out` and `err` through `toTerminalSafe`, internal `writeJson` through `toJsonTerminalSafe`); its `catch` writes through the wrapped `err`; handlers receive the wrapped `StorageIo`; exported `StorageCliDeps` unchanged; the three JSON sites use `writeJson`; formatters stay pure\n- Tests T-21 and the sink and exit-code parts of T-22\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A per-call-site escape cannot guarantee that no raw control character reaches the terminal: the `storage` handlers already print IDs, paths and problem messages outside the formatters. One wrap of the injected writers covers every present and future line, including the thrown-error path. LF is kept because the sink receives joined multi-line text; an unescaped LF can only split a line since CR and ESC are escaped.\n\n**Rejected Approaches:** Escaping per line in each formatter and handler was rejected because it already misses lines outside the formatters. Sanitising at parse time in the store parser was rejected because it would alter stored data and fingerprints. Escaping LF too, per field, was rejected because it needs per-field call sites again.\n\n**Notes:** Must follow WP-006 (409 behaviour for AC 5). Overlaps with WP-012 on `src/cli/storage.ts` and `cli-storage.test.ts`; the sequencer must order them (suggest this WP first, since WP-012's handler output then passes through the sink). Existing `cli-storage` fixtures with control characters are updated to the escaped form. `custom-files show` and `repo-files show` stay raw (out of scope). `constraints.md` edit shares a section with WP-010.\n\n**Code Observations:** `runStorageCommand` L113-L141 is the single entry point with a `catch` writing `deps.err`; JSON sites L183-L184, L363, L372; about 20 `deps.out`/`deps.err` sites interpolate store-sourced text outside the four formatters [brief]. `JSON.stringify` escapes C0 but emits DEL and C1 raw [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`toTerminalSafe` escapes ESC, CR, TAB, NUL, DEL and U+009B, keeps LF, and leaves printable Unicode unchanged; `toJsonTerminalSafe` output contains no raw DEL or C1 and `JSON.parse` returns a value deep-equal to the original (T-21).",
+      "met": true
+    },
+    {
+      "criterion": "A store preview whose project name and file path contain `\\x1b[31m` and `\\r` prints escaped text; `show` and `alias list` for a store whose root path, alias source ID and problem message carry `\\x1b` print escaped text; an orchestrator error whose message carries `\\x1b` reaches `err` escaped; multi-line output keeps its line breaks (T-22).",
+      "met": true
+    },
+    {
+      "criterion": "`list --json` and `materialize --json` (preview and `--apply`) output parses to the orchestrator's value and contains no raw DEL/C1 (T-22).",
+      "met": true
+    },
+    {
+      "criterion": "All writes in `src/cli/storage.ts` go through the wrapped writers or `writeJson`; no handler writes through the raw injected `deps`.",
+      "met": true
+    },
+    {
+      "criterion": "CLI `storage materialize` and `regenerate --store` on an unavailable store exit non-zero with the same message (T-22).",
+      "met": true
+    },
+    {
+      "criterion": "`constraints.md` records the sink convention (new lines write through the wrapped writers, JSON through `writeJson`, LF kept as an accepted limit); `api-surface.md` lists `toTerminalSafe`/`toJsonTerminalSafe`; `.context/` is regenerated for `terminal-text.ts`; CHANGELOG entry added.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:59:14Z",
+      "completed_at": "2026-11-27T14:00:58Z",
+      "duration_ms": 104000,
+      "summary": [
+        "Added src/utils/terminal-text.ts with toTerminalSafe and toJsonTerminalSafe.",
+        "runStorageCommand now builds wrapped writers once (out/err via toTerminalSafe, internal writeJson via toJsonTerminalSafe); handlers take an internal StorageIo; the three --json sites use writeJson; exported StorageCliDeps unchanged.",
+        "Added terminal-text tests and T-22 sink/exit-code tests; full npm test passes. Docs, CHANGELOG and .context updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/utils/terminal-text.ts",
+          "src/cli/storage.ts",
+          "src/tests/terminal-text.test.ts",
+          "src/tests/cli-storage.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "CHANGELOG.md",
+          ".context/ (regenerated via ctx generate)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T14:00:58Z",
+          "note": "Handlers receive an internal StorageIo (extends StorageCliDeps with writeJson) built from the wrapped writers, so no handler can reach the raw writers. Escape format is lowercase \\xNN.",
+          "loc": "src/cli/storage.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:00:58Z",
+          "note": "custom-files show and repo-files show still print file content raw; they could adopt the same sink wrap in a follow-up.",
+          "loc": "src/cli/custom-files.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T14:01:57Z",
+      "completed_at": "2026-11-27T14:02:20Z",
+      "duration_ms": 23000,
+      "summary": [
+        "tsc clean, build OK; terminal-text and cli-storage tests 24/24 pass (full suite earlier 2151 pass, 0 fail).",
+        "Manual probe: toTerminalSafe escapes ESC/CR/TAB/NUL/DEL/C1, keeps LF and Unicode; toJsonTerminalSafe leaves no raw DEL/C1 and round-trips deep-equal.",
+        "All deps.out/err calls in storage.ts operate on the wrapped StorageIo; JSON sites use writeJson; docs, api-surface, .context, CHANGELOG verified.",
+        "Minor: constraints.md line 78 is now stale about unstripped control characters."
+      ],
+      "metrics": {
+        "tests_passed": 24,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:02:13Z",
+          "note": "constraints.md line 78 still states the connect/review preview echoes store content without stripping control characters, which the new sink makes stale; reword it. Also toTerminalSafe leaves U+2028/U+2029 and bidi overrides (U+202E) unescaped; acceptable per spec but worth a test pinning the intent.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T14:02:49Z",
+      "completed_at": "2026-11-27T14:03:01Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Audited terminal-text.ts and the runStorageCommand sink in storage.ts across all 14 areas. The regexes cover C0 (except LF), DEL and C1; the sanitiser is applied once to the injected out/err writers and JSON goes through writeJson, with the catch path using the wrapped writers. The only raw process.stdout/stderr use is in createDefaultStorageDeps, which is wrapped by runStorageCommand. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/utils/terminal-text.ts",
+          "src/cli/storage.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:03:01Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T14:03:28Z",
+      "completed_at": "2026-11-27T14:03:39Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed terminal-text.ts and runStorageCommand sink in storage.ts. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Single wrap at the writers, lossless JSON channel, catch path wrapped, exported StorageCliDeps unchanged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:03:39Z",
+          "note": "[documentation-forward] constraints.md line 78 still says the connect/review preview echoes store content without stripping control characters; reword to reflect the new storage CLI sink (as noted by QA)."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T14:04:06Z",
+      "completed_at": "2026-11-27T14:04:12Z",
+      "duration_ms": 6000,
+      "summary": [
+        "WIP version stays v1.7.0 (last tag v1.6.0, package.json already 1.7.0); additive change, no larger bump needed.",
+        "CHANGELOG WIP entry already has the storage terminal-escape Security line and the 409 CLI/materialize line; verified accurate, no edits, Changelog Curator not dispatched.",
+        "No breaking changes, no migration guide; .context regenerated by implementation, no context.yaml change needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:04:12Z",
+          "note": "Version remains 1.7.0 WIP."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:04:12Z",
+          "note": "constraints.md line 78 stale sentence (flagged by QA and review) is left for the Documentation stage."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T14:04:36Z",
+      "completed_at": "2026-11-27T14:04:46Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Addressed the documentation-forward item: reworded the stale constraints.md sentence claiming the storage connect/review preview echoes store content without stripping control characters; it now points to the terminal-safe output sink section and notes the non-zero exit on unavailable stores. Verified the sink convention section, api-surface.md terminal-text entry and CHANGELOG were already accurate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T14:04:46Z",
+          "note": "No further observations. QA's note that toTerminalSafe leaves U+2028/U+2029 and bidi overrides unescaped is not documented as a limit in constraints.md; consider adding if the intent is deliberate.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T14:04:46Z",
+  "last_updated": "2026-11-27T14:04:46Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T14:02:20Z",
+      "notes": [
+        "QA passed. Low-priority: stale sentence in constraints.md line 78."
+      ]
+    }
+  ]
+}

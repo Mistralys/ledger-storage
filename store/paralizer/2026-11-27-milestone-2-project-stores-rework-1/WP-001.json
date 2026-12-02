@@ -1,0 +1,271 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Shared store path, overlap and marker primitives",
+  "description": "**Plan Context:** Rework of the Milestone 2 project stores: fix the correctness gaps (409 on unavailable stores, shared CLI services), close the low security findings L-1..L-5, consolidate duplicated store primitives, clean up the GUI, and close the test and documentation gaps.\n\n**Description:** Extract the duplicated store path guard, overlap check and marker reader into shared modules so that `FolderProjectStore` and `StoreOrchestrator` use one strict implementation (plan step 1).\n\n**Scope:**\n- `src/utils/path-guard.ts` (new `pathsOverlap`)\n- `src/models/store/store-path.ts` (new: `StorePathError`, `guardedStorePath`)\n- `src/models/store/store-marker.ts` (new `readStoreMarkerAt`, exported `MAX_MARKER_BYTES`)\n- `src/models/store/store.types.ts` (`STORE_PATH_REFUSED` moved here)\n- `src/models/store/folder-project-store.ts` (remove private guard, `overlaps`, marker read, `MAX_MARKER_BYTES`; re-export `STORE_PATH_REFUSED`)\n- `src/orchestration/store-orchestrator.ts` (remove `overlaps`, `readMarkerAt`, `MAX_MARKER_BYTES`; use shared functions, keep thrown message texts)\n- Tests: `src/tests/path-guard.test.ts`, `src/tests/store-path.test.ts` (new), `src/tests/store-marker.test.ts`, `src/tests/store-orchestrator.test.ts`\n\n**Deliverables:**\n- `pathsOverlap(a, b)` in `path-guard.ts`, documented with its equality contract (equality counts as overlap)\n- `store-path.ts` exporting `StorePathError` and `guardedStorePath(root, relativePath)`, moved verbatim\n- `readStoreMarkerAt(root)` returning `{ ok: true; marker } | { ok: false; code; message }`, reading through `guardedStorePath`, requiring an lstat regular file of at most `MAX_MARKER_BYTES`\n- A single exported `MAX_MARKER_BYTES` in `store-marker.ts`; `STORE_PATH_REFUSED` declared in `store.types.ts` and re-exported from `folder-project-store.ts`\n- Both private `overlaps()` copies and the private `readMarkerAt()` removed\n- Tests T-01, T-02, T-03 (excluding the whitespace-Name case, owned by WP-004), T-04\n- Documentation and `ctx generate` for the new module (see Notes)\n\n**Estimated Complexity:** Medium\n\n**Rationale:** M3 writes into the store as a git working tree and previews pulls, so the guard and marker reader are extracted before their next consumer. The extraction also removes the weaker duplicate marker reader. `guardedStorePath` is store-specific (store-relative `/` paths, no symlink component), so it does not go in the generic `path-guard.ts`.\n\n**Rejected Approaches:** Placing `guardedStorePath` in `src/utils/path-guard.ts` was rejected because that module holds generic primitives and this guard encodes the store contract. Exporting it from `folder-project-store.ts` was rejected because M3 would then depend on the backend module just for a guard. Keeping two marker readers, or constructing a `FolderProjectStore` just to read a marker, was rejected in favour of one reader with the strict symlink policy.\n\n**Notes:** Overlaps with WP-002, WP-004 and WP-007 on `folder-project-store.ts`, `store-marker.ts` and `store-orchestrator.ts`; this WP must land first (plan step 1 precedes steps 2, 4 and 7). The `STORE_PATH_REFUSED` move is required, not optional, to avoid an import cycle. `store.types.ts` is also edited by WP-003. Documentation updates (api-surface.md, ctx generate) are done in this WP's documentation stage; CHANGELOG lines in its release-engineering stage. Insight d20f3cea: state the equality contract in the JSDoc.\n\n**Code Observations:** `folder-project-store.ts` L98-L155 holds the private guard, L209-L216 `overlaps`, L263-L352 the marker read in `computeStatus()` [brief]. `store-orchestrator.ts` L191-L230 has the private `overlaps`/`readMarkerAt` [brief]. `folder-project-store.ts` already imports `store-marker.ts` (L57) so moving `STORE_PATH_REFUSED` is required [brief]. The two `overlaps()` copies are byte-identical [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`pathsOverlap` exists in `src/utils/path-guard.ts`; it returns true for equal paths, nested paths in both directions and overlap through a symlinked parent, and false for siblings (T-01).",
+      "met": true
+    },
+    {
+      "criterion": "`guardedStorePath` and `StorePathError` live in `src/models/store/store-path.ts`; tests show rejection of `..`, empty segments, backslash, a symlink component and the root itself, and acceptance of a not-yet-existing path (T-02).",
+      "met": true
+    },
+    {
+      "criterion": "`readStoreMarkerAt` is exported from `store-marker.ts`; tests cover missing, symlinked `.workspace`, symlinked marker, oversized, invalid JSON and valid markers (T-03).",
+      "met": true
+    },
+    {
+      "criterion": "No private `overlaps`, `readMarkerAt`, `guardedStorePath` or `StorePathError` declaration remains in `folder-project-store.ts` or `store-orchestrator.ts`, and `MAX_MARKER_BYTES` is declared exactly once.",
+      "met": true
+    },
+    {
+      "criterion": "`STORE_PATH_REFUSED` is declared in `store.types.ts`, re-exported from `folder-project-store.ts`, and `store-marker.ts` does not import from `folder-project-store.ts` (no import cycle).",
+      "met": true
+    },
+    {
+      "criterion": "`previewStore` on a store whose `.workspace` is a symlink is refused (T-04), and the existing store-orchestrator and folder-project-store suites pass unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`docs/agents/project-manifest/api-surface.md` lists `pathsOverlap`, `store-path.ts` exports, `readStoreMarkerAt` and `STORE_PATH_REFUSED`'s new home, and `.context/` is regenerated for `store-path.ts`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:20:09Z",
+      "completed_at": "2026-11-27T13:22:11Z",
+      "duration_ms": 122000,
+      "summary": [
+        "Added pathsOverlap to path-guard.ts; extracted StorePathError/guardedStorePath to new store-path.ts; added readStoreMarkerAt and single MAX_MARKER_BYTES to store-marker.ts; moved STORE_PATH_REFUSED to store.types.ts (re-exported from folder-project-store.ts). Removed both private overlaps() copies and the orchestrator's readMarkerAt in favour of the shared strict reader (symlinked .workspace/marker now refused in previewStore). Tests added for T-01..T-04; full npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/utils/path-guard.ts",
+          "src/models/store/store-path.ts",
+          "src/models/store/store-marker.ts",
+          "src/models/store/store.types.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/orchestration/store-orchestrator.ts",
+          "src/tests/path-guard.test.ts",
+          "src/tests/store-path.test.ts",
+          "src/tests/store-marker.test.ts",
+          "src/tests/store-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:22:11Z",
+          "note": "readStoreMarkerAt's failure result gained a `stage` ('read'|'parse') field beyond the WP's literal shape so the orchestrator keeps its two distinct thrown message texts.",
+          "loc": "src/models/store/store-marker.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:22:11Z",
+          "note": "The orchestrator keeps a tiny private readMarkerAt wrapper that only translates the shared result into the existing error texts; consider inlining it or dropping the stage field if messages are unified later.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:22:11Z",
+          "note": "store-marker.ts is no longer purely pure/no-fs; if more fs readers appear, consider a separate store-marker-file.ts to keep parse/serialise logic pure.",
+          "loc": "src/models/store/store-marker.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:27:54Z",
+      "completed_at": "2026-11-27T13:28:56Z",
+      "duration_ms": 62000,
+      "summary": [
+        "Build (tsc) clean; full npm test: 2108 tests, 2106 pass, 0 fail, 2 skipped. Verified pathsOverlap (with equality contract JSDoc) and its use in both folder-project-store and store-orchestrator, store-path.ts, readStoreMarkerAt, single MAX_MARKER_BYTES in store-marker.ts, STORE_PATH_REFUSED in store.types.ts and re-exported, no import cycle. AC4: the private orchestrator readMarkerAt is only a thin message-mapping wrapper over the shared reader, so I judge the intent met. AC7 (docs/ctx generate) is deferred to the documentation stage as planned."
+      ],
+      "metrics": {
+        "tests_passed": 2106,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:28:53Z",
+          "note": "AC4 literal wording: a private readMarkerAt wrapper remains in store-orchestrator.ts (L187). It holds no reader logic (only maps readStoreMarkerAt results to the old error texts), so the single-reader intent is met. Consider inlining it or renaming it to avoid confusion with the removed reader.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:30:37Z",
+      "completed_at": "2026-11-27T13:30:54Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Audited store-path.ts, store-marker.ts, path-guard.ts pathsOverlap, and the folder-project-store / store-orchestrator consumers across all 14 areas. The refactor preserves the guard chain (segment validation, lexical + realpath containment, symlink-component refusal) and strengthens the orchestrator's marker read (symlinked .workspace/marker now refused, size-capped regular file). No dependency changes. Two Low/Info observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/utils/path-guard.ts",
+          "src/models/store/store-path.ts",
+          "src/models/store/store-marker.ts",
+          "src/models/store/store.types.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/orchestration/store-orchestrator.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:30:54Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:31:25Z",
+      "completed_at": "2026-11-27T13:31:42Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed store-path.ts, store-marker.ts, path-guard.ts (pathsOverlap) and the consumers in folder-project-store.ts and store-orchestrator.ts. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Extraction is clean: one guard, one overlap check and one strict marker reader. No import cycle, and the equality contract is documented in the JSDoc."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-27T13:31:42Z",
+          "note": "[documentation-forward] api-surface.md must list pathsOverlap, store-path.ts exports (StorePathError, guardedStorePath), readStoreMarkerAt with its stage field, MAX_MARKER_BYTES, and STORE_PATH_REFUSED's new home in store.types.ts (AC7). Run ctx generate."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:32:33Z",
+      "completed_at": "2026-11-27T13:33:01Z",
+      "duration_ms": 28000,
+      "summary": [
+        "WIP version stays at v1.7.0 (last tag 1.6.0; WIP entry already open; package.json already 1.7.0). Merged WP-001 into the WIP changelog: one Security bullet (store preview refuses symlinked .workspace/marker, size cap), one Code bullet (shared guard/overlap/marker reader), one Tests bullet. No migration guide needed (no breaking change)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:33:01Z",
+          "note": "No bump beyond existing WIP v1.7.0; internal refactor plus hardening, backwards compatible."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-27T13:33:49Z",
+      "completed_at": "2026-11-27T13:34:14Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Updated api-surface.md: pathsOverlap (with equality contract) in Path Guard; store-marker.ts MAX_MARKER_BYTES and readStoreMarkerAt (with stage field); new store-path.ts section (StorePathError, guardedStorePath); STORE_PATH_REFUSED declared in store.types.ts and re-exported from folder-project-store.ts; FolderProjectStore path-guard note now points to the shared guard. Ran ctx generate; .context/ now covers store-path.ts. Addressed the reviewer documentation-forward item."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/project-folder-structure.md",
+          ".context/project-manifest.md",
+          ".context/modules/models/file-structure.md",
+          ".context/modules/models/architecture-core.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-27T13:34:14Z",
+          "note": "No further documentation observations — adjacent documentation is current and consistent.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-27T13:34:14Z",
+  "last_updated": "2026-11-27T13:34:14Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-27T13:22:11Z",
+      "notes": [
+        "AC7 (api-surface.md and ctx generate) left unmet for the documentation stage: list pathsOverlap, store-path.ts exports, readStoreMarkerAt (result carries extra `stage: 'read'|'parse'`), MAX_MARKER_BYTES, STORE_PATH_REFUSED's new home; update api-surface.md lines ~1188, ~1341, ~1366 (guardedStorePath is no longer local). Run ctx generate.",
+        "Orchestrator readMarkerAt is now a thin private wrapper that only maps readStoreMarkerAt results to the original thrown message texts (no private reader logic remains). The AC4 'no private readMarkerAt' wording is thus literally unmet; QA may judge. Marker store-marker.ts header no longer says 'no filesystem access'.",
+        "readStoreMarkerAt result has an added `stage` field beyond the WP's literal shape, so the orchestrator can keep 'not a project store' vs 'not a usable project store' texts."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-27T13:28:56Z",
+      "notes": [
+        "AC7 (api-surface.md, ctx generate) remains for the documentation stage. Orchestrator keeps a thin private readMarkerAt wrapper (message mapping only); accepted."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-27T13:30:54Z",
+      "notes": [
+        "Security PASS. Low TOCTOU hardening observation on readStoreMarkerAt (lstat then read) is non-blocking. AC7 docs remain for the documentation stage."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Release Engineer",
+      "timestamp": "2026-11-27T13:31:42Z",
+      "notes": [
+        "Code review PASS, no blocking issues. AC7 (api-surface.md and ctx generate) stays unmet for the documentation stage. Low-priority notes: the thin readMarkerAt wrapper and the stage field in the orchestrator could be simplified if error messages are unified later."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-27T13:33:01Z",
+      "notes": [
+        "Changelog updated. AC7 (api-surface.md listing pathsOverlap, store-path.ts exports, readStoreMarkerAt with stage field, MAX_MARKER_BYTES, STORE_PATH_REFUSED new home; run ctx generate) remains for documentation."
+      ]
+    }
+  ]
+}

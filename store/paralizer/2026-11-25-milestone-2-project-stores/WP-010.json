@@ -1,0 +1,218 @@
+{
+  "work_package_id": "WP-010",
+  "title": "StoreLocalState (per-store machine-local state file)",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Implement the machine-local overlay for folder stores: one atomically written, quarantine-protected file per store holding Activity, Notes, aliases, the project snapshot and the reviewed fingerprint.\n\n**Scope:**\n- `src/models/store/store-local-state.ts` (new)\n- Test: `src/tests/store-local-state.test.ts` (new)\n\n**Deliverables:**\n- `StoreLocalState(storageFolder, storeId)` over `{storageFolder}/stores-state/{storeId}.json` with `SchemaVersion: 1` and fields `KnownProjects?`, `ReviewedFingerprint?`, `Activity?`, `Notes?`, `RepositoryAliases?`.\n- Patch application, corrupt-file handling and quarantine.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The overlay holds the only copy of the user's Notes yet is written on every poll; one file per store, atomic writes and quarantine-on-next-write guarantee routine writes can never replace an unreadable Notes file and confine corruption to one store.\n\n**Rejected Approaches:** A single shared `stores-state.json` (a routine Activity write could replace an unreadable Notes file); splitting by data class (still mixes stores and doubles files per store).\n\n**Notes:** Depends on WP-006 (types) and WP-007 (`writeJsonFileAtomic`) and WP-002 (`hasOwnKey`/`getOwn`). Consumed by WP-011 and WP-012.\n\n**Code Observations:** The default store has no such file (its `LastActivity` and `Notes` stay inline) [brief]. Precedent for machine-local repository state: `Repository.InfoSync` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "State lives in exactly one file per store at `stores-state/{storeId}.json`; the directory and file are created lazily on the first write; every write is an atomic read-modify-write via `writeJsonFileAtomic`.",
+      "met": true
+    },
+    {
+      "criterion": "Activity, Notes, aliases, snapshot and reviewed fingerprint round-trip; maps are read prototype-free and keys `__proto__`/`constructor` are stored as plain data and read back through `getOwn`.",
+      "met": true
+    },
+    {
+      "criterion": "`ProjectLocalStatePatch` semantics hold: absent field/key unchanged, string sets (empty string included), `null` deletes only that workspace key, a re-key patch is one write, unchanged `LastActivity` writes nothing (file bytes and mtime unchanged).",
+      "met": true
+    },
+    {
+      "criterion": "An unparseable file yields empty state plus a `local-state-unreadable` problem and the file stays byte-identical on read; the next write renames it to `{storeId}.json.corrupt-{timestamp}` with unchanged bytes then writes a fresh file; `local-state-quarantined` (with the path) is reported while such a file exists; other stores' files are unaffected.",
+      "met": true
+    },
+    {
+      "criterion": "The same project ID in two stores shares no entries, and files survive unregistering (nothing in this module deletes a store's file on disconnect).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:28:22Z",
+      "completed_at": "2026-11-26T10:30:13Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Implemented StoreLocalState: one atomically written, quarantine-protected file per store at stores-state/{storeId}.json with project patch application, snapshot, fingerprint and alias accessors; added store-local-state tests. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-local-state.ts",
+          "src/tests/store-local-state.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:30:13Z",
+          "note": "A file with a wrong/missing SchemaVersion or non-object JSON is treated as unreadable (quarantined on next write) rather than migrated or overwritten, protecting Notes from future-version files. No-op mutations (including empty patches) never write or quarantine.",
+          "loc": "src/models/store/store-local-state.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:30:13Z",
+          "note": "API shape chosen for WP-011/012: getProblems(), getQuarantinePath(), readProject, applyProjectPatch, removeProject, renameProject, get/setKnownProjects, get/setReviewedFingerprint, get/setRepositoryAliases; every mutator returns whether it wrote. Empty optional maps are omitted from the file; a project entry whose notes become empty is pruned.",
+          "loc": "src/models/store/store-local-state.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:30:13Z",
+          "note": "LoadResult.exists is currently unused after simplifying the no-op check; drop it if no consumer needs it. Every accessor re-reads the file (no cache), consistent with the stateless-manager convention but a cost for callers that read several fields per poll.",
+          "loc": "src/models/store/store-local-state.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:31:10Z",
+      "completed_at": "2026-11-26T10:31:21Z",
+      "duration_ms": 11000,
+      "summary": [
+        "tsc clean; 11/11 store-local-state tests pass, covering lazy creation, round-trip, prototype keys, patch semantics, single-write re-key, no-op writes, quarantine, schema-version handling, cross-store isolation, no deletion. Full suite earlier: 1905 pass, 0 fail."
+      ],
+      "metrics": {
+        "tests_passed": 11,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:31:21Z",
+          "note": "local-state-quarantined problem reporting while a .corrupt file exists is not clearly named in tests; consider an explicit assertion including the path. Also unused LoadResult.exists and no read cache noted by developer.",
+          "loc": "src/tests/store-local-state.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:32:03Z",
+      "completed_at": "2026-11-26T10:32:18Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited store-local-state.ts across all 14 areas. State lives in a per-store file under the private storage folder, with prototype-free maps, atomic writes and quarantine of unreadable files. No Critical, High or Medium findings. Three Low/Info observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-local-state.ts",
+          "src/tests/store-local-state.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:32:18Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:33:07Z",
+      "completed_at": "2026-11-26T10:33:24Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed store-local-state.ts. 0 Blocking, 1 Fix-Forward applied (removed unused LoadResult.exists), 1 Documentation-Forward. Clean layering, atomic writes, quarantine discipline, prototype-safe maps. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-local-state.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:33:24Z",
+          "note": "Removed dead LoadResult.exists field and its assignments in store-local-state.ts load(); no behavioral change, tsc clean."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:33:24Z",
+          "note": "[documentation-forward] Manifest (api-surface.md, data-flows.md, constraints.md) does not yet cover StoreLocalState: add the class API, the stores-state/{storeId}.json layout, quarantine behavior (local-state-unreadable / local-state-quarantined) and the no-delete-on-disconnect rule."
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:33:24Z",
+          "note": "QA noted local-state-quarantined reporting with path lacks a named assertion; consider adding later."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:33:50Z",
+      "completed_at": "2026-11-26T10:34:13Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Addressed the documentation-forward item: documented StoreLocalState in api-surface.md (class API, problem codes, write/quarantine/no-delete rules), data-flows.md (stores-state/ in the storage layout plus a note) and constraints.md (new Store Local State section).",
+        "Added store-local-state.ts to the store/ row in src/models/README.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/models/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:34:13Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:34:13Z",
+  "last_updated": "2026-11-26T10:34:13Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T10:30:13Z",
+      "notes": [
+        "Docs (manifest api-surface/data-flows/constraints) not touched in implementation; left for documentation stage. No eslint config exists in repo; tsc clean."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T10:33:24Z",
+      "notes": [
+        "Docs for StoreLocalState are still outstanding (developer deferred to the documentation stage)."
+      ]
+    }
+  ]
+}

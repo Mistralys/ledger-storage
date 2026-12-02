@@ -1,0 +1,210 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Sibling refresh on workspace create, rename and delete",
+  "description": "**Plan Context:** Improve the generated workspace files (README.md / AGENTS.md / CLAUDE.md) so an AI agent entering a workspace gets accurate orientation, directly usable guidance and durable, owner-defined rules.\n\n**Description:** Call `refreshProjectIndexes` best-effort after workspace create, rename and delete in the REST handlers (the GUI path) and in the `WorkspaceOrchestrator` rename/delete methods.\n\n**Scope:**\n- `src/server/routes/workspaces.ts` (POST create L189, rename L303, delete L357, router-local helper)\n- `src/orchestration/workspace-orchestrator.ts` (`renameWorkspace` L261, `deleteWorkspace` L220)\n- `src/server/__tests__/routes/workspaces.test.ts`, `src/tests/workspace-orchestrator.test.ts`\n\n**Deliverables:**\n- Router-local helper (e.g. `refreshSiblingsBestEffort(projectId, triggeringWorkspaceId)`) in its own try/catch, logging a thrown error and each `failed` entry via `logArtifactWarning` with operation `refresh-siblings`.\n- Calls after record creation, after the existing rename artefact block (before `sendJson`) and after the existing delete `removeWorkspace` block (before the 204; only when `workspaceManager.remove` succeeded).\n- Best-effort calls as the last statement of `WorkspaceOrchestrator.renameWorkspace()` and `deleteWorkspace()`, with docblocks noting that the REST routes do not use them and carry their own refresh; existing orchestrator rename ordering preserved.\n- Tests T-16 and T-17.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The GUI's rename/delete go through the REST handlers, which call the managers and choke-point directly; the orchestrator methods have no non-test callers but are hooked so any future caller stays correct.\n\n**Rejected Approaches:** Unifying the two lifecycle paths by routing REST through the orchestrator — changes on-disk semantics (routes rename/delete the record only), outside this milestone.\n\n**Notes:** Depends on WP-007. Project rename already regenerates every workspace and needs no new trigger. Documentation must state both trigger sites in `data-flows.md` and the three route entries in `rest-api.md`. WP-013 also edits `src/server/routes/workspaces.ts` and `src/server/__tests__/routes/workspaces.test.ts`; ordering is for the Sequencer.\n\n**Code Observations:**\n- Rename route calls `workspaceManager.rename` (L332), then `regenerateWorkspace(new)` + `removeWorkspace(old)` in one try/catch (L339-344); no `workspaceMeta` override as the record is already renamed. Delete calls `workspaceManager.remove` (L366), `removeWorkspace` (L375), responds 204. `logArtifactWarning` is router-local (L108). [brief]\n- Neither route calls `WorkspaceOrchestrator.renameWorkspace()`/`deleteWorkspace()`; no non-test callers in `src/`. [brief]\n- Existing route tests: rename L412-500, delete from L506 — templates for the new assertions. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "POST create, PUT rename and DELETE each call `refreshProjectIndexes` once with the project ID after their existing artefact calls; on rename the refreshed project lists the new ID and not the old (T-17).",
+      "met": true
+    },
+    {
+      "criterion": "The refresh runs even when the existing rename/delete artefact block throws.",
+      "met": true
+    },
+    {
+      "criterion": "A thrown refresh error and a non-empty `failed` result are each logged as warnings and leave the 201/200/204 responses and bodies unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "DELETE of an unknown workspace (404) does not call the refresh.",
+      "met": true
+    },
+    {
+      "criterion": "`renameWorkspace` and `deleteWorkspace` call `refreshProjectIndexes` as their last step, other workspaces' sibling tables are updated, and a refresh failure (thrown or in `failed`) does not throw out of the orchestrator (T-16).",
+      "met": true
+    },
+    {
+      "criterion": "The orchestrator rename keeps its ordering (regenerate new ID with `workspaceMeta`, remove old set, rename record) and both orchestrator docblocks state that REST routes do not use them.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:10:08Z",
+      "completed_at": "2026-11-24T17:12:34Z",
+      "duration_ms": 146000,
+      "summary": [
+        "Added best-effort refreshProjectIndexes after workspace create, rename and delete in the REST routes (router-local refreshSiblingsBestEffort helper) and as the last step of WorkspaceOrchestrator.renameWorkspace/deleteWorkspace (private helper). Added T-16 and T-17 tests; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/server/routes/workspaces.ts",
+          "paralizer/src/orchestration/workspace-orchestrator.ts",
+          "paralizer/src/server/__tests__/routes/workspaces.test.ts",
+          "paralizer/src/tests/workspace-orchestrator.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:12:34Z",
+          "note": "Orchestrator helper duplicates the router-local helper's logic (warn per failed entry plus thrown error) rather than sharing it, since the router helper is closure-local; ErrorLogContext has no free-form field so the triggering operation is carried in the message only.",
+          "loc": "src/orchestration/workspace-orchestrator.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:12:34Z",
+          "note": "logArtifactWarning's message text reads 'Failed to update workspace artefacts after ...', slightly off for refresh-siblings entries; a refresh-specific message or a message override parameter would read better. Also the two refresh helpers (route and orchestrator) could be consolidated into one shared function if the lifecycle paths are ever unified.",
+          "loc": "src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:12:34Z",
+          "note": "Sibling-table assertions must match '../ID' rather than a bare ID because generated files embed the workspace root path, which may itself contain workspace IDs.",
+          "loc": "src/tests/workspace-orchestrator.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:12:42Z",
+      "completed_at": "2026-11-24T17:13:18Z",
+      "duration_ms": 36000,
+      "summary": [
+        "tsc builds clean; full suite 1702 pass, 0 fail, 2 skipped. Code inspection confirms refresh calls at create/rename/delete routes and as last step of orchestrator rename/delete, with try/catch isolation, 404 skip, preserved rename ordering and docblocks. T-16 and T-17 tests present and passing."
+      ],
+      "metrics": {
+        "tests_passed": 1702,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:13:18Z",
+          "note": "errorLogManager.append inside the orchestrator helper's catch could itself throw and escape; untested."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:13:26Z",
+      "completed_at": "2026-11-24T17:13:44Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed 2 source files (plus tests). 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS. Refresh is isolated in its own try/catch, runs after existing artefact blocks, skips on 404, orchestrator rename ordering preserved, docblocks note REST routes do not use the methods."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/server/routes/workspaces.ts",
+          "paralizer/src/orchestration/workspace-orchestrator.ts",
+          "paralizer/src/server/__tests__/routes/workspaces.test.ts",
+          "paralizer/src/tests/workspace-orchestrator.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-24T17:13:44Z",
+          "note": "[documentation-forward] data-flows.md must state both refresh trigger sites (REST create/rename/delete handlers and WorkspaceOrchestrator.renameWorkspace/deleteWorkspace), and that REST routes do not use the orchestrator methods."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-24T17:13:44Z",
+          "note": "[documentation-forward] rest-api.md: add the sibling-refresh side effect (best-effort, warnings with Operation 'refresh-siblings', Source 'workspace-index') to the POST create, PUT rename and DELETE workspace route entries."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:13:52Z",
+      "completed_at": "2026-11-24T17:14:19Z",
+      "duration_ms": 27000,
+      "summary": [
+        "WIP version stays at 1.8.0 (minor, backwards-compatible feature); package.json already at 1.8.0. WP-008 changes merged into the existing WIP changelog entry (summary sentence, two Workspaces bullets, one Tests bullet). No migration guide needed. No new files, so context.yaml needs no update; CTX step skipped."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:14:19Z",
+          "note": "Existing v1.8.0 WIP entry kept. Last tag found is 1.5.0 while changelog already lists v1.7.0 as released, so tags lag; version based on the existing WIP heading. Workspace root is not a git repo, so git show at the tag was not used."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:14:19Z",
+          "note": "Changelog curator returned a draft only; the Release Engineer applied it to CHANGELOG.md verbatim."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-24T17:14:27Z",
+      "completed_at": "2026-11-24T17:14:50Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Documented the best-effort sibling refresh: data-flows.md now states both trigger sites (REST handlers and WorkspaceOrchestrator rename/delete) and that REST routes do not use the orchestrator methods; rest-api.md create/rename/delete entries and a new Sibling Refresh paragraph describe the side effect and its warning logging (Source workspace-index, Operation refresh-siblings). Both documentation-forward items addressed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/docs/agents/project-manifest/data-flows.md",
+          "paralizer/docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-24T17:14:46Z",
+          "note": "data-flows.md §5 diagram shows only WorkspaceManager.create(); consider adding the refresh step to the diagram itself, and api-surface.md WorkspaceOrchestrator rename/delete entries could mention the new last-step refresh.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-24T17:14:50Z",
+  "last_updated": "2026-11-24T17:14:50Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-24T17:12:34Z",
+      "notes": [
+        "Docs: state both trigger sites (REST handlers and WorkspaceOrchestrator rename/delete) in data-flows.md and the three route entries in rest-api.md. Warning log entries use Operation 'refresh-siblings', Source 'workspace-index'."
+      ]
+    }
+  ]
+}

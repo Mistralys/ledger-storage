@@ -1,0 +1,234 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Sync orchestrator (repository-info-sync.ts)",
+  "description": "**Plan Context:** This plan adds an opt-in, per-repository workspace info sync that writes a versioned `.workspace/info.json` (Id, Name, Description, informational Url) into a Paralizer-managed main-folder clone, with hash-based direction detection and a GUI status/import/commit-&-push experience; custom files are deferred to Milestone 2.\n\n**Description:** The `RepositoryInfoSyncOrchestrator` class that ties the info-file module and the main-folder module together: synchronous filesystem sync for the choke-point, plus the async settings/refresh/import/commit-&-push/recreate operations, serialized per repository.\n\n**Scope:**\n- `src/orchestration/repository-info-sync.ts` (new)\n\n**Deliverables:**\n- `syncRepository(repositoryId): RepositoryInfoSyncResult` — synchronous, filesystem-only: resolve folder (short-circuit when unavailable), read/hash/evaluate, write the info file only if bytes differ, write `.workspace/README.md` when its bytes differ except in `disabled`/`main-folder-unavailable`/`id-mismatch`/`incoming`/`conflict`, record `LastWrittenHash`/`LastSyncedAt` via `RepositoryManager.recordInfoSyncWrite()`, and record the hash only (no write) on a stale/missing baseline in `in-sync`.\n- `getStatus(repositoryId): Promise<RepositoryInfoSyncStatus>` (no network calls) combining `inspectMainFolder()`, the evaluated state and the derived `HealthReport`.\n- `saveSettings(repositoryId, input): Promise<RepositoryInfoSyncStatus>`: validates `{ enabled, discardPendingChanges? }`; disabling refuses with `PendingChangesError` unless pending changes are discarded, then removes the managed clone; enabling creates the managed clone; persists `{ Enabled: true }` (no hash) or removes `InfoSync` entirely; runs `syncRepository()`.\n- `refresh(repositoryId)`: re-sets `origin` to the current authenticated URL, fetches the default branch with `--filter=blob:none`, fast-forwards when behind and nothing is pending, runs `syncRepository()`.\n- `getImportPreview(repositoryId)` (requires `incoming`/`conflict`, file `ok`, matching `Id`) and `applyImport(repositoryId, fields)`: re-reads/re-validates the file, applies selected fields (`Name`, `Description`) through `RepositoryManager.update()`, writes the merged result and records the hash, writes an audit log entry, never touches `Url`/`CredentialId`/the managed clone.\n- `commitAndPush(repositoryId, { message? })`: refuses (`SyncPreconditionError`) when the folder is unavailable, the remote mismatches, the checkout isn't on the default branch, the state is `incoming`/`conflict`/`invalid-file`/`id-mismatch`/`unsupported-schema`, or nothing is pending; re-sets `origin` and fetches; refuses on incoming info-folder changes, otherwise fast-forwards; stages/commits/pushes scoped to the info folder with the fixed Paralizer identity; re-fetches; writes an audit entry; every surfaced stderr credential-stripped; a 403/permission-denied push gets a write-access hint.\n- `recreateManagedClone(repositoryId, { discardPendingChanges? })` and `removeManagedFolder(repositoryId)` (synchronous, used by the deletion cascade).\n- `RepositoryInfoSyncStatus`, `RepositoryInfoSyncResult`, `RepositoryInfoSyncSettingsInput`, `CommitPushResult`, error classes `SyncPreconditionError`, `PendingChangesError`, `RemoteOperationError`, `buildDefaultInfoCommitMessage(repoId)`.\n- The 11 health issue types listed in the plan's step 8, each with its `fixAction`.\n- Log entries (`Source: 'workspace-info'`) for `sync`, `clone-main-folder`, `refresh`, `import`, `commit-push`, `remove-main-folder`, with `import`/`commit-push` as `audit`, sync failures and the filter fallback as `warning`.\n- A private per-repository async mutex (`Map<repoId, Promise>`, `withRepositoryLock`) serializing `saveSettings`/`refresh`/`applyImport`/`commitAndPush`/`recreateManagedClone`.\n\n**Estimated Complexity:** High\n\n**Rationale:** Keeping `syncRepository()` synchronous and filesystem-only lets it run inside the existing synchronous artefact choke-point without making every regenerate caller async; every operation that genuinely needs git sits behind its own explicit async method. Treating \"no baseline + differs\" as `conflict` lets the user choose per field on first enable instead of silently overwriting a colleague's data. Clearing `LastWrittenHash` on enable/disable/recreate prevents a stale baseline from misclassifying direction.\n\n**Rejected Approaches:** Making all `regenerateWorkspace/Project/ForRepository` methods async was rejected — it would touch roughly 15 call sites for no benefit, since writing a file needs no git. Running sync only from the mutation paths plus Refresh and a startup sweep was rejected — narrower, but needs its own startup sweep and CLI hook to recreate a deleted file, and most choke-point calls are already cheap no-ops via write-only-if-changed. Observer hooks on `RepositoryManager` mutators were rejected — they contradict the stateless-manager pattern. Scanning each containing project's STABLE clone while sync is disabled, to hint at an existing upstream file, was rejected — it adds a second reader of user-owned clones and duplicates the enable-time import path (Deferred Item 8).\n\n**Notes:** Depends on WP-001, WP-002, WP-003, WP-004, WP-005 and WP-006 — it is the integration point for all of them. This is the largest module in the plan (every method in Approach §3–§4 plus 11 health issue types and a mutex); its signatures are already fully specified in the plan's Approach section, which keeps the implementation mechanical rather than exploratory, and it stays a single WP because its methods share the per-repository mutex and the same decision-table state, so splitting it would separate interdependent, file-coupled logic. Required by WP-008 (choke-point/cascade/composition) and WP-009 (REST routes).",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The decision table from WP-005 is honored end-to-end: a local edit is written silently; an incoming change yields `incoming` with an `info-sync-import-available` issue and no write; both changed yields `conflict` and no write; a no-baseline-differs file is `conflict`.",
+      "met": true
+    },
+    {
+      "criterion": "A repository without `.workspace/info.json` raises no health issue; enabling creates it on first sync; a file deleted upstream after an earlier sync is recreated silently; both show as pending changes.",
+      "met": true
+    },
+    {
+      "criterion": "Import is only allowed when `Id` matches; the preview lists only differing fields; a request naming `Url` is rejected before it reaches this layer's apply path; an empty selection keeps all local values, rewrites the file, resolves the state to `in-sync`, and is accepted.",
+      "met": true
+    },
+    {
+      "criterion": "Commit & Push commits only info-folder paths, refuses off the default branch, refuses when upstream changed the info folder, fast-forwards otherwise, pushes `HEAD` to the default branch, and writes an audit entry.",
+      "met": true
+    },
+    {
+      "criterion": "Every clone/fetch/push/commit error that reaches a caller is credential-stripped; a permission-denied push includes the write-access hint; commits use the fixed Paralizer identity with no global git identity configured.",
+      "met": true
+    },
+    {
+      "criterion": "Disabling with pending changes returns `PendingChangesError` unless discarded; disabling clears `LastWrittenHash`; recreating the clone refuses with pending changes unless discarded, and clears `LastWrittenHash`.",
+      "met": true
+    },
+    {
+      "criterion": "Two concurrent git-backed operations on the same repository are serialized (no `index.lock` races).",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/repository-info-sync.test.ts` (new, against real git fixtures) covers AC-02b, AC-03, AC-07, AC-07b, AC-10, AC-11, AC-13, AC-14, AC-17b.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:40:44Z",
+      "completed_at": "2026-11-20T15:57:08Z",
+      "duration_ms": 984000,
+      "summary": [
+        "Implemented RepositoryInfoSyncOrchestrator in src/orchestration/repository-info-sync.ts, tying together the previously built repository-info.ts (pure decision-table module) and repository-main-folder.ts (git-backed managed clone) into the full public API: synchronous syncRepository() for the artefact choke-point, plus async getStatus/saveSettings/refresh/getImportPreview/applyImport/commitAndPush/recreateManagedClone/removeManagedFolder, all git-backed mutators serialized per repository via a private async mutex."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1320,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:57:08Z",
+          "note": "Health issue types in getStatus()'s report remap deriveMainFolderIssues()'s generic type strings (main-folder-missing/main-folder-not-git/main-folder-remote-mismatch/main-folder-wrong-branch) onto this module's own info-sync-* vocabulary, rather than duplicating the underlying exists/isGitRepository/remoteMatches/branch checks a second time. Keeps repository-main-folder.ts's checks as the single source of truth for those conditions.",
+          "loc": "src/orchestration/repository-info-sync.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:57:08Z",
+          "note": "git-remote.ts's changedPathsBetween() (built in a prior WP) has no pathspec parameter, unlike the plan's step-3 spec. commitAndPush() calls the 3-arg version and filters the returned paths client-side for the \".workspace/\" prefix to detect an upstream change to the info folder, rather than modifying the already-completed git-remote.ts module.",
+          "loc": "src/orchestration/repository-info-sync.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:57:08Z",
+          "note": "withRepositoryLock() chains `prior.then(fn, fn)` so a serialized operation always runs after the prior one settles regardless of its outcome, and stores a side bookkeeping promise (that never rejects) as the map's next \"prior\" value so unhandled-rejection noise never leaks from the lock map itself; the map entry is deleted once nothing is queued behind it to avoid unbounded growth over a long server lifetime.",
+          "loc": "src/orchestration/repository-info-sync.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:57:08Z",
+          "note": "No further observations — the implementation is clean and consistent with the surrounding orchestration modules (remote-auth.ts, repository-main-folder.ts, repository-info.ts) it composes."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:57:20Z",
+      "completed_at": "2026-11-20T15:58:57Z",
+      "duration_ms": 97000,
+      "summary": [
+        "Full Verification Stack executed. Build (`tsc --noEmit`) is clean. Full suite (`npm test`) passes 1320/1320 with no regressions. All 8 acceptance criteria verified: the dedicated src/tests/repository-info-sync.test.ts (26/26 passing) covers the decision table (local-edit/incoming/conflict/no-baseline-differs), file-absence/first-sync/recreate-after-upstream-delete, import preview+apply (Id matching, field diff, Url/CredentialId untouched, empty-selection accepted), commit & push (info-folder-scoped commit, wrong-branch refusal, nothing-pending refusal, upstream-info-folder-change refusal, audit entry), disable/recreate pending-changes handling with LastWrittenHash clearing, and concurrent commitAndPush serialization via withRepositoryLock. Commit identity (`-c user.name=`/`-c user.email=`, no global config touched) and credential-stripping/permission-denied-hint plumbing verified by code inspection plus existing git-commit.test.ts/git-remote.test.ts coverage of the underlying primitives."
+      ],
+      "metrics": {
+        "tests_passed": 1320,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:58:57Z",
+          "note": "Permission-denied push hint and credential-stripping (AC-05) are verified by code inspection and existing primitive tests rather than a dedicated repository-info-sync integration test simulating a real 403, since that needs a live remote."
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:58:57Z",
+          "note": "withRepositoryLock concurrency is only tested for two commitAndPush() calls; cross-method concurrency (e.g. refresh() racing applyImport()) and the mid-lock re-evaluation race guard in applyImport() are not directly exercised by a test, though the implementation does not special-case method identity so risk is low."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:59:10Z",
+      "completed_at": "2026-11-20T16:01:53Z",
+      "duration_ms": 163000,
+      "summary": [
+        "Audited src/orchestration/repository-info-sync.ts (new) and its test file across all 14 audit areas, with surrounding reachability context from repository-info.ts, repository-main-folder.ts, git-remote.ts, git-commit.ts, remote-auth.ts and git-credentials.ts (already security-audited in prior WPs 002/003/005/006 — not re-litigated except where this WP newly establishes reachability). No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:01:53Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Verified: repo IDs are kebab-case validated at creation (no path-traversal via resolveMainFolderPath); all git ref/branch arguments go through isValidRefName(); commit identity uses hardcoded INFO_COMMIT_AUTHOR_NAME/EMAIL constants, never user input (consistent with prior git-commit-identity-trust-boundary finding — still safe); every surfaced git error is credential-stripped via stripEmbeddedCredentials(); commitPaths()/stagePaths() scope all git add/commit operations to the .workspace/ pathspec after a literal '--' separator; no new runtime dependencies introduced (package.json unchanged); import flow only mutates Name/Description through RepositoryManager.update(), which enforces MAX_REPOSITORY_DESCRIPTION_LENGTH, and never touches Url/CredentialId. Three Low-severity hardening opportunities were filed as non-blocking observations (optional audit-log dependency silently drops audit entries; commit message has no length cap at this layer; untrusted JSON __proto__-named keys are silently swallowed by bracket-notation key copying — confined to a transient object, not exploitable)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:02:21Z",
+      "completed_at": "2026-11-20T16:03:40Z",
+      "duration_ms": 79000,
+      "summary": [
+        "Reviewed src/orchestration/repository-info-sync.ts and src/tests/repository-info-sync.test.ts. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Build (tsc --noEmit) clean; full suite re-run, 1320/1320 passing. Implementation precisely matches the plan's fully-specified Approach section: the decision table from repository-info.ts is honored end-to-end by syncRepository()/getStatus()/getImportPreview()/applyImport()/commitAndPush(); the README write-skip states (disabled/main-folder-unavailable/id-mismatch/incoming/conflict) exactly match the carried-forward handoff note; import never touches Url/CredentialId; commit & push is correctly scoped to the info-folder pathspec with the fixed Paralizer identity, credential-stripped errors, and a permission-denied hint; withRepositoryLock correctly serializes all five git-backed mutators per repository with no unbounded map growth. No logic bugs, architectural concerns, or maintainability issues found."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:03:40Z",
+          "note": "No Blocking, Fix-Forward, or Documentation-Forward findings — the orchestrator's error handling, health-issue remapping, and decision-table consumption are all faithful to the plan and to the underlying repository-info.ts/repository-main-folder.ts modules it composes."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:04:01Z",
+      "completed_at": "2026-11-20T16:06:44Z",
+      "duration_ms": 163000,
+      "summary": [
+        "Documented the new RepositoryInfoSyncOrchestrator (src/orchestration/repository-info-sync.ts). No code-review documentation-forward items were raised for this WP. Added a full \"Repository Info Sync Orchestrator\" section to api-surface.md covering the public class, its result/status/settings/error types, buildDefaultInfoCommitMessage(), and per-method behavior notes (mutex, saveSettings, import, commit & push, recreate/remove, health report derivation); resolved three stale forward-references in the repository-info.ts and repository-main-folder.ts sections that previously said \"a future sync orchestrator\" / \"a later WP\" to instead point at this now-implemented module. Added the module to src/orchestration/README.md's Files table. Updated a stale gap note in constraints.md's Known Input Validation Gaps section that forward-referenced this WP for managed-clone create/remove audit logging, replacing it with an accurate description of the info/warning-severity logging the orchestrator actually emits (and noting it is not audit-severity like the unlink-repository entries). Delegated to the ctx-architect sub-agent to regenerate CTX documentation (.context/modules/orchestration/architecture-core.md and overview.md) since this is a CTX-enabled project; no context.yaml/module-context.yaml edits were needed as the existing orchestration module config already picks up new .ts files via its filePattern. No REST routes or GUI wiring exist yet for this orchestrator (land in later WPs WP-008/WP-009), so rest-api.md, gui-frontend.md, and data-flows.md had no applicable gaps in this pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/modules/orchestration/overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-20T16:05:02Z",
+          "note": "api-surface.md had three forward-references to repository-info-sync.ts as \"a future sync orchestrator\" / \"a later WP\" (in the repository-info.ts and repository-main-folder.ts sections). Added a full Repository Info Sync Orchestrator section documenting the public class/interface surface and resolved those forward-references to point at it.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:05:10Z",
+          "note": "Added repository-info-sync.ts to the orchestration layer's module table in src/orchestration/README.md so the file index stays complete alongside its two already-listed sibling modules (repository-info.ts, repository-main-folder.ts).",
+          "loc": "src/orchestration/README.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-20T16:05:31Z",
+          "note": "constraints.md's Known Input Validation Gaps section said managed-clone create/remove logging \"is intended to be added at the sync-orchestrator level (a later WP)\" — that WP is this one. Updated the note to describe the actual logging RepositoryInfoSyncOrchestrator now emits (info/warning severity, not audit severity like the unlink-repository entries), so the gap note reflects current code rather than a stale forward-reference.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T16:06:44Z",
+  "last_updated": "2026-11-20T16:06:44Z"
+}

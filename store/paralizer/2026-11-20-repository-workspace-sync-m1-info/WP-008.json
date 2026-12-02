@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Choke-point integration, deletion cascade and composition wiring",
+  "description": "**Plan Context:** This plan adds an opt-in, per-repository workspace info sync that writes a versioned `.workspace/info.json` (Id, Name, Description, informational Url) into a Paralizer-managed main-folder clone, with hash-based direction detection and a GUI status/import/commit-&-push experience; custom files are deferred to Milestone 2.\n\n**Description:** Wires the sync orchestrator into the existing artefact regeneration choke-point, the repository deletion cascade, and the two composition roots that hand-construct `WorkspaceArtifactsOrchestrator`.\n\n**Scope:**\n- `src/orchestration/workspace-artifacts.ts`\n- `src/orchestration/repository-orchestrator.ts` (deletion cascade only)\n- `src/server/index.ts`\n- `src/cli/custom-files.ts`\n\n**Deliverables:**\n- `WorkspaceArtifactsOrchestrator` gains an optional 4th constructor param `repositoryInfoSync?: RepositoryInfoSyncOrchestrator` and optional 5th `errorLogManager?: ErrorLogManager`.\n- `regenerateWorkspace()` calls `syncRepository()` for each resolved repository; `regenerateForRepository()` calls `syncRepository(repositoryId)` once up front, independent of project membership; both go through a private `safeSync(repoId)` that catches and logs (`Severity: 'warning'`, `Source: 'workspace-info'`, `Operation: 'sync'`), so a sync failure never breaks regeneration.\n- Updated class docblock stating the info file is a repository-level artefact, not a per-workspace one.\n- `RepositoryOrchestrator` gains an optional `repositoryInfoSync` constructor param; `deleteRepositoryGlobally()` calls `removeManagedFolder()` after `repositoryManager.remove()` succeeds, inside try/catch logging a warning on failure; the `delete-repository-global` audit message appends \"managed main folder removed\" when applicable.\n- `src/server/index.ts` constructs `RepositoryInfoSyncOrchestrator(config.appConfig, repoManager, errorLogManager)` before `WorkspaceArtifactsOrchestrator`, injects it (and `errorLogManager`) into the artefact orchestrator and into `RepositoryOrchestrator`.\n- `src/cli/custom-files.ts`'s deps builder (L144–L146) constructs it and injects it into `WorkspaceArtifactsOrchestrator` (5th parameter omitted, no error log manager in the CLI).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The choke-point is kept as the trigger (rather than a narrower set of mutation-path hooks) because it gives silent recreation of a deleted file on any regeneration, coverage of the custom-files CLI, and a single, already-established entry point for free; write-only-if-changed keeps the resulting redundant calls to one small read and a hash.\n\n**Rejected Approaches:** A shared composition-root factory covering both `src/server/index.ts` and `src/cli/custom-files.ts` was rejected as out of this plan's blast radius — it would also have to cover the menu CLI and the server's other orchestrators; two explicit wiring sites plus a test are enough.\n\n**Notes:** Depends on WP-007 (the orchestrator being wired in). `src/tests/workspace-artifacts-chokepoint.test.ts` guards only `workspace-index.js`/`vscode-workspace.js` writer imports and does not cover the new `repository-info.ts` writer [brief] — this WP does not need to extend that guard, since `repository-info.ts` is reached only through `repository-info-sync.ts`, not imported directly by routes. `src/server/index.ts` is also edited by WP-009 (route registration only, after this WP's composition wiring); the two edits are disjoint sections of the same file. `repository-orchestrator.ts`'s deletion-cascade edit here is disjoint from WP-002's credential-resolve migration in the same file.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`regenerateWorkspace()`, `regenerateProject()` and `regenerateForRepository()` each trigger a sync call, including for a repository that is in no project.",
+      "met": true
+    },
+    {
+      "criterion": "A throwing sync is logged as a warning and never propagates out of a regenerate call; the constructor still works when the sync dependency is omitted.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteRepositoryGlobally()` removes the managed clone after the repository record is removed; a removal failure is logged, not thrown.",
+      "met": true
+    },
+    {
+      "criterion": "The CLI's `WorkspaceArtifactsOrchestrator` is constructed with the sync orchestrator, so `paralizer custom-files` regeneration also syncs info files.",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/workspace-artifacts.test.ts` (extended), `src/tests/repository-orchestrator.test.ts` (extended) and `src/tests/cli-custom-files.test.ts` (extended) cover AC-05, AC-13 (deletion-cascade portion), AC-18.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:06:55Z",
+      "completed_at": "2026-11-20T16:14:12Z",
+      "duration_ms": 437000,
+      "summary": [
+        "Wired RepositoryInfoSyncOrchestrator into the artefact regeneration choke-point, the repository deletion cascade, and the two composition roots (server and custom-files CLI); added regression and acceptance-criteria tests for all three sites."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-artifacts.ts",
+          "src/orchestration/repository-orchestrator.ts",
+          "src/server/index.ts",
+          "src/cli/custom-files.ts",
+          "src/tests/workspace-artifacts.test.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/tests/cli-custom-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1330,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:14:12Z",
+          "note": "workspace-artifacts.ts: safeSync() is private and swallows all sync errors via errorLogManager.append(Severity: warning, Source: workspace-info, Operation: sync). regenerateForRepository() calls safeSync() once up front (covers repos in no project) and then delegates to regenerateProject()->regenerateWorkspace(), which calls safeSync() again per matching project — redundant for repos that do have projects, but syncRepository() is documented as cheap when nothing changed (one read + hash), so this was accepted rather than adding a dedup guard.",
+          "loc": "src/orchestration/workspace-artifacts.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:14:12Z",
+          "note": "repository-orchestrator.ts: added repositoryInfoSync as a 6th constructor param, after errorLogManager, rather than inserting it earlier — keeps every existing positional call site (tests, CLI) compiling unchanged since both new params are optional and trailing.",
+          "loc": "src/orchestration/repository-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:14:12Z",
+          "note": "workspace-artifacts.test.ts: added makeFakeSync() helper casting a plain object through unknown to RepositoryInfoSyncOrchestrator — required because the real class carries a private locks field that makes it nominally typed, so a structural fake cannot satisfy it directly. If more tests need this pattern it may be worth hoisting a lightweight public interface that WorkspaceArtifactsOrchestrator depends on instead of the full class, but that is a wider interface-segregation change out of this WP's scope.",
+          "loc": "src/tests/workspace-artifacts.test.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:14:12Z",
+          "note": "cli-custom-files.test.ts: the AC-18 test exercises createDefaultCustomFilesDeps() end-to-end (real loadConfig() via PARALIZER_CONFIG_PATH, a real git origin, a real RepositoryInfoSyncOrchestrator.saveSettings() clone) rather than stubbing, since the AC's claim is specifically about the CLI's own composition root wiring the sync orchestrator in. This makes the test slower (~100ms, one real git clone) than the rest of the suite, accepted as proportionate to what the AC claims.",
+          "loc": "src/tests/cli-custom-files.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:14:12Z",
+          "note": "No further observations beyond those recorded above — the touched files (workspace-artifacts.ts, repository-orchestrator.ts, server/index.ts, cli/custom-files.ts) are otherwise clean and consistent with existing conventions."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:14:23Z",
+      "completed_at": "2026-11-20T16:15:41Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Verified WP-008's choke-point integration, deletion cascade, and composition wiring. tsc --noEmit is clean; all 5 acceptance criteria confirmed by direct code read and existing/new targeted tests (safeSync() wiring in regenerateWorkspace/regenerateProject/regenerateForRepository, warning-only error handling, constructor working without the sync dependency, deleteRepositoryGlobally()'s post-removal removeManagedFolder() call with warning-on-failure, and the CLI's createDefaultCustomFilesDeps() composition wiring verified end-to-end with a real git clone); full regression suite passes 1330/1330 with 0 failures; two edge cases inspected (no-managed-folder-ever-created deletion is a safe no-op, and the accepted redundant-sync-call behavior for repos with projects) with no defects found."
+      ],
+      "metrics": {
+        "tests_passed": 1330,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:15:41Z",
+          "note": "No functional defects found. Minor observations already captured incrementally via ledger_add_observation: (1) redundant syncRepository() calls within a single regenerateForRepository() invocation for repos with projects — accepted by design; (2) deletion of a managed folder that never existed is a safe no-op with no spurious warning logged."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:16:09Z",
+      "completed_at": "2026-11-20T16:17:05Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Reviewed src/orchestration/workspace-artifacts.ts, src/orchestration/repository-orchestrator.ts (deletion cascade only), src/server/index.ts, src/cli/custom-files.ts, and their extended test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS. Build (tsc --noEmit) clean; full suite passes 1330/1330. The wiring exactly matches the plan: safeSync() correctly swallows and logs sync failures without ever propagating them out of regenerateWorkspace()/regenerateForRepository(); regenerateForRepository() syncs orphaned (no-project) repositories via the up-front call; deleteRepositoryGlobally() calls removeManagedFolder() strictly after the repository record is removed, logging (not throwing) on failure, and only appends the \"Managed main folder removed\" note to the audit message on success; both composition roots (server and CLI) construct and inject RepositoryInfoSyncOrchestrator correctly, with the CLI correctly omitting the error-log manager per spec. Constructor parameter ordering (trailing optional params) keeps every existing positional call site compiling. No logic bugs or maintainability concerns found."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/workspace-artifacts.ts",
+          "src/orchestration/repository-orchestrator.ts",
+          "src/server/index.ts",
+          "src/cli/custom-files.ts",
+          "src/tests/workspace-artifacts.test.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/tests/cli-custom-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:17:05Z",
+          "note": "No Blocking, Fix-Forward, or Documentation-Forward findings. The implementation comment flagging makeFakeSync()'s unknown-cast workaround (needed because RepositoryInfoSyncOrchestrator is nominally typed via a private field) is a reasonable test-only accommodation, not a production code smell."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:17:25Z",
+      "completed_at": "2026-11-20T16:19:36Z",
+      "duration_ms": 131000,
+      "summary": [
+        "Synced project-manifest docs with WP-008's choke-point/deletion-cascade/composition wiring. Updated api-surface.md's WorkspaceArtifactsOrchestrator and RepositoryOrchestrator constructor signatures to include the new repositoryInfoSync/errorLogManager params, added behavioral notes for safeSync()'s warning-only error handling, the CLI's createDefaultCustomFilesDeps() wiring, and deleteRepositoryGlobally()'s managed-folder cleanup; removed a now-resolved 'a later WP' forward reference. Rewrote data-flows.md's Global Repository Deletion Cascade diagram and its Completion boundaries paragraph to include the new removeManagedFolder() step and its conditional audit-message suffix. Re-ran `ctx generate` to refresh the CTX-generated .context/ snapshots (mechanical source dumps, no manual editing needed). No code-review documentation-forward items were present to address (0 Blocking/Fix-Forward/Documentation-Forward in the code-review pipeline)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          ".context/modules/config/architecture-core.md",
+          ".context/modules/git/architecture-core.md",
+          ".context/modules/git/overview.md",
+          ".context/modules/gui/architecture-components.md",
+          ".context/modules/gui/architecture-core.md",
+          ".context/modules/gui/architecture-views.md",
+          ".context/modules/gui/file-structure.md",
+          ".context/modules/models/architecture-core.md",
+          ".context/modules/models/file-structure.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/modules/orchestration/overview.md",
+          ".context/modules/server/architecture-core.md",
+          ".context/modules/server/architecture-routes.md",
+          ".context/project-folder-structure.md",
+          ".context/project-manifest.md",
+          ".context/project-overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-11-20T16:18:45Z",
+          "note": "docs/agents/project-manifest/api-surface.md had three stale spots for this WP's scope: WorkspaceArtifactsOrchestrator's and RepositoryOrchestrator's constructor signatures were missing the new repositoryInfoSync/errorLogManager params, and a 'used by ... (a later WP)' phrase for removeManagedFolder() was still future-tense. Updated all three plus added behavioral notes for safeSync()'s warning-only error handling and the CLI's createDefaultCustomFilesDeps() wiring.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-stale",
+          "priority": "high",
+          "timestamp": "2026-11-20T16:18:49Z",
+          "note": "data-flows.md's '15. Global Repository Deletion Cascade' ASCII diagram was fully stale with respect to this WP: it ended at repositoryManager.remove() -> delete-repository-global audit entry with no mention of the new managed-folder removal step in between. Likely to mislead a reader tracing the cascade order. Inserted the removeManagedFolder() try/catch step between repositoryManager.remove() and the summary audit append, and extended the Completion boundaries paragraph to describe the warning-on-failure behavior and the conditional 'Managed main folder removed.' message suffix.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T16:19:36Z",
+  "last_updated": "2026-11-20T16:19:36Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T16:14:12Z",
+      "notes": [
+        "WP-008 wired the sync orchestrator at every call site named in scope. Full test suite (1330 tests) passes, tsc --noEmit is clean. Note for QA/Reviewer: src/server/index.ts is also edited by WP-009 (route registration) in a disjoint section of the same file — expect that diff to layer on top of this one, not conflict with it."
+      ]
+    }
+  ]
+}

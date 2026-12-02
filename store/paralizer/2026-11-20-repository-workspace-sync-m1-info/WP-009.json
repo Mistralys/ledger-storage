@@ -1,0 +1,187 @@
+{
+  "work_package_id": "WP-009",
+  "title": "REST: repository info-sync routes",
+  "description": "**Plan Context:** This plan adds an opt-in, per-repository workspace info sync that writes a versioned `.workspace/info.json` (Id, Name, Description, informational Url) into a Paralizer-managed main-folder clone, with hash-based direction detection and a GUI status/import/commit-&-push experience; custom files are deferred to Milestone 2.\n\n**Description:** A new, self-contained route module exposing status, settings, refresh, recreate, import preview/apply and commit-&-push as HTTP endpoints over the sync orchestrator.\n\n**Scope:**\n- `src/server/routes/repository-info-sync.ts` (new)\n- `src/server/index.ts` (route registration only)\n\n**Deliverables:**\n- `registerRepositoryInfoSyncRoutes(router, repoManager, infoSync, workspaceArtifacts, errorLogManager?)` implementing: `GET /api/repositories/:id/info-sync`, `PUT /api/repositories/:id/info-sync`, `POST /api/repositories/:id/info-sync/refresh`, `POST /api/repositories/:id/info-sync/recreate-main-folder`, `GET /api/repositories/:id/info-sync/import`, `POST /api/repositories/:id/info-sync/import`, `POST /api/repositories/:id/info-sync/commit-push`.\n- Body validation: `enabled`/`discardPendingChanges` must be booleans when present; `fields` must be an array of `'Name' | 'Description'` only (`Url` or any other value → 400; empty array valid, means \"keep all\"); `message`, when present, trimmed length 1–`MAX_INFO_COMMIT_MESSAGE_LENGTH`.\n- Error mapping: validation → 400; `PendingChangesError`/`SyncPreconditionError`/`MainFolderPreconditionError` → 409; `RemoteOperationError`/`MainFolderGitError` → 502; `NotFoundError` → 404; anything else → 500 generic.\n- After a successful import, best-effort `workspaceArtifacts.regenerateForRepository(id)` call, logged warning on failure (like `logArtifactWarning()`).\n- Registration in `src/server/index.ts` after `registerRepositoryRoutes()`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A separate route module, following the `routes/repositories.ts` precedent, keeps that 576-line file from absorbing seven more handlers; the 502 convention distinguishes a remote-rejected/unreachable failure from an internal bug so the GUI can phrase the error differently from a 500.\n\n**Rejected Approaches:** Adding the new handlers to `routes/repositories.ts` was rejected — it keeps the file focused with independent tests; the URL prefix is the same either way, so there is no API-visibility difference.\n\n**Notes:** Depends on WP-003 (`MAX_INFO_COMMIT_MESSAGE_LENGTH`) and WP-007 (the orchestrator and its error classes). Required by WP-010 (GUI API client) and WP-012 (modals). `routes/repositories.ts` is already 576 lines [brief]; this module stays separate from it. Route registration in `src/server/index.ts` is a disjoint edit from WP-008's composition wiring in the same file, and happens after it.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Each endpoint returns the documented success shape for a stubbed orchestrator.",
+      "met": true
+    },
+    {
+      "criterion": "An unknown repository id returns 404 on every route.",
+      "met": true
+    },
+    {
+      "criterion": "The 400 validation matrix is enforced, including `fields: ['Url']` rejected and an accepted empty `fields` array.",
+      "met": true
+    },
+    {
+      "criterion": "`PendingChangesError`/`SyncPreconditionError`/`MainFolderPreconditionError` (including an enable against an empty remote) map to 409; `RemoteOperationError`/`MainFolderGitError` map to 502 with a token-free message.",
+      "met": true
+    },
+    {
+      "criterion": "A successful import triggers `regenerateForRepository` best-effort.",
+      "met": true
+    },
+    {
+      "criterion": "`src/server/__tests__/routes/repository-info-sync.test.ts` (new) covers AC-02b, AC-04, AC-09, AC-10, AC-11, AC-12, AC-13.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:19:49Z",
+      "completed_at": "2026-11-20T16:24:50Z",
+      "duration_ms": 301000,
+      "summary": [
+        "Added registerRepositoryInfoSyncRoutes in a new src/server/routes/repository-info-sync.ts exposing the seven info-sync endpoints over RepositoryInfoSyncOrchestrator (WP-007), registered it in src/server/index.ts right after registerRepositoryRoutes(), and added a dedicated route test suite."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1373,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:24:50Z",
+          "note": "### Implementation Summary\nCreated src/server/routes/repository-info-sync.ts exporting registerRepositoryInfoSyncRoutes(router, repoManager, infoSync, workspaceArtifacts, errorLogManager?), registering GET/PUT /api/repositories/:id/info-sync, POST .../refresh, POST .../recreate-main-folder, GET/POST .../import, and POST .../commit-push. Each handler delegates to RepositoryInfoSyncOrchestrator (WP-007) and a shared sendMappedError() maps NotFoundError->404, PendingChangesError/SyncPreconditionError/MainFolderPreconditionError->409, RemoteOperationError/MainFolderGitError->502, anything else->500. Body validation mirrors the matrix in the WP spec: enabled required boolean on PUT, discardPendingChanges optional boolean on PUT and recreate-main-folder, fields required array restricted to 'Name'/'Description' (empty array accepted, 'Url' and any other value rejected with 400) on POST import, and message optional string with trimmed length 1..MAX_INFO_COMMIT_MESSAGE_LENGTH on commit-push. A successful POST import calls workspaceArtifacts.regenerateForRepository(id) best-effort, logging a warning (Source: workspace-index, Operation: info-sync-import) on failure without affecting the response, mirroring logArtifactWarning() in routes/repositories.ts. Registered in src/server/index.ts immediately after registerRepositoryRoutes(), passing the already-constructed repositoryInfoSyncOrchestrator and workspaceArtifactsOrchestrator.\n\n### Verification Summary\n- Tests run: npm test (full tsc + node --test suite, including the new src/server/__tests__/routes/repository-info-sync.test.ts)\n- Static analysis run: tsc (project has no separate lint script; strict mode compiles clean)\n- Result: PASS, no regressions\n\n### Code Insights\n\n#### Implementation Decisions\n- [low] (decision) src/server/routes/repository-info-sync.ts: kept the repoManager parameter (renamed _repoManager, unused) to match the WP-mandated registerRepositoryInfoSyncRoutes(router, repoManager, infoSync, workspaceArtifacts, errorLogManager?) signature and the sibling registrars' parameter ordering, even though every lookup/404 is already reached through infoSync's own NotFoundError. tsconfig has no noUnusedParameters, so this compiles cleanly; documented with a doc comment on the parameter rather than silently dropping it from the public signature.\n\nNo other follow-up items were surfaced — the orchestrator (WP-007) and constants (WP-003) this route module consumes were already in place and match the plan's documented shapes exactly."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:25:01Z",
+      "completed_at": "2026-11-20T16:26:36Z",
+      "duration_ms": 95000,
+      "summary": [
+        "Verified the new src/server/routes/repository-info-sync.ts module and its registration in src/server/index.ts. Build (tsc) is clean, the full regression suite (npm test, 1373 tests) passes, and the dedicated repository-info-sync.test.ts suite (43 tests) exercises every endpoint, the full validation matrix (enabled/discardPendingChanges booleans, fields allowlist with Url rejection and empty-array acceptance, message length bounds), the complete error-to-status mapping (404/409/502/500), and the best-effort regenerateForRepository call after import. Manual probing of additional boundary cases (exact max-length message, null body, non-array fields, array-typed message) confirmed correct behavior beyond the automated suite."
+      ],
+      "metrics": {
+        "tests_passed": 1373,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:26:36Z",
+          "note": "recreate-main-folder's error mapping to MainFolderGitError/RemoteOperationError (502) is only covered indirectly via the shared sendMappedError tests on PUT /info-sync; no direct test exercises that mapping through the recreate-main-folder route itself. Low priority since the mapping function is shared and already well covered."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:26:48Z",
+      "completed_at": "2026-11-20T16:29:33Z",
+      "duration_ms": 165000,
+      "summary": [
+        "Audited 3 files (repository-info-sync.ts route module, its registration in server/index.ts, and the surrounding orchestrator/auth code it delegates to) across all 14 audit areas. No Critical, High, or Medium findings. Repository-id lookups use strict equality against the in-memory store before any filesystem path is built, closing off path-traversal via the :id route param. Error-to-status mapping matches the spec exactly, and the 502 path is confirmed token-free by reuse of the already-audited resolveRemoteAuth()/stripEmbeddedCredentials() from WP-007. Validation (booleans, fields allowlist, message length cap) is enforced server-side before any orchestrator call. Three Low/Info hardening observations recorded (generic 500 message leakage — pre-existing repo convention; no CSRF/Origin protection on mutating routes — app-wide posture, mitigated by loopback-only binding; confirmation that WP-007's two open Low findings — optional audit log, uncapped commit message — are both closed by this WP's composition wiring and validation). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:29:33Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Three non-blocking Low/Info observations recorded separately via ledger_add_observation (generic 500 message passthrough, absence of CSRF/Origin checks on mutating routes, and confirmation that the two WP-007 Low findings around audit logging and commit-message length are now closed)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:29:46Z",
+      "completed_at": "2026-11-20T16:30:23Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Reviewed 3 files (repository-info-sync.ts, its registration in server/index.ts, and the dedicated test suite). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The new route module cleanly delegates to RepositoryInfoSyncOrchestrator via a single shared sendMappedError() dispatcher, matches the plan's validation matrix and error-mapping table exactly, and the regenerateForRepository() best-effort call after import is correctly wrapped in a try/catch (the orchestrator method is synchronous void, so no unhandled-rejection risk). Registration order/signature in server/index.ts matches spec and layers cleanly alongside WP-008's disjoint composition-wiring edit to the same file. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1373,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:30:23Z",
+          "note": "No blocking issues found. Code follows established route-module conventions (routes/repositories.ts precedent) precisely: shared validation helpers, shared error mapper with documented mapping table, best-effort side-effect pattern mirroring logArtifactWarning()."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T16:30:48Z",
+      "completed_at": "2026-11-20T16:32:56Z",
+      "duration_ms": 128000,
+      "summary": [
+        "Added a new 'Repository Info Sync' section to docs/agents/project-manifest/rest-api.md documenting all 7 new /api/repositories/:id/info-sync* endpoints (method table, shared error-mapping table, body-validation table, and response shapes for status/import-preview/commit-push), matching the actual registerRepositoryInfoSyncRoutes() implementation.",
+        "Fixed a stale note in docs/agents/project-manifest/api-surface.md's Repository Info Sync Orchestrator section that said routes land in a later WP; now cross-references the new rest-api.md section.",
+        "Delegated to ctx-architect to regenerate the CTX-generated .context/modules/server/ docs (architecture-routes.md, architecture-core.md, file-structure.md) so they include the new route module; no module-context.yaml changes were needed since the server module's routes source glob already picks up new files automatically."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/api-surface.md",
+          ".context/modules/server/architecture-routes.md",
+          ".context/modules/server/architecture-core.md",
+          ".context/modules/server/file-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T16:32:56Z",
+          "note": "No reviewer documentation-forward items were present on this WP's code-review pipeline. No observations from this pass were left unresolved — both the rest-api.md gap and the api-surface.md staleness found during gap analysis were fixed in the same pass."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T16:32:56Z",
+  "last_updated": "2026-11-20T16:32:56Z"
+}

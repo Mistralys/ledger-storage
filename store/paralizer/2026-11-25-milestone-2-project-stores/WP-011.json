@@ -1,0 +1,240 @@
+{
+  "work_package_id": "WP-011",
+  "title": "FolderProjectStore",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Implement the folder-store backend: directory-per-project layout, validated reads, atomic ordered writes, path/symlink guards, local-state composition and the repository alias translation seam.\n\n**Scope:**\n- `src/models/store/folder-project-store.ts` (new)\n- Tests: `src/tests/folder-project-store.test.ts`, `src/tests/folder-project-store.aliases.test.ts` (new); `src/tests/path-guard.test.ts` (extend if a guard helper is added)\n\n**Deliverables:**\n- `FolderProjectStore implements ProjectStoreBackend`, constructed with the store registration, its `StoreLocalState` and a `LocalRepositoryLookup`.\n- `writeMarker(marker)` (the only `store.json` writer).\n\n**Estimated Complexity:** High\n\n**Rationale:** The alias map is a boundary translation in one backend rather than a rename, so every other consumer, the store file and teammates' machines are unaffected. The folder backend is the single merge point for shared and machine-local data.\n\n**Notes:** High complexity justified: write ordering, guards, local-state composition and alias translation all hinge on the same read/write boundary and share fixtures. Depends on WP-007, WP-008, WP-009 (interface), WP-010, WP-006. Hostile-content tests build store directories by hand, not through the serialiser. All write paths funnel through `write/remove/rename/writeMarker` (M3 seam).\n\n**Code Observations:** Custom-file validator rejects only a first path segment equal to a repository folder name, so `Directory` values need no rewriting after translation, only a re-check against local IDs [brief]. `path-guard.ts` exists in `src/utils/` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-007",
+    "WP-008",
+    "WP-009",
+    "WP-010"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Layout is `.workspace/projects/{id}/project.json` + `custom-files/{id}/{FileName}`; `write` order is content files, then `project.json`, then orphan removal, all atomic; an interrupted write leaves either the old or the new `project.json`.",
+      "met": true
+    },
+    {
+      "criterion": "`read` validates through `parseProject` (invalid project -> problem, excluded), composes shared data with the store's local state, and `write` never writes `LastActivity` or `Notes` into the store tree; `readLocalState`/`writeLocalState` delegate to `StoreLocalState`.",
+      "met": true
+    },
+    {
+      "criterion": "Every path passes `src/utils/path-guard.ts` (lexical + realpath containment); symlinked `.workspace`/`projects`/project directories are refused; writes throw `StoreReadOnlyError` unless the status is `ready` while local state stays writable; a store root overlapping `storageFolder`/`projectsFolder` is rejected.",
+      "met": true
+    },
+    {
+      "criterion": "`remove` deletes the project directory (after the guard) and the project's local-state entries; `rename` writes the new directory then removes the old and re-keys local-state entries; `writeMarker` serialises through `store-marker.ts` and writes atomically.",
+      "met": true
+    },
+    {
+      "criterion": "Alias translation: store IDs <-> local IDs in `Repositories`, `RepositoryRoles` keys and references on read and write; store files keep the owner's IDs and no alias leaks into them; a duplicate after translation or a custom-file directory clash yields an `alias-collision` problem; adding a local repository whose ID equals an alias source throws `StoreConflictError` naming the alias.",
+      "met": true
+    },
+    {
+      "criterion": "`write` builds reference records from the injected `LocalRepositoryLookup` (credential-stripped, via `buildReferences`) and preserves the existing record of an aliased repository unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A dangling alias (target deleted) is reported while the project stays readable; when a repository with that ID is registered again the alias is active on the next read and no longer dangling; a re-registered target that breaks an invariant yields `alias-collision`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:34:21Z",
+      "completed_at": "2026-11-26T10:39:11Z",
+      "duration_ms": 290000,
+      "summary": [
+        "Implemented FolderProjectStore (ProjectStoreBackend) with guarded layout, validated reads, atomic ordered writes, local-state composition, alias translation seam and writeMarker.",
+        "Added hand-built-fixture tests for layout, write order, interrupted write, status, symlink/hostile content, remove/rename/marker and alias translation/collision/dangling behaviour. Full npm test is green."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/folder-project-store.ts",
+          "src/tests/folder-project-store.test.ts",
+          "src/tests/folder-project-store.aliases.test.ts",
+          "src/tests/fixtures/folder-store-fixture.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-26T10:39:11Z",
+          "note": "Optional 4th constructor arg {storageFolder, projectsFolder} added for path-conflict detection; registry (WP-012) must pass it. has() is true for any real project directory even with invalid project.json so IDs stay reserved; list/read exclude it. Status recomputed per call.",
+          "loc": "src/models/store/folder-project-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:39:11Z",
+          "note": "computeStatus does several fs calls per operation; consider memo. Local guardedStorePath (per-component symlink refusal) could be promoted to src/utils/path-guard.ts when M3 needs it. The path-guard.test.ts was not extended since no shared helper was added.",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:39:21Z",
+      "completed_at": "2026-11-26T10:40:22Z",
+      "duration_ms": 61000,
+      "summary": [
+        "tsc clean; full npm test green (1938 tests, 1936 pass, 0 fail, 2 skipped).",
+        "Folder-store tests (21) and alias tests (11) cover layout, write order, interrupted write, status/read-only, symlink and hostile content, remove/rename/marker, alias translation, collision, StoreConflictError and dangling-alias behaviour, matching all 7 ACs."
+      ],
+      "metrics": {
+        "tests_passed": 1936,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:40:22Z",
+          "note": "path-guard.test.ts not extended; the per-component symlink guard (guardedStorePath) is local to folder-project-store.ts and covered only via store tests. Promote and unit-test if shared in M3.",
+          "loc": "src/models/store/folder-project-store.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:40:22Z",
+          "note": "Optional 4th ctor arg {storageFolder, projectsFolder} controls path-conflict detection; WP-012 registry must pass it, otherwise the overlap check is silently skipped. Add a registry-level test.",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:40:32Z",
+      "completed_at": "2026-11-26T10:40:46Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Audited folder-project-store.ts across all 14 areas. The path guard (lexical containment, realpath containment, per-component symlink refusal, segment and backslash/NUL rejection), kebab-case ID validation, size-capped reads, atomic writes, write gating and orphan removal that does not follow symlinks all hold. No new dependencies. No Critical, High or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/folder-project-store.ts",
+          "src/models/store/store-project-file.ts",
+          "src/models/project/custom-file.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:40:46Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation was recorded (the overlap check fails open when the optional locations arg is omitted)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:40:56Z",
+      "completed_at": "2026-11-26T10:41:16Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed folder-project-store.ts. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS. Layering, write funnel, guard, alias seam and ordering are clean and maintainable."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:41:16Z",
+          "note": "[documentation-forward] Add FolderProjectStore (constructor args, optional locations semantics, writeMarker, problem codes path-refused/alias-collision/dangling-alias) to api-surface.md and src/models/README.md; describe the folder-store layout and write order in data-flows.md."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:41:16Z",
+          "note": "[documentation-forward] constraints.md: record that all store-tree mutations go through write/remove/rename/writeMarker and that the registry must always supply the locations arg."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:41:26Z",
+      "completed_at": "2026-11-26T10:41:56Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Documented FolderProjectStore: api-surface.md (constructor, locations fail-open semantics, writeMarker, layout, write order, guard, alias translation, problem codes), src/models/README.md, constraints.md (write funnel + registry must pass locations), data-flows.md (new 11a layout/write order). Both documentation-forward items addressed. ctx generate re-run."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "src/models/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:41:56Z",
+          "note": "Both documentation-forward items from code-review addressed; see summary."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:41:56Z",
+  "last_updated": "2026-11-26T10:41:56Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T10:39:11Z",
+      "notes": [
+        "Not yet done (for later WPs/doc stage): api-surface.md / data-flows.md / constraints.md manifest updates and src/models/README.md for the new class. Dangling aliases are reported by describe().problems with code 'dangling-alias'; project problems come from list().problems."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-26T10:40:22Z",
+      "notes": [
+        "All ACs verified via build + full suite. Watch: registry (WP-012) must pass the path-conflict 4th constructor arg."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-26T10:40:46Z",
+      "notes": [
+        "PASS. Registry (WP-012) must always pass the locations arg to FolderProjectStore, otherwise the path-conflict overlap check is silently skipped."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T10:41:16Z",
+      "notes": [
+        "PASS. Non-blocking: WP-012 registry must always pass the locations arg (fails open otherwise); consider making it required. Doc items tagged for the Documentation agent."
+      ]
+    }
+  ]
+}

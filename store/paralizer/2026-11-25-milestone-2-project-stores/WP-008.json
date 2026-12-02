@@ -1,0 +1,226 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Pure store project file format (parse, serialise, fingerprint)",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Implement the only module that knows the store project file format: serialise `ProjectData` to a file set, parse and re-validate untrusted content over an abstract file source, and compute a content fingerprint.\n\n**Scope:**\n- `src/models/store/store-project-file.ts` (new)\n- Test: `src/tests/store-project-file.test.ts` (new)\n\n**Deliverables:**\n- `StoreFileSource { readText; list; isRegularFile }`, `serialiseProject(ProjectData, repoRefs)`, `parseProject(source, projectId)`, `computeProjectFingerprint()`.\n- Validation of everything read, producing `StoreProblem` for failures.\n\n**Estimated Complexity:** High\n\n**Rationale:** A pure, source-abstracted parser/serialiser is the only place that knows the format; it is needed now (validation of untrusted content on every read) and is exactly what Milestone 3 needs to preview a pull from git blobs before merging.\n\n**Notes:** High complexity is justified: a single cohesive module whose validation rules share one fixture set; splitting serialise from parse would duplicate the format knowledge and fixtures. Depends on WP-002 (`hasOwnKey`, Unicode collapsing), WP-006 (types), WP-007 (`isSafeStoreRepositoryUrl`). Calls M1's `validateDirectiveInput` and `validateRepositoryRole` and re-implements none of their rules; `directive.ts` and `repository-role.ts` are not modified. Reuses `validateCustomFileInput`, `isValidKebabCase`, `isValidWorkspaceId`.\n\n**Code Observations:** `validateCustomFileInput(input, repositoryIds, others)` enforces path-segment safety, 256 KiB cap, reserved names and rejects a first path segment equal to a repository ID (`custom-file.ts` L102-149) [brief]. Content read from disk is currently trusted (`readJsonFile` is an unchecked cast) [brief]. M1's directive/role validators are named in the plan's N3 [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-006",
+    "WP-007"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A project serialises and parses back to an equal `ProjectData` including M1 directives, workspace directives, roles, workspaces and repository order; custom file contents are real files at `custom-files/{id}/{FileName}` equal byte-for-byte (including CRLF and no trailing newline).",
+      "met": true
+    },
+    {
+      "criterion": "Serialised files contain no `LastActivity`, `Notes`, `CredentialId`, `InfoSync`, token or local path.",
+      "met": true
+    },
+    {
+      "criterion": "Hostile inputs make the project invalid and excluded with a `StoreProblem`: traversal in `Directory`/`FileName`, folder name != `Id`, missing STABLE, bad workspace ID, oversize content, symlinked content, missing content file, marker strings in directives/roles/descriptions, unsafe repository URLs, newer `SchemaVersion`.",
+      "met": true
+    },
+    {
+      "criterion": "Directives are validated per scope (project list and each workspace list separately) in file order, each with a non-empty unique string `Id` and a string `DateModified`, text through `validateDirectiveInput({ Text }, others)` with accumulated same-scope `others`: duplicate text within a scope -> problem, same text in project and workspace scope accepted, 51 directives in one scope -> problem, text normalised (T-86).",
+      "met": true
+    },
+    {
+      "criterion": "Roles go through `validateRepositoryRole(raw)`: the key must be listed in `Repositories` (store-side IDs); an empty/whitespace value is ignored (key dropped, no problem, fingerprint unchanged); marker string or over-length -> problem.",
+      "met": true
+    },
+    {
+      "criterion": "A hand-written `project.json` containing workspace `Notes` parses without a problem, `Notes` is ignored, and the fingerprint is unaffected.",
+      "met": true
+    },
+    {
+      "criterion": "`parseProject` runs over an in-memory `StoreFileSource` (no filesystem), proving the abstraction M3 reuses.",
+      "met": true
+    },
+    {
+      "criterion": "The fingerprint is stable under key order and whitespace, changes on a directive, role, custom-file or repository URL change, and ignores Notes and Activity.",
+      "met": true
+    },
+    {
+      "criterion": "`__proto__`/`constructor` as workspace ID or `RepositoryRoles` key makes the project invalid with `Object.prototype` unchanged; U+2028 inside a directive collapses to a space.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:23:58Z",
+      "completed_at": "2026-11-26T10:27:52Z",
+      "duration_ms": 234000,
+      "summary": [
+        "Added src/models/store/store-project-file.ts: StoreFileSource, serialiseProject, parseProject (re-validates all untrusted content, StoreProblem on failure), computeProjectFingerprint.",
+        "Added src/tests/store-project-file.test.ts covering round trip, hostile inputs, directives/roles, Notes, in-memory source, fingerprint, prototype keys. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-project-file.ts",
+          "src/tests/store-project-file.test.ts",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:27:52Z",
+          "note": "StoreFileSource.readText takes a maxBytes argument (source must throw when exceeded) so a hostile oversize file is never read in full; parseProject returns a discriminated {ok} result instead of a bare union with StoreProblem[], matching parseStoreMarker. list() is used to require an exact-case content file name (guards case-folding filesystems). Fingerprint covers names/descriptions, references, directive texts, roles, custom files (with content hash); excludes timestamps and IDs. Fingerprint takes a ParsedProject (project plus references).",
+          "loc": "src/models/store/store-project-file.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:27:52Z",
+          "note": "Caps (project.json 1 MiB, 500 custom files, 16 MiB total content, 200 repos/workspaces) are my own choices, not from the plan; the security review should confirm them. Absent/empty reference Url is accepted (alias-only), non-empty must pass isSafeStoreRepositoryUrl.",
+          "loc": "src/models/store/store-project-file.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:27:52Z",
+          "note": "serialiseProject throws when a Repositories ID has no reference; the folder backend (later WP) must pass references covering all IDs (aliased records preserved) or decide to tolerate dropped repositories.",
+          "loc": "src/models/store/store-project-file.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:27:52Z",
+          "note": "No ESLint config exists in the repo (eslint cannot run); only tsc strict was used for static analysis.",
+          "loc": "package.json"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:30:30Z",
+      "completed_at": "2026-11-26T10:31:08Z",
+      "duration_ms": 38000,
+      "summary": [
+        "tsc build clean. Full suite: 1907 tests, 1905 pass, 0 fail, 2 skipped. All 20 store-project-file tests pass and map to every AC (round trip, no local data, hostile inputs, per-scope directives, roles, Notes ignored, in-memory source, fingerprint, prototype keys/U+2028)."
+      ],
+      "metrics": {
+        "tests_passed": 1905,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:31:08Z",
+          "note": "The 51-directive cap and the 500-file / 16 MiB total caps are not obviously exercised by named tests; consider explicit boundary tests (50 vs 51). Developer-chosen caps need security confirmation.",
+          "loc": "src/tests/store-project-file.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:31:08Z",
+          "note": "serialiseProject throws on missing repo reference; the folder-backend WP must supply references for all IDs.",
+          "loc": "src/models/store/store-project-file.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:31:28Z",
+      "completed_at": "2026-11-26T10:32:00Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Audited store-project-file.ts across all 14 areas. The parser re-validates untrusted content, handles prototype keys safely, bounds sizes and problem output, and uses an exact-case list check before reading content. No Critical, High or Medium findings. Three Low/Info observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-project-file.ts",
+          "src/tests/store-project-file.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:32:00Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:32:48Z",
+      "completed_at": "2026-11-26T10:33:03Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed store-project-file.ts (715 lines). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Single cohesive module, pure over an abstract StoreFileSource, reuses M1 validators without reimplementing rules, safe prototype-key handling, bounded reads and problem output, canonical fingerprint excluding machine-local data. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:33:03Z",
+          "note": "Low-priority: QA noted 51-directive and 500-file/16 MiB cap boundaries lack explicit tests; consider adding in a later WP."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:33:34Z",
+      "completed_at": "2026-11-26T10:33:46Z",
+      "duration_ms": 12000,
+      "summary": [
+        "api-surface.md already carried the store-project-file section; added the exported caps, bounded-problem and exact-case list notes, and the serialiseProject throw contract (reviewer handoff).",
+        "Added store-project-file.ts to the store/ row in src/models/README.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "src/models/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:33:46Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:33:46Z",
+  "last_updated": "2026-11-26T10:33:46Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T10:33:03Z",
+      "notes": [
+        "Code review passed with no changes. Developer-chosen caps (1 MiB project.json, 500 files, 16 MiB total, 200 repos/workspaces) are worth a line in docs if not already present; serialiseProject throws when a repo ID lacks a reference, which the folder backend must honor."
+      ]
+    }
+  ]
+}

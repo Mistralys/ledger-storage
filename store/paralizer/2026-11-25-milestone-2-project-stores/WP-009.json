@@ -1,0 +1,197 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Backend interface and DefaultProjectStore",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Define the `ProjectStoreBackend` interface and implement `DefaultProjectStore`, the current `ProjectManager` persistence moved behind it with byte-identical output.\n\n**Scope:**\n- `src/models/store/project-store-backend.ts` (new)\n- `src/models/store/default-project-store.ts` (new)\n- Test: `src/tests/default-project-store.test.ts` (new)\n\n**Deliverables:**\n- Interface with `storeId`, `kind`, `list()`, `has`, `read`, `write`, `readLocalState`, `writeLocalState`, `remove`, `rename`, `describe`.\n- `DefaultProjectStore` with the same files (`projects/{id}.json`, `projects-index.json`), index semantics and constants as today.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Extracting the existing persistence rather than migrating the default store to the new layout is what makes \"zero migration\" literally true and testable against the byte baseline.\n\n**Rejected Approaches:** Migrating the default store into the `.workspace/` layout (breaks zero-migration, risks data loss); registering the default as an ordinary config row (forces config on every user and allows removing the default).\n\n**Notes:** `project.manager.ts` is not edited here; the helpers it owns are duplicated until WP-013 removes them. `DefaultProjectStore` is the new home of `projectFilePath`, so it carries the ID validation (S3). Depends on WP-006 (types), WP-001 (baseline understanding), WP-002.\n\n**Code Observations:** Private helpers `loadIndex/saveIndex/projectFilePath/loadProject/saveProject/now` at `project.manager.ts` L50-86 are the only code touching project files; `projectFilePath(id)` L65-67 has no ID validation [brief]. `updateLastActivity` is load-modify-save, silent for unknown IDs, short-circuits on equal value and does not touch `DateModified` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ProjectStoreBackend` declares every member listed in Deliverables with the signatures and `ProjectLocalStatePatch` semantics of Approach 2.",
+      "met": true
+    },
+    {
+      "criterion": "`DefaultProjectStore` read/write/list/rename/remove produce the same file paths, bytes and index ordering/semantics as the current `ProjectManager` helpers (compared in tests against bytes written by the existing helpers).",
+      "met": true
+    },
+    {
+      "criterion": "A non-kebab-case project ID (`../repositories`, `a/b`, `UPPER`, empty): `read`/`has`/`readLocalState` report not found without touching the filesystem outside `projects/`; `write`/`remove`/`rename`/`writeLocalState` throw a plain `Error` before any file is created or changed; kebab IDs are unaffected.",
+      "met": true
+    },
+    {
+      "criterion": "`writeLocalState` works inline on `projects/{id}.json`: absent fields/keys unchanged, string sets (empty string included), `null` deletes only that workspace's `Notes`, a re-key patch `{ old: null, new: text }` applies in one write, unchanged `LastActivity` writes nothing (bytes and mtime unchanged), and no date is touched.",
+      "met": true
+    },
+    {
+      "criterion": "`describe()` returns `kind: 'default'`, `rootPath` equal to `{storageFolder}` and `writable: true`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T16:44:52Z",
+      "completed_at": "2026-11-25T16:47:05Z",
+      "duration_ms": 133000,
+      "summary": [
+        "Added ProjectStoreBackend interface and DefaultProjectStore (extracted persistence of ProjectManager, same files/bytes/index semantics, kebab-case ID validation, inline local state with patch merge semantics).",
+        "Added default-project-store tests comparing bytes against ProjectManager output; full suite and tsc pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/project-store-backend.ts",
+          "src/models/store/default-project-store.ts",
+          "src/tests/default-project-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T16:47:05Z",
+          "note": "write() adds an index entry only when the project file is new and syncs Name only for existing files, mirroring create/update today (no index rewrite when unchanged). has() = index entry or file present. writeLocalState on unknown project or unknown workspace key is a silent no-op.",
+          "loc": "src/models/store/default-project-store.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-25T16:47:05Z",
+          "note": "Index constants/helpers are duplicated with project.manager.ts until WP-013 rewires the manager; remove the duplicates then.",
+          "loc": "src/models/store/default-project-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T16:47:05Z",
+          "note": "ESM namespace import of node:fs is not mockable; test uses require('node:fs') to spy on writeFileSync. A shared helper could serve other tests.",
+          "loc": "src/tests/default-project-store.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:20:13Z",
+      "completed_at": "2026-11-26T10:20:26Z",
+      "duration_ms": 13000,
+      "summary": [
+        "tsc clean; full suite 1874 pass, 0 fail. Store tests (17) pass, including byte-baseline comparison. Manual probe: invalid IDs (../repositories, a/b, UPPER, empty, __proto__) -> read/has not found, writeLocalState/remove throw plain Error, nothing created on disk. describe() returns kind default, writable true, rootPath = storageFolder."
+      ],
+      "metrics": {
+        "tests_passed": 1874,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:20:26Z",
+          "note": "Only 15 tests in default-project-store.test.ts; no explicit test of rename with invalid target ID or index ordering after rename/remove sequences beyond baseline file.",
+          "loc": "src/tests/default-project-store.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:21:13Z",
+      "completed_at": "2026-11-26T10:21:22Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Audited default-project-store.ts and the backend interface across all 14 areas. Every path-building entry point (read/has/readLocalState via load/has; write/remove/rename/writeLocalState via assertValidId) validates kebab-case before touching the filesystem, closing path traversal. Prototype-pollution-safe note handling via hasOwnKey. No dependency changes. One Low observation. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/default-project-store.ts",
+          "src/models/store/project-store-backend.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:21:22Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low observation recorded (rename target file existence)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:22:02Z",
+      "completed_at": "2026-11-26T10:22:12Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Reviewed 2 source files. 0 Blocking, 1 Fix-Forward applied (merged duplicate import), 0 Documentation-Forward. Clean extraction behind the backend interface with consistent ID validation. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/project-store-backend.ts",
+          "src/models/store/default-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:22:12Z",
+          "note": "Merged two separate type imports from ./store.types.js into one in project-store-backend.ts (non-behavioral)."
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:22:12Z",
+          "note": "Duplicated index constants/helpers with project.manager.ts must be removed when WP-013 rewires the manager."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:23:11Z",
+      "completed_at": "2026-11-26T10:23:28Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Documented ProjectStoreBackend and DefaultProjectStore (contract, byte-identical extraction, ID validation, local-state semantics, ProjectManager not yet rewired) in api-surface.md and src/models/README.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "src/models/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:23:28Z",
+          "note": "Docs note ProjectManager is not yet rewired onto DefaultProjectStore and that duplicated index helpers remain; revisit the 'no consumers yet' wording in api-surface.md and src/models/README.md when WP-013 lands."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:23:28Z",
+  "last_updated": "2026-11-26T10:23:28Z"
+}

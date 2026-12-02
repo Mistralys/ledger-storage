@@ -1,0 +1,190 @@
+{
+  "work_package_id": "WP-011",
+  "title": "Repository Files CLI",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Extract the scope-neutral parts of `src/cli/custom-files.ts` into a shared helper module, then add the new `paralizer repo-files` command group that reuses those helpers with its own short dispatch, mirroring `custom-files` but never committing or pushing.\n\n**Scope:**\n- `src/cli/file-command-helpers.ts` (new)\n- `src/cli/custom-files.ts` (modified: imports the helpers, otherwise unchanged behaviour)\n- `src/cli/repo-files.ts` (new)\n- `src/index.ts` (modified: dispatch, `printUsage()`, `printFullHelp()`)\n\n**Deliverables:**\n- `file-command-helpers.ts` exporting `EXIT_OK`, `EXIT_ERROR`, `EXIT_SYNC_FAILED`, `UsageError`, `parseCommandArgs(args, options)`, `requirePositionals(positionals, count, usage, commandName)`, `FILE_FIELD_OPTIONS`, `readContentSource(values, readStdin)`, `readFlagPair(values, name)`, `resolveFileReference(files, ref, { relativePath, noun, listHint })`, `readStdin()` — moved from `custom-files.ts`'s private functions.\n- `custom-files.ts` updated to import the helpers, keeping its dispatch, handlers, `CustomFilesCliDeps`, `syncProject()`, `describe()`, `report()`, and re-exporting `EXIT_OK`/`EXIT_ERROR`/`EXIT_SYNC_FAILED` under the same names; `runCustomFilesCommand()`, `createDefaultCustomFilesDeps()`, `CUSTOM_FILES_HELP` and all output/exit codes stay unchanged. `createDefaultCustomFilesDeps()` also injects the `RepositoryFileManager` into the `RepositoryInfoSyncOrchestrator` and `WorkspaceArtifactsOrchestrator` it builds (completing WP-005's compile-time requirement at this construction site).\n- `repo-files.ts` with `REPO_FILES_HELP`, `RepoFilesCliDeps`, `runRepoFilesCommand(args, deps)` (`list|show|add|update|delete`, `--executable`/`--no-executable` via `readFlagPair`), `createDefaultRepoFilesDeps()`. Each mutation calls `assertSyncEnabled()` first (failure → exit 1, nothing written) and `regenerateForRepository()` after the save (failure → exit 2); it never commits or pushes, and its help/success text says \"Commit & Push in the Paralizer GUI to publish\".\n- `src/index.ts` dispatches `repo-files`, and `printUsage()`/`printFullHelp()` are updated to include `REPO_FILES_HELP`.\n\n**Estimated Complexity:** High\n\n**Rationale:** Command modules take an injected deps object and keep their own dispatch, reusing shared logic as plain functions rather than a template runner — this WP extracts exactly that shared logic (parsing, content-source reading, flag-pair reading, reference resolution) because it is scope-neutral apart from message nouns, while dispatch, help, the sync hook and report wording stay scope-specific and un-shared.\n\n**Rejected Approaches:** Code reuse — a shared CLI runner with a `FileCommandAdapter` was rejected because the dispatch is a short switch, and an adapter would encode the two scopes' differences as knobs while forcing a rewrite of the shipped, tested `custom-files.ts` module under a byte-identical-output constraint.\n\n**Notes:** Not split further despite High complexity: `repo-files.ts` cannot be written or tested meaningfully before the helper extraction exists, and the helper extraction's correctness is best verified against both consumers in the same session. Depends on WP-002 (`RepositoryFileManager` for validation), WP-005 (`assertSyncEnabled`), and the `regenerateForRepository()` wiring that already exists in `workspace-artifacts.ts` (extended by WP-009 for AGENTS.md rows, but the regeneration call itself is pre-existing M1 wiring).\n\n**Code Observations:** `src/cli/custom-files.ts` (394 lines, as implemented): L32–L35 `EXIT_OK/EXIT_ERROR/EXIT_SYNC_FAILED`; L161 private `UsageError`; L163–L173 private `FIELD_OPTIONS`; L175 private `parse()`; L183 private `requirePositionals()`; L294 `MIN_ID_PREFIX = 4`; L302 private `resolveFile()`; L322 private `readContent()`; L348 private `readListFlag()`; L363/373/378 `syncProject()`/`describe()`/`report()` (scope-specific); L388 private `readStdin()` [brief]. `src/index.ts` L13, L58, L130–L155, L163–L170 shows the existing dispatch/help wiring pattern for `custom-files` that `repo-files` follows [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`src/tests/cli-custom-files.test.ts` passes unchanged (output, exit codes, and `CustomFilesCliDeps` behaviour byte-identical) except for the construction-site update that injects `RepositoryFileManager`.",
+      "met": true
+    },
+    {
+      "criterion": "`paralizer repo-files list|show|add|update|delete --repo <id>` follows the same validation and sync path as the REST routes (WP-008), returns exit codes 0/1/2 (2 = saved but regeneration failed), and never invokes any git command.",
+      "met": true
+    },
+    {
+      "criterion": "With sync disabled, a mutation returns exit 1 and nothing is written; `list`/`show` still work.",
+      "met": true
+    },
+    {
+      "criterion": "`custom-files.ts` and `repo-files.ts` contain no copies of the extracted parsing, content-source or reference-resolution logic — both import `file-command-helpers.ts`. `src/tests/file-command-helpers.test.ts` (new) covers `parseCommandArgs` rethrowing as `UsageError`, `requirePositionals`'s command-name-aware message, `readContentSource`'s single-source/`-`-as-stdin rule, `readFlagPair`'s mutual-exclusion and default behaviour, and `resolveFileReference`'s exact-ID/case-insensitive-path/unique-prefix (≥ 4 chars) resolution order with scope-specific messages.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:16:59Z",
+      "completed_at": "2026-11-20T20:23:42Z",
+      "duration_ms": 403000,
+      "summary": [
+        "Extracted the scope-neutral parsing/content-source/flag-pair/reference-resolution logic from custom-files.ts into a new file-command-helpers.ts, rewired custom-files.ts to use it (byte-identical behavior), and added the new repo-files.ts command group (list/show/add/update/delete, --executable, assertSyncEnabled gate, regenerateForRepository, never commits/pushes), dispatched from src/index.ts."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/file-command-helpers.ts",
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/index.ts",
+          "src/tests/file-command-helpers.test.ts",
+          "src/tests/cli-repo-files.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:23:42Z",
+          "note": "No further observations beyond the report()/describe() wording decision already recorded during implementation."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:27:37Z",
+      "completed_at": "2026-11-20T20:28:39Z",
+      "duration_ms": 62000,
+      "summary": [
+        "Verified WP-011's CLI helper extraction and new repo-files command group. Build clean; all 4 ACs verified: cli-custom-files.test.ts passes unchanged, repo-files.ts follows the same assertSyncEnabled()/regenerateForRepository() path as the REST routes with exit codes 0/1/2 and no git invocation, sync-disabled gating on mutations only (list/show unaffected), and both custom-files.ts/repo-files.ts import file-command-helpers.ts with no duplicated logic, backed by file-command-helpers.test.ts's full coverage of parseCommandArgs/requirePositionals/readContentSource/readFlagPair/resolveFileReference. Full repo regression suite (1583 tests) passes with 0 failures."
+      ],
+      "metrics": {
+        "tests_passed": 1583,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:28:39Z",
+          "note": "No observations beyond what's already recorded — the extraction and new command group are clean and well-tested."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:33:32Z",
+      "completed_at": "2026-11-20T20:34:00Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Audited the new file-command-helpers.ts extraction and repo-files.ts CLI command group across all 14 audit areas. add/update/delete correctly route through RepositoryFileManager.add()/update()/remove() (full validateRepositoryFileInput() validation applies, unlike the applyImport() replaceAll() path flagged on WP-006), every mutation gates on assertSyncEnabled() first, and the command group never shells out to git. --content-file's arbitrary local-path read is an intended local-CLI feature (same trust level as the OS account running it), not a cross-boundary path-traversal vector. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/file-command-helpers.ts",
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/index.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:34:00Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:37:05Z",
+      "completed_at": "2026-11-20T20:37:46Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Reviewed file-command-helpers.ts (new), custom-files.ts's rewiring (confirmed byte-identical behavior via diff against HEAD~1), and the new repo-files.ts command group plus index.ts dispatch wiring. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The extraction is a textbook scope-neutral helper split: every per-scope difference (noun, list-hint, relativePath()) is passed as a parameter rather than branched internally. repo-files.ts correctly gates every mutation on assertSyncEnabled(), never shells to git, and follows the same validate-then-regenerate path as the REST routes. tsc build clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/cli/file-command-helpers.ts",
+          "src/cli/custom-files.ts",
+          "src/cli/repo-files.ts",
+          "src/index.ts",
+          "src/tests/file-command-helpers.test.ts",
+          "src/tests/cli-repo-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:37:46Z",
+          "note": "No blocking findings. Confirmed security-audit's note that add/update/delete route through RepositoryFileManager's full validateRepositoryFileInput() validation (unlike WP-006's applyImport()/replaceAll() path), so this WP's own file mutations are not subject to the validation-bypass gap flagged there."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:43:52Z",
+      "completed_at": "2026-11-20T20:47:02Z",
+      "duration_ms": 190000,
+      "summary": [
+        "Added the new `paralizer repo-files` command group to README.md's CLI commands table and usage examples (with a corrected --repo-flag-based example matching the real REPO_FILES_HELP usage string). Added two new api-surface.md sections: \"File Command Helpers\" (file-command-helpers.ts's extracted signatures and extraction-boundary/resolution-order callouts) and \"Repository Files CLI\" (repo-files.ts's RepoFilesCliDeps/REPO_FILES_HELP/runRepoFilesCommand/createDefaultRepoFilesDeps, with a callout on REST-route parity and the never-commits-or-pushes distinction). Fixed two now-stale \"not yet wired\" callouts (api-surface.md's workspace-index.ts entry and data-flows.md's matching one) that predated WP-011's createDefaultCustomFilesDeps()/createDefaultRepoFilesDeps() wiring a RepositoryFileManager into WorkspaceArtifactsOrchestrator. Also fixed a WP-007-era staleness found during this pass: constraints.md's \"Pathspec-limited commit\" bullet still described the pre-WP-007 pathspec-scoped commit; rewrote it to describe the current stage-via-pathspec/commit-the-staged-index-directly split, and added a new repo-files CLI/REST parity bullet under Repository Custom Files. Ran `ctx generate` to refresh the project-folder-structure/manifest docs for the new src/cli/ files (noting as a separate low-priority gap that src/cli has no module-context.yaml of its own, so its contents aren't otherwise CTX-documented)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          ".context/project-folder-structure.md",
+          ".context/project-manifest.md",
+          ".context/project-overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:47:02Z",
+          "note": "Documentation pass complete for WP-011 — no further observations beyond those already recorded via ledger_add_observation."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T20:47:02Z",
+  "last_updated": "2026-11-20T20:47:02Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T20:23:42Z",
+      "notes": [
+        "src/tests/cli-custom-files.test.ts shows as modified in git status, but I did not touch it in this session — that diff (two createDefaultCustomFilesDeps() wiring tests) was already present/uncommitted from an earlier WP (WP-005) before I started WP-011; I only verified it still passes unchanged. repo-files.ts's exit-2 wording (\"updating the managed clone failed\") and success line (\"Commit & Push in the Paralizer GUI to publish\") intentionally differ from custom-files.ts's wording, since repo-files never commits/pushes."
+      ]
+    }
+  ]
+}

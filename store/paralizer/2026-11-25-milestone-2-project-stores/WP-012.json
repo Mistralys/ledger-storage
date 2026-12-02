@@ -1,0 +1,254 @@
+{
+  "work_package_id": "WP-012",
+  "title": "StoreRegistry",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Build the registry under `ProjectManager`: backend construction in priority order, store status computation, shadow-aware project listing, ID reservation, per-call config re-read and explicit-path persistence.\n\n**Scope:**\n- `src/models/store/store-registry.ts` (new)\n- Test: `src/tests/store-registry.test.ts` (new)\n\n**Deliverables:**\n- `StoreRegistry(config, options?: { configPath?, repositories? })` with `listStores`, `backendOf`, `locate`, `listAllProjects`, `findConflicts`, `isIdTaken`, `describe`, `aliasesOf`, `localStateOf`, `refreshSnapshot`, and registration mutators.\n\n**Estimated Complexity:** High\n\n**Rationale:** The registry re-reads `stores` per call instead of caching by mtime: it removes mtime-tick and in-place-versus-reload ordering cases at negligible cost and matches the stateless managers.\n\n**Rejected Approaches:** A separate `stores.json` (registrations belong in `config.json`); in-memory only; an mtime-gated cache plus in-place update.\n\n**Notes:** High complexity justified: status computation, shadowing, config re-read and ID reservation form one cohesive class tested through one fixture set. Depends on WP-005, WP-006, WP-009, WP-010, WP-011. Sources of `configPath`: the server (WP-019) and the CLI factories (WP-020, via `getConfigPath()`). The registry is constructed without `configPath` in tests so it never reaches `saveConfigField`'s tool-root default.\n\n**Code Observations:** `loadConfig` drops unknown keys while `saveConfigField` preserves them [brief]. `RepositoryManager` is stateless over `config` (`constructor(config)` L57, `list()` L126, `getById` L133) so two instances agree [brief]. `getConfigPath()` honours `PARALIZER_CONFIG_PATH` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-005",
+    "WP-006",
+    "WP-009",
+    "WP-010",
+    "WP-011"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Backends are built default first then `config.stores` order; `listAllProjects` is merged and shadow-aware (first store in priority wins, later copies shadowed, listed by `findConflicts`, never read or written); `isIdTaken` includes last-known IDs of unavailable registered stores and excludes disconnected stores.",
+      "met": true
+    },
+    {
+      "criterion": "Store status is computed as `ready | unavailable | invalid-marker | unsupported-version | path-conflict | read-only`, including path overlap with `storageFolder`/`projectsFolder` and two registrations resolving to the same real path.",
+      "met": true
+    },
+    {
+      "criterion": "With `configPath`, every call re-reads `stores` from `config.json` through `parseStores()` (an external edit is picked up without restart), falls back to the startup list with one warning per distinct error when the file is unreadable or invalid, and mutations call `saveConfigField('stores', ..., configPath)` then update `config.stores` in place; without `configPath`, mutations change only in-memory `config.stores` and write no file.",
+      "met": true
+    },
+    {
+      "criterion": "`options.repositories` (`LocalRepositoryLookup`) is the only source of local repositories for alias validation, dangling detection, the summary and reference building on write; when omitted the registry builds `new RepositoryManager(config)`.",
+      "met": true
+    },
+    {
+      "criterion": "Listing stores or projects leaves every `stores-state/` file byte-identical; the snapshot (`KnownProjects`) is written only by `refreshSnapshot`, called by write actions and the explicit refresh.",
+      "met": true
+    },
+    {
+      "criterion": "An unavailable store hides its projects from `list`, `getById` of a known ID is reported as unavailable for the caller to turn into `StoreUnavailableError`, and its Notes/Activity/aliases reappear when the folder returns; the summary carries `conflicts`, `danglingAliases`, `contentChangedSinceReview` and `localStateQuarantinePath`.",
+      "met": true
+    },
+    {
+      "criterion": "`aliasesOf(storeId)` returns the store's `RepositoryAliasMap` and `localStateOf(storeId)` its `StoreLocalState`; the reviewed-fingerprint state is advanced on own writes only when it matched before.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:42:05Z",
+      "completed_at": "2026-11-26T10:45:48Z",
+      "duration_ms": 223000,
+      "summary": [
+        "Added StoreRegistry (src/models/store/store-registry.ts): per-call backend construction (default first, then config order), shadow-aware merged listing with conflicts, locate/backendOf/findIdOwner/isIdTaken with snapshot reservation for unreadable registered stores, store summaries (status, conflicts, dangling aliases, content-changed flag, quarantine path), per-call config.json re-read via parseStores with one-warning-per-error fallback, registration mutators persisting through saveConfigField only with an explicit configPath, injected or default RepositoryManager lookup, explicit refreshSnapshot/acknowledge/fingerprintOf review state.",
+        "Minimally extended FolderProjectStore with a duplicateOf location (same-real-path registrations become path-conflict and are write-refused), getMarker() and computeContentFingerprint().",
+        "Added src/tests/store-registry.test.ts covering priority, shadowing, statuses, re-read and fallback, mutations with/without configPath, repository lookup, byte-identical state on reads, unavailable-store behaviour, review state."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-registry.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/tests/store-registry.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1954,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:45:48Z",
+          "note": "FolderProjectStore extended minimally (duplicateOf location, getMarker, computeContentFingerprint) so the registry needs no private access and same-path duplicates are write-refused by the backend.",
+          "loc": "src/models/store/folder-project-store.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:45:48Z",
+          "note": "Signatures beyond the WP text: locate() returns a visible|unavailable union; isIdTaken boolean plus findIdOwner; refreshSnapshot(storeId,{fingerprintBefore}) with fingerprintOf()/acknowledge(); registerStore/updateRegistration/unregisterStore; injectable warn. WP-013 must capture fingerprintOf() before own writes and pass it to refreshSnapshot. ProjectIndexEntry lacks StoreId; registry exports StoreProjectEntry.",
+          "loc": "src/models/store/store-registry.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:45:48Z",
+          "note": "No cache means each call rebuilds backends and rescans folder stores; locate() calls describe() per store. Acceptable now; memoise within a single public call if polling shows cost.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:46:21Z",
+      "completed_at": "2026-11-26T10:47:00Z",
+      "duration_ms": 39000,
+      "summary": [
+        "npm test (tsc + node --test): 1954 pass, 0 fail, 2 skipped.",
+        "Reviewed store-registry.ts against all 7 ACs; each is implemented and covered by a test in store-registry.test.ts.",
+        "Only a low-priority coverage gap on error paths."
+      ],
+      "metrics": {
+        "tests_passed": 1954,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:46:52Z",
+          "note": "No direct tests for refreshSnapshot throwing StoreUnavailableError on an unreadable store, acknowledge() error paths, or updateRegistration/unregisterStore NotFoundError. Add small cases.",
+          "loc": "src/tests/store-registry.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:47:07Z",
+      "completed_at": "2026-11-26T10:47:23Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Audited store-registry.ts plus the FolderProjectStore additions (duplicateOf, getMarker, computeContentFingerprint) across all 14 areas. Store IDs are validated kebab-case by parseStores on every registration path, so stores-state file names cannot traverse; registration paths are realpath-deduplicated and overlap-checked, and the backend path guard refuses symlinks and traversal. configPath is explicit-only, so the tool-root default is not reached. npm audit reports 0 vulnerabilities; no dependency changes. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-registry.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/config/config.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:47:23Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded (non-atomic config.json read-modify-write; unvalidated store git object passthrough)."
+        },
+        {
+          "type": "hardening",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:47:27Z",
+          "note": "Registration mutators do unlocked read-modify-write on config.json; concurrent CLI and server edits can lose an update. StoreRegistrationConfig.git is an unvalidated pass-through object: the connect/clone consumer must validate it. Store-ID kebab-case validation in parseStores is what keeps stores-state/{id}.json safe; preserve it if other code constructs StoreLocalState.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:47:35Z",
+      "completed_at": "2026-11-26T10:47:54Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Reviewed store-registry.ts (514 lines) against maintainability, best practices, performance and future context. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS.",
+        "Design is cohesive: stateless per-call backend construction, single-pass shadow-aware merge, discriminated-union locate(), explicit-only snapshot writes, in-place config update after persistence."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:47:54Z",
+          "note": "[documentation-forward] api-surface.md needs StoreRegistry (registrations, registerStore/updateRegistration/unregisterStore, locate, backendOf, findIdOwner, isIdTaken, listStores, describe, aliasesOf, localStateOf, fingerprintOf, refreshSnapshot, acknowledge) plus the new FolderProjectStore methods getMarker/computeContentFingerprint and duplicateOf location."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T10:47:54Z",
+          "note": "[documentation-forward] data-flows.md should document the per-call config.json re-read with startup-list fallback, the 'reads never write' snapshot rule, and that callers (WP-013) must capture fingerprintOf() before own writes and pass it to refreshSnapshot."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:47:54Z",
+          "note": "Per-call backend rebuild cost and fallback-then-overwrite behaviour of mutations on a broken config.json noted as observations for WP-019/020."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T10:48:03Z",
+      "completed_at": "2026-11-26T10:48:44Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Both documentation-forward items addressed: api-surface.md gains a Store Registry section (types, full StoreRegistry signature, priority/shadowing, ID reservation, config re-read and fallback, reads-never-write) plus FolderProjectStore getMarker/computeContentFingerprint/duplicateOf; data-flows.md gains section 11b (per-call re-read, snapshot rule, own-write fingerprintOf then refreshSnapshot protocol).",
+        "src/models/README.md store/ row extended with the registry; stale 'not consumed' prose updated. CTX regenerated via ctx generate."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "src/models/README.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-26T10:48:40Z",
+          "note": "api-surface.md Project Store Backend section stated the backends were consumed by nothing; updated to name StoreRegistry. Re-check this \"not yet consumed / not yet rewired\" prose again when ProjectManager is rewired (WP-013).",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T10:48:44Z",
+  "last_updated": "2026-11-26T10:48:44Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T10:45:48Z",
+      "notes": [
+        "Verification: full npm test (tsc + node --test) green. Registry tests in src/tests/store-registry.test.ts. Static analysis: tsc strict only (no linter configured).",
+        "Documentation stage: api-surface.md needs StoreRegistry and the new FolderProjectStore methods; data-flows.md for the per-call re-read and snapshot rules."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-26T10:47:00Z",
+      "notes": [
+        "QA PASS. Low-priority gap: error paths (refreshSnapshot on unavailable store, acknowledge, NotFoundError in update/unregister) untested."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T10:47:54Z",
+      "notes": [
+        "Code review PASS. Documentation: see two documentation-forward comments (api-surface.md, data-flows.md)."
+      ]
+    }
+  ]
+}

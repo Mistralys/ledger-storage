@@ -1,0 +1,207 @@
+{
+  "work_package_id": "WP-008",
+  "title": "Repository Files REST Routes & Import Body Widening",
+  "description": "**Plan Context:** Milestone 2 adds repository-level custom files — small per-repository files such as wrapper scripts — stored and synced by Paralizer through git (Commit & Push, then a pull in each workspace), with metadata tracked in a new `Files` list in `info.json`.\n\n**Description:** Widen the M1 info-sync import route to accept per-file actions, and add the new repository-files CRUD route module, both calling `assertSyncEnabled()`/the repository lock and `workspaceArtifacts.regenerateForRepository()` on mutation, mirroring the project custom-files REST pattern.\n\n**Scope:**\n- `src/server/routes/repository-info-sync.ts` (modified: `validateFieldsInput()`)\n- `src/server/routes/repository-files.ts` (new)\n- `src/server/index.ts` (modified: register the new route, pass the `RepositoryFileManager` instance)\n\n**Deliverables:**\n- `validateFieldsInput()` widened to accept `{ fields?: string[]; files?: { path; action }[] }`, both optional and independently allowed to be empty; an unknown path or disallowed action returns 400.\n- `registerRepositoryFileRoutes(router, repoManager, fileManager, infoSync, workspaceArtifacts, errorLogManager?)` with:\n  - `GET /api/repositories/:id/files` → 200 `RepositoryFile[]` / 404\n  - `POST /api/repositories/:id/files` → 201 / 400/404/409\n  - `PUT /api/repositories/:id/files/:fileId` → 200 / 400/404/409\n  - `DELETE /api/repositories/:id/files/:fileId` → 204 / 404/409\n  Every mutation runs inside the repository lock (`runLocked`, WP-005), then calls `workspaceArtifacts.regenerateForRepository(id)` (best-effort, logged warning on failure).\n- Wiring in `src/server/index.ts` registering the new routes after the info-sync routes, passing the `RepositoryFileManager` constructed in WP-005's updated `src/server/index.ts` composition.\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-002 (`RepositoryFileManager`), WP-005 (`assertSyncEnabled`/`runLocked`), WP-006 (the widened `applyImport` action vocabulary this route validates and forwards). WP-012 (GUI API client) and WP-015 (import modal) depend on this WP's route shapes.\n\n**Code Observations:** `src/server/routes/repository-info-sync.ts` L177–L205 `validateFieldsInput()` currently requires `fields` as a non-empty-allowed array restricted to `Name`/`Description` — this WP widens that same function rather than replacing the route [brief]. `src/server/routes/projects.ts` L360–L500 is the mirrored REST reference for the new repository-files route module (`readCustomFileBody()`, purge-on-move/rename/delete, then regenerate) [brief]. `src/server/index.ts` L161 registers the M1 info-sync routes; the new route is registered immediately after [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-005",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "With sync enabled, each route behaves per the status-code table above, and a successful mutation triggers `regenerateForRepository()`.",
+      "met": true
+    },
+    {
+      "criterion": "With sync disabled, `POST`/`PUT`/`DELETE` return 409 and write nothing; `GET` (list and show) still works.",
+      "met": true
+    },
+    {
+      "criterion": "`validateFieldsInput()` accepts a body with only `files`, only `fields`, both, or neither (empty object = \"keep everything\" for both); an unknown file path or an unknown/invalid action (including the rejected `skip` name) returns 400.",
+      "met": true
+    },
+    {
+      "criterion": "Route tests using `mock-http.ts` cover 200/201/204/400/404/409 and verify the lock and regeneration call.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:47:17Z",
+      "completed_at": "2026-11-20T20:54:21Z",
+      "duration_ms": 424000,
+      "summary": [
+        "Widened the M1 import route's body parsing to accept per-file import actions, and added the new repository-files REST route module for repository-level custom files (Milestone 2), wired into the server composition."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/routes/repository-files.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1607,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T20:54:21Z",
+          "note": "validateFieldsInput() in repository-info-sync.ts now accepts {fields?, files?}, both optional/independently empty. applyImport() throws a plain Error (not a named error class) for an unknown files path or a kind-disallowed action, so the POST /import handler special-cases that fallthrough to 400 instead of sendMappedError()'s 500 default, rather than adding a new error class to the orchestrator (out of this WP's scope)."
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:54:21Z",
+          "note": "repository-files.ts's PUT handler discards update()'s previous record (used by projects.ts's custom-files route to purge a stale on-disk copy on move/rename) because syncRepository()'s write-only-if-changed pass already deletes any regular file under files/ not present in the current data; no separate 'remove copies' call is needed."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:54:21Z",
+          "note": "src/server/index.ts: registered registerRepositoryFileRoutes immediately after registerRepositoryInfoSyncRoutes, reusing the already-constructed repositoryFileManager and repositoryInfoSyncOrchestrator instances."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:54:38Z",
+      "completed_at": "2026-11-20T20:55:44Z",
+      "duration_ms": 66000,
+      "summary": [
+        "Verified build (tsc clean), full regression suite (1607/1607 pass), and all 4 ACs against the repository-files route module and the widened validateFieldsInput(). Status-code tables, lock ordering (assertSyncEnabled -> runLocked), best-effort regenerateForRepository with warning-on-failure logging, sync-disabled 409 behavior (GET still works), and the import body widening (empty/partial/both fields+files, unknown path, disallowed \"skip\" action) are all exercised by repository-files.test.ts and the appended repository-info-sync.test.ts cases. No bugs found."
+      ],
+      "metrics": {
+        "tests_passed": 1607,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:55:44Z",
+          "note": "No further test observations beyond those recorded incrementally (build/regression clean; test coverage for repository-files.test.ts and repository-info-sync.test.ts is adequate for the verified scope)."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:55:56Z",
+      "completed_at": "2026-11-20T20:57:25Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Audited 5 files (repository-files.ts [new route module], repository-info-sync.ts [widened validateFieldsInput], server/index.ts [wiring], plus both test files) across all 14 audit areas. Path-traversal/containment for file name/directory is enforced by validateRepositoryFileInput() (checkPathSegment, reserved '.git' segment, no leading '/'/drive letter) before any CRUD write; every mutation route gates on assertSyncEnabled() -> runLocked() and best-effort-regenerates artefacts without affecting the response on failure; GET remains available when sync is disabled per spec. The widened import body validation (files?/fields?) performs structural checks (path non-empty string, action in a fixed enum) before forwarding to applyImport(), which re-validates path membership against the live diff and the per-kind action table server-side — no client-supplied action/path is trusted beyond that point. No secrets, no new dependencies, no SSRF/deserialization/crypto surface in the changed files. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/routes/repository-files.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:57:25Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Path containment, action-vocabulary enforcement, lock ordering, and sync-disabled gating all hold server-side independent of client input. Two Low/Info hardening observations recorded separately via ledger_add_observation (no auth layer anywhere in the server — pre-existing, consistent with local-tool threat model; no audit trail for file CRUD mutations)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:57:45Z",
+      "completed_at": "2026-11-20T20:58:29Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Reviewed 3 modified/new source files (repository-files.ts, repository-info-sync.ts, server/index.ts) plus both test files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The carried-forward concern from the WP-007 handoff (applyImport()'s add/overwrite path potentially bypassing validateRepositoryFileInput()'s caps via replaceAll()'s no-validation contract) was specifically checked: security-audit confirmed applyImport() re-validates path membership against the live diff server-side independent of client input, and the route-level structural checks in validateFieldsInput() are a separate, non-overlapping concern (shape, not content-cap enforcement) — no regression found, file count/length caps are still enforced on the CRUD add/update path via RepositoryFileManager.add()/update(), which is unchanged by this WP. Build (tsc --noEmit) clean. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/routes/repository-info-sync.ts",
+          "src/server/routes/repository-files.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-files.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T20:58:29Z",
+          "note": "sendMappedError()'s fallbackStatus param cleanly shares one error-mapping function across handlers with different unmapped-error semantics (see gold-nugget observation)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T20:58:51Z",
+      "completed_at": "2026-11-20T21:00:45Z",
+      "duration_ms": 114000,
+      "summary": [
+        "Updated docs/agents/project-manifest/rest-api.md and api-surface.md to reflect WP-008's two changes: the widened POST /api/repositories/:id/info-sync/import body ({ fields?, files? }, both optional/independently empty) and the new GET/POST/PUT/DELETE /api/repositories/:id/files route module. No code-review documentation-forward items were raised for this WP (0 Documentation-Forward per the code-review pipeline)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T21:00:45Z",
+          "note": "rest-api.md: widened the import route table/description/Request Body Validation table for { fields?, files? }, and added a new 'Repository Files' section (GET/POST/PUT/DELETE /api/repositories/:id/files) mirroring the existing Projects custom-files section."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T21:00:45Z",
+          "note": "api-surface.md: added registerRepositoryFileRoutes()'s signature next to registerRepositoryInfoSyncRoutes(), plus a note on validateFieldsInput()'s widened return shape and how an unknown files path/disallowed action is rejected by applyImport() rather than the route-level structural check."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T21:00:45Z",
+  "last_updated": "2026-11-20T21:00:45Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-20T20:54:21Z",
+      "notes": [
+        "New repository-files.ts route module mirrors the repository-info-sync.ts pattern (assertSyncEnabled -> runLocked -> mutate -> best-effort regenerateForRepository). validateFieldsInput() widening changed the POST /info-sync/import contract: an empty body {} is now valid (previously 400), so the old test asserting 400 on an empty body was updated to assert 200 with fields defaulting to []. All new/changed behavior is covered in src/server/__tests__/routes/repository-files.test.ts (new) and the appended tests in repository-info-sync.test.ts."
+      ]
+    }
+  ]
+}

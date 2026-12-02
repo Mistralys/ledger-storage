@@ -1,0 +1,254 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Orchestrator: atomic `applyImport()` validation, no-op write skip, and write-pass logging",
+  "description": "**Plan Context:** This plan closes the open `applyImport()` file-validation bypass left by M2 (import-added or overwritten files skip the 64-file cap and the Label/Description caps because `RepositoryFileManager.replaceAll()` performs no validation), and adds related hardening around it.\n\n**Description:** Reorder `applyImport()` so file-set validation runs before any mutation (making the import atomic against a validation failure), skip the store rewrite entirely for field-only imports, and log write-pass outcomes (refused writes and deleted files) from both `applyImport()` and `syncRepository()` to the error log.\n\n**Scope:**\n- `src/orchestration/repository-info-sync.ts` (`applyImport()`, new private `logFilesWriteOutcome()`, its call sites in `applyImport()` and `syncRepository()`)\n- `src/server/routes/repository-info-sync.ts` (import handler `catch` comment only)\n- `src/tests/repository-info-sync.test.ts` (extended)\n- `src/server/__tests__/routes/repository-info-sync.test.ts` (extended)\n\n**Deliverables:**\n- `applyImport()` computes `filesMutated` (true when at least one resolved action is `add`, `overwrite` or `delete`), replacing the current `resolvedActions.length > 0` gate.\n- `resultFiles` is built from `localFiles` and the resolved actions before `RepositoryManager.update()` runs.\n- When `filesMutated`, `validateRepositoryFileSet()` (WP-001) runs on `resultFiles` before any mutation, its `Error` propagates unmutated, and its normalised output replaces `resultFiles` on success.\n- `RepositoryManager.update()` (field update) runs after file validation.\n- `replaceAll()` is called only when `filesMutated`; the merged payload, hash and folder write use `resultFiles` (normalised when validated, stored as-is otherwise) in every case.\n- JSDoc updated: `@throws {Error}` for an invalid resulting set when the import adds, overwrites or deletes a file; field-only imports do not validate untouched stored files.\n- `src/server/routes/repository-info-sync.ts` import handler `catch` comment names the new 400 cause.\n- New private `logFilesWriteOutcome(repositoryId, result, operation)` on `RepositoryInfoSyncOrchestrator`: appends a `warning` entry listing `skipped` paths when non-empty, and an `info` entry listing `removed` paths when non-empty, both with `Source: 'workspace-info'` and `Context.RepositoryId`; does nothing when `errorLogManager` is absent. Called with the result of `writeRepositoryFiles()` in `syncRepository()` (`operation: 'sync-files'`) and `applyImport()` (`operation: 'import'`).\n- `src/tests/repository-info-sync.test.ts` extended per the Test Plan: 64+1 import throw with unchanged Name/Description/store bytes/clone files/hash; over-length-Label incoming file refused for `add`; end-to-end hash-stability case producing a `changed` diff with `Label` as the only differing field; field-only import (Name + all `keep`/`discard`) leaves store mtime/bytes unchanged and applies the Name; store seeded directly with a legacy over-length-Label file — field-only import succeeds, a mutating import throws naming the legacy path with nothing mutated; `syncRepository()` logs `info`/`warning` `sync-files` entries on removal/refusal and logs nothing when both lists are empty or no error-log manager is injected.\n- `src/server/__tests__/routes/repository-info-sync.test.ts` extended: an import body whose resulting set is invalid returns 400 with the validator message.\n- `docs/agents/project-manifest/api-surface.md`: `applyImport()`'s new `@throws`, ordering, and validation gated on a mutating file action.\n- `docs/agents/project-manifest/rest-api.md`: `POST /import` returns 400 when the resulting file set breaks the file rules.\n- `docs/agents/project-manifest/data-flows.md`: §17 and the import paragraph — validation layers, validate-before-mutate order (gated on `filesMutated`), the no-op write rule, and write-pass logging.\n- `docs/agents/project-manifest/constraints.md`, \"Repository Custom Files (Milestone 2)\": imported files are validated set-level before any mutation whenever the import adds, overwrites or deletes a file; a field-only import does not validate untouched stored files, while a mutating import fails on any invalid stored file and names it.\n- `src/orchestration/README.md`: note on `applyImport()`'s atomicity ordering and `logFilesWriteOutcome()`.\n- `CHANGELOG.md` (single existing `## Unreleased - …` heading, no version bump): \"Security: Imported repository files are now validated like files added by hand.\"; \"Repositories: Sync now logs files it skipped or removed.\"\n- **Exit gate:** full regression run with no new failures against a recorded baseline, covering the combined work of WP-001, WP-002, WP-003, WP-005, WP-006 and WP-007. The Developer captures the baseline by running the same commands below in a temporary git worktree checked out at the run's base commit (the merge-base with the base branch), before making any change, and compares against that baseline rather than requiring a clean run:\n  - `npm test`\n  - `npm run test:gui`\n\n**Estimated Complexity:** High\n\n**Rationale:** Moving the field update after file validation is required, not cosmetic — without it, a validation failure would leave the Name/Description imported but the files not, breaking atomicity. Gating the pre-check on the same `filesMutated` condition that already gates `replaceAll()` keeps the pre-check and the choke point always in agreement about when the set is validated; an import that introduces no new file data cannot introduce an invalid file, so validating it would only block unrelated field imports on legacy rows. Logging writes rather than health-issue appearance avoids persisting a \"last seen issues\" fingerprint, which would otherwise be needed to detect \"first appearance\" across server and CLI processes; write events are already transition-only.\n\n**Rejected Approaches:** Always validating the full resulting set regardless of whether a file action mutates it was rejected — it would make a field-only import fail on a legacy-invalid file it never touches, contradicting AC-06. Validating only added/overwritten entries plus set-level count and uniqueness (a second, narrower code path) was also rejected — it needs its own logic beside the fold in `validateRepositoryFileSet()` and would still fail later at `replaceAll()` on legacy rows, so it buys nothing. For validation-bypass placement generally: validating only inside `applyImport()`'s loop leaves `replaceAll()` unsafe for the next caller, and validating only in `replaceAll()` fails late (after field mutation) and gives no per-row feedback — this WP's ordering change exists specifically to make the three-layer design (reader, this pre-check, `replaceAll()`) atomic. For the write-pass log, logging on first appearance of a health issue with persisted fingerprints was rejected — it needs new persisted state and still duplicates across processes, while write-time logging needs none and covers refused writes and deletions.\n\n**Notes:** Depends on WP-001 (`validateRepositoryFileSet()`) and WP-002 (`contentKind` must exist on `RepositoryFolderFile` before this WP's code paths touching folder files compile, and the `writeRepositoryFiles()` dedupe feeds a clean `skipped` list into the new log entries). This WP and WP-005 both edit `repository-info-sync.ts`, but in different methods (`applyImport()`/`syncRepository()` here vs. `saveSettings()`/`refresh()`/`recreateManagedClone()` in WP-005) — flagged for the Dependency Sequencer as a same-file, non-overlapping-lines pair. This WP and WP-005 additionally both extend `src/tests/repository-info-sync.test.ts` and `src/server/__tests__/routes/repository-info-sync.test.ts`, and both touch a comment in `src/server/routes/repository-info-sync.ts` (this WP's import-handler `catch` comment vs. WP-005's endpoint doc table) — different test cases and a different comment line in each, no overlapping content, also flagged for the Dependency Sequencer. The exit gate above assumes the Dependency Sequencer places this WP after WP-001/WP-002 and does not require it to run strictly last; the baseline-capture instruction makes the gate correct regardless of final ordering.\n\n**Code Observations:** `applyImport()` (L1027–L1180) mutates repository fields via `RepositoryManager.update()` before building `resultFiles`, and calls `replaceAll()` whenever `resolvedActions.length > 0` even when every action is a no-op [brief]. `resultFiles` is built from `[...localFiles]` plus actions; `keep`/`discard` leave it untouched, so with no `add`/`overwrite`/`delete` action `resultFiles` equals the stored list — confirming the `filesMutated` gate cannot cause a field-only import to fail on an untouched legacy-invalid row [brief, Architect Reviewer-verified]. The store file can be seeded directly in tests (writing JSON to the store path, bypassing `replaceAll()`) to simulate a legacy invalid row from M2's unvalidated import [brief, Planner-verified]. `ErrorLogManager.append()` is synchronous and `ErrorSeverity` includes `'warning'`/`'info'`; `Operation` is a free-form string, so the new `sync-files` operation needs no type change [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An import whose resulting file set is invalid (for example more than 64 files after add) fails with 400; the repository's Name, Description, file store, managed clone and recorded hash are all unchanged (AC-05).",
+      "met": true
+    },
+    {
+      "criterion": "An import with an add, overwrite or delete action fails with 400 when the store already holds an untouched file that breaks the rules, the message names that file's path, and nothing is mutated (AC-14).",
+      "met": true
+    },
+    {
+      "criterion": "An import whose file actions are all keep/discard does not call replaceAll(), does not run set validation, and does not rewrite the store file; field imports still apply, including when the store already holds a rule-breaking file (AC-06).",
+      "met": true
+    },
+    {
+      "criterion": "When a sync or import write skips or removes files, an error-log entry is appended: warning for skipped paths and info for removed paths, with Source: 'workspace-info', operation sync-files or import, and the repository ID; no entry is appended when both lists are empty or when no error-log manager is injected (AC-08).",
+      "met": true
+    },
+    {
+      "criterion": "Reordering applyImport() produces the same outputs as before for valid imports; existing import tests pass unchanged (part of AC-12).",
+      "met": true
+    },
+    {
+      "criterion": "npm test and npm run test:gui show no new failures against the recorded pre-run baseline, across the combined work of WP-001, WP-002, WP-003, WP-005, WP-006 and WP-007 (AC-12, exit gate).",
+      "met": true
+    },
+    {
+      "criterion": "docs/agents/project-manifest/api-surface.md, docs/agents/project-manifest/rest-api.md, docs/agents/project-manifest/data-flows.md, docs/agents/project-manifest/constraints.md, src/orchestration/README.md and CHANGELOG.md entries listed under Deliverables are present and accurate (part of AC-13).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:46:15Z",
+      "completed_at": "2026-11-23T10:57:50Z",
+      "duration_ms": 695000,
+      "summary": [
+        "Reordered applyImport() in src/orchestration/repository-info-sync.ts so the resulting file set is validated via validateRepositoryFileSet() (gated on a new filesMutated flag: at least one resolved action is add/overwrite/delete) before any mutation, including the Name/Description field update — a rejected set now leaves fields, the file store, the managed clone and the recorded hash all untouched.",
+        "replaceAll() is now called only when filesMutated, so a field-only import (all keep/discard) never validates or rewrites the file store, even when the store already holds a legacy rule-breaking row.",
+        "Added a new private logFilesWriteOutcome() on RepositoryInfoSyncOrchestrator that logs a writeRepositoryFiles() result's skipped (warning) and removed (info) paths, wired into both syncRepository() (operation sync-files) and applyImport() (operation import); a no-op when both lists are empty or no errorLogManager is injected.",
+        "Updated the applyImport() JSDoc and the two route-level comments in src/server/routes/repository-info-sync.ts to document the new 400 cause (no handler logic change needed — the existing catch already maps a plain Error to 400).",
+        "Extended src/tests/repository-info-sync.test.ts (7 new tests: atomic 64-file-cap rejection, legacy-file-naming rejection on a mutating import, field-only import skipping replaceAll/validation/store-rewrite, an over-length-Label incoming-file refusal, and three sync-files write-pass logging tests) and src/server/__tests__/routes/repository-info-sync.test.ts (1 new test mapping a validator rejection to 400).",
+        "Updated docs/agents/project-manifest/api-surface.md, rest-api.md, data-flows.md, constraints.md, src/orchestration/README.md and CHANGELOG.md to describe the atomic ordering, the filesMutated gate, and the new write-pass logging.",
+        "Captured a pre-change baseline in a temporary git worktree at the merge-base with main (npm test: 1166/0 fail; npm run test:gui: 359/0 fail) and confirmed the post-change run shows no new failures (npm test: 1655 pass/2 skipped/0 fail; npm run test:gui: 556/0 fail)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md",
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-23T10:57:50Z",
+          "note": "applyImport() gates both validateRepositoryFileSet() and replaceAll() on the same filesMutated flag, and runs validation before RepositoryManager.update(). replaceAll() still re-validates internally (per WP-001) — accepted as harmless double validation, deterministic and idempotent on an already-normalised set, and keeps replaceAll() safe for any future caller that skips this pre-check.",
+          "loc": "src/orchestration/repository-info-sync.ts:applyImport()"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:57:50Z",
+          "note": "Updated the route-table docblock and POST /import catch comment in repository-info-sync.ts to name the new 400 cause; no handler logic change needed since the catch already maps any plain Error to 400.",
+          "loc": "src/server/routes/repository-info-sync.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:57:50Z",
+          "note": "Added 7 new tests to src/tests/repository-info-sync.test.ts and 1 to the server route test covering AC-05/AC-06/AC-08/AC-14 plus a regression test for over-length-Label incoming-file refusal. All pass alongside the existing suite.",
+          "loc": "src/tests/repository-info-sync.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:57:50Z",
+          "note": "No observations of out-of-scope code smells beyond what was already logged during implementation — the touched files were clean and consistent otherwise.",
+          "loc": "src/orchestration/repository-info-sync.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:58:01Z",
+      "completed_at": "2026-11-23T10:59:39Z",
+      "duration_ms": 98000,
+      "summary": [
+        "Verified applyImport() atomicity, no-op write skip, and write-pass logging. Build (tsc) succeeds. npm test: 1655 pass/2 skipped/0 fail; npm run test:gui: 556/0 fail — matches the Developer's recorded post-change baseline exactly, no new failures. Manually traced the reordered applyImport() code path (filesMutated gate before validateRepositoryFileSet(), before RepositoryManager.update(), before replaceAll()) and confirmed it matches the spec exactly, including the folder write always using resultFiles regardless of filesMutated. Confirmed logFilesWriteOutcome() wiring in both syncRepository() (sync-files) and applyImport() (import), gated correctly on errorLogManager presence. Reviewed the new tests in src/tests/repository-info-sync.test.ts (64+1 atomic rejection with unchanged fields/store/clone/hash, legacy-row seeding via direct store write bypassing replaceAll(), field-only import skip of validation/replaceAll/store rewrite, over-length-Label incoming-file refusal, and three sync-files logging tests covering info+warning+no-op+no-manager cases) and src/server/__tests__/routes/repository-info-sync.test.ts (400 mapping for a validator rejection) — all map cleanly to AC-05/AC-06/AC-08/AC-14. Verified documentation deliverables: CHANGELOG.md has both required entries, constraints.md documents the filesMutated gate and logging behavior, rest-api.md documents the new 400 cause for /import, api-surface.md documents the new @throws and ordering."
+      ],
+      "metrics": {
+        "tests_passed": 2211,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T10:59:39Z",
+          "note": "No defects found. Implementation precisely matches the WP spec's ordering and gating requirements, and the Developer's own test additions already cover all AC edge cases thoroughly."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-23T10:59:51Z",
+      "completed_at": "2026-11-23T11:01:33Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Audited the applyImport() reorder, filesMutated gate, and new logFilesWriteOutcome() in src/orchestration/repository-info-sync.ts plus the associated route-level comment change in src/server/routes/repository-info-sync.ts, against all 14 audit areas (OWASP A01-A10 plus input validation, data handling, dependency audit, authn/authz patterns). Traced the full code path and confirmed: validateRepositoryFileSet() now runs before any mutation whenever a file action mutates the set (add/overwrite/delete), closing the M2 validation-bypass gap this WP targets; 'keep'/'discard' (the only actions possible when filesMutated is false) never touch file content, so the gate cannot be bypassed by a crafted selection; the new write-pass logging exposes only workspace-relative paths (no filesystem-path disclosure, no log-injection vector); and the 400 error path surfaces only the validator's repository-relative message. No Critical, High, or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T11:01:33Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept (OWASP A01-A10 plus input validation, data handling, dependency audit, authn/authz patterns); no Critical, High, or Medium issues identified. Non-blocking observations (1 posture, 1 hardening, 1 info) recorded via ledger_add_observation during the sweep."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-23T11:01:46Z",
+      "completed_at": "2026-11-23T11:03:13Z",
+      "duration_ms": 87000,
+      "summary": [
+        "Reviewed applyImport() reorder, filesMutated gate, logFilesWriteOutcome(), the route comment change, 8 new tests, and all 6 doc deliverables. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The reordering precisely matches the spec: validateRepositoryFileSet() now runs on the resulting file set before RepositoryManager.update() and before replaceAll(), both gated on the same filesMutated boolean, so a rejected import leaves fields/store/clone/hash untouched, and a field-only import never validates or rewrites the store. New tests (64+1 atomic rejection with unchanged fields/store/clone/hash, legacy-row seeding bypassing replaceAll(), field-only skip, over-length-Label refusal, 3 write-pass logging cases, 1 route-level 400 mapping) are well-targeted and verified passing. tsc --noEmit is clean; npm test: 1655 pass/2 skipped/0 fail, matching the recorded baseline exactly. All 6 documentation deliverables (api-surface.md, rest-api.md, data-flows.md, constraints.md, README.md, CHANGELOG.md) are present and accurately describe the atomic ordering, filesMutated gate, and write-pass logging. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-info-sync.ts",
+          "src/server/routes/repository-info-sync.ts",
+          "src/tests/repository-info-sync.test.ts",
+          "src/server/__tests__/routes/repository-info-sync.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md",
+          "CHANGELOG.md"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T11:03:13Z",
+          "note": "No Blocking or Fix-Forward findings — the implementation matches the WP spec's ordering and gating requirements exactly, and no trivial non-behavioral improvements were needed in the reviewed files."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-23T11:03:26Z",
+      "completed_at": "2026-11-23T11:04:07Z",
+      "duration_ms": 41000,
+      "summary": [
+        "No version bump (project convention: package.json is not the release-version source and the CHANGELOG uses a bare 'Unreleased' heading with no number assigned pre-release). Both required CHANGELOG entries (\"Security: Imported repository files are now validated like files added by hand.\" and \"Repositories: Sync now logs files it skipped or removed.\") were already correctly merged by the Developer into the single existing Unreleased heading — verified accurate, no second heading opened, no curation needed. package.json left at 0.3.0 unchanged. No migration guide required (no breaking change). No context.yaml update needed (changes are within existing module directories, picked up by ctx generate's glob matching). Build (tsc --noEmit) clean, no debug artifacts in the diff, dependencies unaffected. Deployment-ready."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-11-23T11:04:07Z",
+          "note": "Skipped version bump per established project convention: package.json's version field has never tracked CHANGELOG releases (confirmed historically across v1.4.0-v1.6.0), and CHANGELOG.md assigns a version number to its newest heading only at actual release time, not while work lands. The bare 'Unreleased' heading was preserved; no WIP version computation was applicable."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-23T11:04:07Z",
+          "note": "Verified both of this WP's CHANGELOG bullets are present verbatim under the existing Unreleased heading and accurately reflect the shipped behavior (validate-before-mutate on applyImport, and write-pass logging on sync/import)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T11:04:07Z",
+          "note": "No observations beyond the version/changelog decisions above — touched files are clean, build is clean, no debug artifacts."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-23T11:04:41Z",
+      "completed_at": "2026-11-23T11:05:16Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Verified the documentation deliverables that the Developer already produced for the applyImport() atomicity, no-op write skip, and write-pass logging work. api-surface.md documents the filesMutated gate, validate-before-mutate ordering, and logFilesWriteOutcome() precisely. rest-api.md documents the new 400 cause for POST /import. data-flows.md §16/§17 document the filesMutated-gated validation order and the write-pass logging call sites. constraints.md's \"Repository Custom Files (Milestone 2)\" section documents the filesMutated gate and the write-pass logging behavior. src/orchestration/README.md documents the atomicity ordering and logFilesWriteOutcome(). CHANGELOG.md has both required bullets verbatim under the single Unreleased heading. No gaps found — all six deliverables are present and accurate; no documentation-forward items were flagged by Code Review; no changes were needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-23T11:05:16Z",
+          "note": "No documentation observations — the Developer's own documentation updates were verified accurate and complete against the implementation; QA, Security Audit, and Code Review all independently confirmed the same docs, and no documentation-forward items were raised by Code Review. Adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-23T11:05:16Z",
+  "last_updated": "2026-11-23T11:05:16Z"
+}

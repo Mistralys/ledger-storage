@@ -1,0 +1,268 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Main folder module (repository-main-folder.ts)",
+  "description": "**Plan Context:** This plan adds an opt-in, per-repository workspace info sync that writes a versioned `.workspace/info.json` (Id, Name, Description, informational Url) into a Paralizer-managed main-folder clone, with hash-based direction detection and a GUI status/import/commit-&-push experience; custom files are deferred to Milestone 2.\n\n**Description:** Resolves and git-inspects the managed main folder, and creates or removes the managed partial/sparse clone that is the only location Paralizer ever reads or writes `.workspace/` from.\n\n**Scope:**\n- `src/orchestration/repository-main-folder.ts` (new)\n\n**Deliverables:**\n- `MANAGED_MAIN_FOLDER_DIR = 'repositories'`, `getManagedMainFolderRoot(config)`, `resolveMainFolderPath(config, repoId)` (`path.join(config.storageFolder, 'repositories', repoId)`).\n- `MainFolderInspection { exists; isGitRepository; remoteUrl (stripped); remoteMatches; currentBranch; defaultBranch; ahead; behind; pendingChanges: string[] }` and `inspectMainFolder(folder, repoUrl): Promise<MainFolderInspection>`, running independent git calls in parallel and skipping git entirely when the folder does not exist. `remoteMatches` uses `remoteUrlsMatch()`; `pendingChanges` from path-scoped porcelain status; ahead/behind against `refs/remotes/origin/<defaultBranch>`.\n- `createManagedClone(config, repo, authUrl): Promise<{ path; defaultBranch; filterFallback: boolean }>`: guard destination → `git clone --filter=blob:none --no-checkout` → detect `FILTER_UNSUPPORTED_WARNING` → `sparse-checkout set --cone <folderName>` → `getDefaultBranch()` → verify `refs/remotes/origin/<default>` exists, throwing `MainFolderPreconditionError` when it does not (empty remote / no resolvable default branch) → `checkout <default>`. Any failure from clone onward removes the partially created destination before the error propagates.\n- `removeManagedClone(config, repoId): boolean` using the same two-layer guard (strict-descendant lexical + `escapesRootViaRealpath()`) as `removeRepositoryFromProject()`.\n- `deriveMainFolderIssues(inspection): HealthIssue[]` and `isMainFolderUsable(inspection)`.\n- Error classes `MainFolderGitError` and `MainFolderPreconditionError` (both exported, messages credential-stripped).\n\n**Estimated Complexity:** High\n\n**Rationale:** `getDefaultBranch()` falls back to the literal `'main'` without checking the ref exists, so an empty remote or one missing that branch would otherwise fail at checkout with an opaque error; verifying the ref first and throwing a clear, typed precondition error turns that into an actionable 409. Partial clone with `origin` holding the authenticated URL matches the existing workspace-clone convention, since lazy blob fetches need it.\n\n**Rejected Approaches:** A user-chosen main folder path (dedicated clone or STABLE clone) was dropped by the user — it needed path validation, SSH/HTTPS remote equivalence, a wrong-branch guard for feature branches, never-reconfigure rules, and writes outside Paralizer's storage, for little added value once Import and Commit & Push both work on the managed clone (recorded as Deferred Item 5, additive via a future mode field). Probing the server first or retrying without `--filter` on a fallback were rejected — git already falls back to a full clone by itself, so a retry would duplicate work.\n\n**Notes:** Depends on WP-001 (`HealthIssue`), WP-002 (`resolveRemoteAuth` supplies `authUrl`) and WP-003 (clone filter/sparse-checkout options, `git-remote.ts` functions). Required by WP-007. Local-path clones ignore `--filter`, so clone-filter tests use `file://` URLs with `uploadpack.allowFilter=true` on the fixture origin [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Enabling sync creates `{storageFolder}/repositories/{repoId}/` as a partial clone (`--filter=blob:none`) with cone sparse checkout of the info folder, on the default branch.",
+      "met": true
+    },
+    {
+      "criterion": "A server without filter support produces a full clone with `filterFallback: true` and no thrown error.",
+      "met": true
+    },
+    {
+      "criterion": "`createManagedClone()` against an empty remote (no commits) or one whose resolved default branch does not exist throws `MainFolderPreconditionError` (\"push an initial commit first\") and leaves no destination folder; any other clone failure (e.g. unreachable) throws `MainFolderGitError` and likewise leaves no destination folder.",
+      "met": true
+    },
+    {
+      "criterion": "`removeManagedClone()` refuses to remove a path outside the managed root, including through a symlink.",
+      "met": true
+    },
+    {
+      "criterion": "`inspectMainFolder()` correctly reports a missing folder, a non-git folder, a remote mismatch, the wrong branch, ahead/behind counts, and pending changes limited to the info folder.",
+      "met": true
+    },
+    {
+      "criterion": "`resolveMainFolderPath()` never accepts or derives from a user-supplied path; `RepositoryInfoSyncSettings` (WP-004) carries no path/mode field.",
+      "met": true
+    },
+    {
+      "criterion": "`src/tests/repository-main-folder.test.ts` (new) covers AC-03, AC-04, AC-09, AC-13.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:24:35Z",
+      "completed_at": "2026-11-20T15:31:25Z",
+      "duration_ms": 410000,
+      "summary": [
+        "Added src/orchestration/repository-main-folder.ts: resolves the managed main folder path ({storageFolder}/repositories/{repoId}), git-inspects it (inspectMainFolder, running independent read-only git calls in parallel and skipping git entirely when the folder is absent), creates it as a partial/sparse clone on the default branch (createManagedClone), removes it through a two-layer path-traversal guard matching removeRepositoryFromProject() (removeManagedClone), and derives main-folder-level health issues/usability (deriveMainFolderIssues, isMainFolderUsable). New src/tests/repository-main-folder.test.ts exercises this against real git fixtures (file:// origins, with and without uploadpack.allowFilter enabled on the fixture origin)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-main-folder.ts",
+          "src/tests/repository-main-folder.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 1294,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-11-20T15:31:25Z",
+          "note": "Verified empirically (sandbox git clone against a local file:// origin without uploadpack.allowFilter) that a server without partial-clone filter support does NOT fail `git clone --filter=blob:none`: git silently falls back to a full clone, exits 0, and only emits FILTER_UNSUPPORTED_WARNING as a stderr warning. createManagedClone() therefore detects filterFallback by inspecting stderr on an already-successful clone rather than retrying without --filter, matching the plan's explicit Rejected Approaches note that a manual retry would duplicate work git already performs.",
+          "loc": "src/orchestration/repository-main-folder.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:31:25Z",
+          "note": "removeManagedClone() returns false (refuses silently) rather than throwing on a guard rejection or a missing folder, unlike removeRepositoryFromProject() which throws — matches this function's boolean-returning contract specified in the WP description, where both failure modes are ordinary \"nothing to do\" outcomes for this callsite rather than exceptional conditions.",
+          "loc": "src/orchestration/repository-main-folder.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:31:25Z",
+          "note": "deriveMainFolderIssues()/isMainFolderUsable() are deliberately scoped to the main folder's own git state only (missing/not-git/remote-mismatch/wrong-branch); sync-state issues (e.g. info-sync-import-available) are left to the sync orchestrator (WP-007), which derives them from evaluateRepositoryInfoSync() in repository-info.ts. isMainFolderUsable() does not require being on the default branch — a wrong-branch condition still permits read-only sync evaluation; only commitAndPush() (WP-007) refuses outright when off the default branch.",
+          "loc": "src/orchestration/repository-main-folder.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:31:25Z",
+          "note": "Confirmed (via sandbox git sparse-checkout experiment) that cone-mode sparse-checkout always keeps root-level files/directories visible regardless of the configured cone path — only non-root directories are actually excluded. Worth keeping in mind for any future GUI copy that describes the managed clone's working-tree contents, since it is not a full \"only .workspace/ is visible\" guarantee.",
+          "loc": "src/orchestration/repository-main-folder.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:31:38Z",
+      "completed_at": "2026-11-20T15:33:45Z",
+      "duration_ms": 127000,
+      "summary": [
+        "Verified repository-main-folder.ts end-to-end: build (tsc --noEmit, npm run build) is clean; all 22 new tests in src/tests/repository-main-folder.test.ts pass; full regression suite (npm test) passes 1294/1294 with no failures. Manually exercised two edge cases beyond the test file's scope: (1) a non-standard default branch name (\"trunk\") is correctly resolved and checked out rather than falling back to a hardcoded \"main\"; (2) empty-repoId path resolution collapses to the managed root, and removeManagedClone() correctly refuses to delete it via its existing equality guard. All 7 acceptance criteria verified and met."
+      ],
+      "metrics": {
+        "tests_passed": 1294,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:33:45Z",
+          "note": "Non-standard default branch name (not main/master, e.g. 'trunk') verified manually to resolve and check out correctly — recommend adding this as a permanent regression test in src/tests/repository-main-folder.test.ts since getDefaultBranch() falls back to a literal 'main' and this path is otherwise unexercised."
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:33:56Z",
+      "completed_at": "2026-11-20T15:36:44Z",
+      "duration_ms": 168000,
+      "summary": [
+        "Audited src/orchestration/repository-main-folder.ts (and its direct dependencies: git-clone.ts, git-branch.ts, git-remote.ts, git-commit.ts, git-credentials.ts, remote-auth.ts, path-guard.ts) across all 14 audit areas. No Critical, High, or Medium findings. Security sign-off: PASS. 4 Low/Info hardening observations recorded (write-guard consistency on the create path, credential-cleartext-in-.git/config posture note shared with pre-existing clone sites, missing audit-trail logging left to WP-007, and a pre-existing ref-traversal caveat in a dependency with no realistic reachability here)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-main-folder.ts",
+          "src/tests/repository-main-folder.test.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-branch.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-commit.ts",
+          "src/git/git-credentials.ts",
+          "src/orchestration/remote-auth.ts",
+          "src/utils/path-guard.ts",
+          "src/models/repository/repository.manager.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:36:44Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. repoId path construction is safe (kebab-case validated at the model boundary before reaching resolveMainFolderPath); all git invocations use argv-based spawn (shell: false) with per-argument validation (refname/identity/'-'-prefix guards); removeManagedClone()'s two-layer lexical+realpath symlink-escape guard correctly handles broken-symlink evasion per the shared path-guard.ts helpers (and their existing test coverage in path-guard.test.ts); error messages are consistently credential-stripped via stripEmbeddedCredentials()."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:36:56Z",
+      "completed_at": "2026-11-20T15:37:57Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Reviewed 2 files (repository-main-folder.ts, repository-main-folder.test.ts). 0 Blocking, 0 Fix-Forward applied, 0 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/repository-main-folder.ts",
+          "src/tests/repository-main-folder.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:37:57Z",
+          "note": "createManagedClone()'s destination guard uses fs.existsSync only, not the two-layer lexical+realpath guard removeManagedClone() uses. Confirmed low severity (requires attacker already able to plant a dangling symlink under the managed root, which repoId kebab-case validation at the model boundary otherwise prevents reaching) — consistent with the Security Auditor's Low rating. Recommend a future Developer touchback to align the two guard contracts for consistency; not blocking since the current behavior is not exploitable under normal inputs."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:37:57Z",
+          "note": "The .git/config credential-cleartext posture (Security Auditor item 2) and missing audit-trail logging for clone create/remove (item 3) are both deferred: the former matches pre-existing precedent elsewhere in the codebase and is a cross-cutting posture item, not a regression introduced here; the latter is explicitly intended to be added at the WP-007 orchestrator level, not this module. Both confirmed as appropriately out of scope for WP-006 rather than gaps in this WP."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:37:57Z",
+          "note": "branchExists() ref-traversal caveat (Security Auditor item 4) lives in git-branch.ts, a dependency outside this WP's scope, and is already documented in its own docstring with no realistic reachability path from this module's usage. No action needed here."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-20T15:38:08Z",
+      "completed_at": "2026-11-20T15:40:33Z",
+      "duration_ms": 145000,
+      "summary": [
+        "Documented the new src/orchestration/repository-main-folder.ts module across the manifest: added a full \"Main Folder (repository-main-folder.ts)\" API-surface section (types, functions, error classes, and three explanatory notes on the no-user-path rationale, the createManagedClone() sequence/filterFallback detection, and the removeManagedClone()/isMainFolderUsable() scoping decisions); added the module to src/orchestration/README.md's Files table; added the module as a third consumer in the shared Path Guard \"Two distinct roots\" note; and recorded the two non-blocking deferred items from the code-review/security-audit handoff (existsSync-only create-path guard, deferred audit-trail logging) as a new bullet in constraints.md's Known Input Validation Gaps section. Delegated to ctx-architect to run `ctx generate`, which picked up the new file automatically via the orchestration module's existing glob pattern — no context.yaml/module-context.yaml edits were needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md",
+          ".context/modules/orchestration/architecture-core.md",
+          ".context/modules/orchestration/overview.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:39:05Z",
+          "note": "Added a new \"Main Folder (repository-main-folder.ts)\" section to docs/agents/project-manifest/api-surface.md documenting MANAGED_MAIN_FOLDER_DIR, getManagedMainFolderRoot, resolveMainFolderPath, MainFolderInspection, inspectMainFolder, deriveMainFolderIssues/isMainFolderUsable, createManagedClone/CreateManagedCloneResult, removeManagedClone, and the two new error classes — this module had no manifest entry at all prior to this pass. Also updated the shared Path Guard \"Two distinct roots\" consumer note to list repository-main-folder.ts's removeManagedClone() guard alongside the two pre-existing consumers.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-20T15:39:07Z",
+          "note": "Added repository-main-folder.ts to src/orchestration/README.md's Files table (it listed every other orchestration module but was missing this new one).",
+          "loc": "src/orchestration/README.md"
+        },
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-20T15:39:30Z",
+          "note": "Added a bullet to docs/agents/project-manifest/constraints.md's \"Known Input Validation Gaps\" section recording the two deferred, non-blocking items from the code-review/security-audit handoff notes: createManagedClone()'s existsSync-only destination guard (vs. removeManagedClone()'s two-layer guard) and the absence of audit-trail logging for managed-clone create/remove (intended for the sync-orchestrator WP). This mirrors the section's existing pattern of tracking known-but-deferred gaps so a future developer touchback or the sync-orchestrator WP can find them without re-deriving from pipeline history.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-20T15:40:33Z",
+  "last_updated": "2026-11-20T15:40:33Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-20T15:33:45Z",
+      "notes": [
+        "All AC verified and passing. One suggestion for the next Developer touchback (not blocking): add a test case with a non-main/master default branch name to guard against getDefaultBranch()'s literal 'main' fallback ever masking a resolution bug."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-20T15:36:44Z",
+      "notes": [
+        "Security audit PASS, no blocking findings. 4 Low/Info observations recorded for the Reviewer/future cleanup: (1) createManagedClone()'s destination guard uses only fs.existsSync rather than the two-layer lexical+realpath guard removeManagedClone() uses — recommend aligning for consistency even though not currently exploitable; (2) the managed clone's .git/config persists the injected credential token in cleartext, matching existing precedent in workspace-orchestrator.ts/repository-orchestrator.ts — flagged as a posture item for a future cross-cutting review, not a regression; (3) no audit-trail logging in this module for clone create/remove — confirm WP-007 adds it at the orchestrator level; (4) branchExists() (git-branch.ts, a dependency) has a documented-but-low-reachability ref-traversal gap already called out in its own docstring."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-20T15:37:57Z",
+      "notes": [
+        "WP-006 PASS. Downstream for WP-007: deriveMainFolderIssues()/isMainFolderUsable() intentionally leave sync-state issues to the orchestrator; isMainFolderUsable() does not require default-branch checkout (wrong-branch is a warning, not disqualifying) — only commitAndPush() must refuse off-default-branch. Confirm WP-007 adds audit-trail logging for clone create/remove per the security-audit handoff note. Non-blocking cleanup items (guard consistency on createManagedClone's destination check, a permanent 'trunk'-style default-branch regression test) are recorded as code-review observations for a future touchback, not required before merge."
+      ]
+    }
+  ]
+}

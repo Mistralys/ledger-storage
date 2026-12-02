@@ -1,0 +1,271 @@
+{
+  "work_package_id": "WP-015",
+  "title": "StoreOrchestrator (lifecycle, review, aliases, move)",
+  "description": "**Plan Context:** Milestone 2 introduces project stores: a built-in default store plus registered folder stores holding shareable project definitions, with globally unique project IDs, repository aliasing and materialize, machine-local Notes, a trust-gated connect flow and Settings-tab management.\n\n**Description:** Implement the store lifecycle orchestrator: preview, create, connect with the trust gate, edit, registration-only disconnect, alias editing, refresh, acknowledge and project move.\n\n**Scope:**\n- `src/orchestration/store-orchestrator.ts` (new)\n- Test: `src/tests/store-orchestrator.test.ts` (new)\n\n**Deliverables:**\n- `StoreOrchestrator` constructed from one `StoreOrchestratorDeps` object (registry, `ProjectManager`, `RepositoryManager` read-only, `ErrorLogManager`, all required) with `previewStore`, `createStore`, `connectStore`, `editStore`, `disconnectStore`, `listAliases/setAlias/removeAlias`, `refreshStore`, `acknowledgeStore`, `moveProject`.\n\n**Estimated Complexity:** High\n\n**Rationale:** The trust gate is enforced server-side because the server has no authentication and any local caller could post a connect; the acknowledgement field makes it explicit and auditable. Disconnect is registration-only because it is the only operation that cannot lose data. `createStore` refuses an ID with existing local state as the cheap guard against stale overlay inheritance.\n\n**Rejected Approaches:** A GUI-only warning (bypassable by any local caller); signed stores or author allowlists (key management far beyond scope); requiring projects to be moved before disconnect (itself a data-moving operation); deleting overlay state on disconnect (would lose notes/aliases reconnect should restore); a random `InstanceId` in `store.json` (heavier than the problem); one orchestrator for all flows, positional constructor parameters (a missing dependency becomes a runtime wiring gap).\n\n**Notes:** High complexity justified: the lifecycle flows share one dependency set and one fixture. Depends on WP-012, WP-013, WP-014 and WP-011 (`writeMarker`). Materialize and regeneration are the separate WP-016 orchestrator. Consumed by WP-019 and WP-020.\n\n**Code Observations:** Audit entries use `Source: '...-audit'` in the error log [brief]. `RepositoryManager` is injected read-only here for alias target validation [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-011",
+    "WP-012",
+    "WP-013",
+    "WP-014"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`previewStore(path)` registers nothing and returns marker (name, description), per-project summary (directive counts, custom files with `executable` flag, repository URLs), ID conflicts, and whether machine-local state exists for the marker's ID.",
+      "met": true
+    },
+    {
+      "criterion": "`createStore` writes `.workspace/store.json` (Name, optional Description) and `.workspace/projects/` into a new or empty folder, refuses a non-empty folder without marker, refuses a path overlapping `storageFolder`/`projectsFolder`, and refuses an ID for which `stores-state/{id}.json` exists (writing nothing).",
+      "met": true
+    },
+    {
+      "criterion": "`connectStore` requires `trustAcknowledged: true`, rejects ID conflicts listing every colliding ID and owner with no partial connect, sets the reviewed fingerprint and appends a `store-audit` entry.",
+      "met": true
+    },
+    {
+      "criterion": "`editStore` validates name/description with `normalizeDescription` before any write, writes the marker first and the registration mirror second (a failing marker write leaves the mirror untouched), and `path` re-pointing re-validates marker ID equality and conflicts; a non-writable store rejects edit.",
+      "met": true
+    },
+    {
+      "criterion": "`disconnectStore` removes only the `config.json` registration entry: hashes of the store tree, the `stores-state/` directory and workspace/generated files are identical before and after, other config keys are intact; it returns vanished project IDs and `STORE_DISCONNECT_NOTICE`, the IDs stop being reserved, and an audit entry is written.",
+      "met": true
+    },
+    {
+      "criterion": "Reconnecting the same folder requires trust again, restores projects, Notes, Activity and aliases and resets `ReviewedFingerprint`; if a vanished ID was reused elsewhere meanwhile, connect is rejected without partial connect and the overlay is not applied to the other project.",
+      "met": true
+    },
+    {
+      "criterion": "`listAliases/setAlias/removeAlias` validate through `RepositoryAliasMap`, persist only in `stores-state/{storeId}.json`, write audit entries, report a dangling alias after repository deletion, and two stores can hold different aliases for the same repository.",
+      "met": true
+    },
+    {
+      "criterion": "External edits to instruction-bearing content set `contentChangedSinceReview`, Paralizer's own writes do not, and `acknowledgeStore` clears it and appends a `store-audit` entry (`Operation: 'acknowledge-store'`, store ID, new fingerprint); `refreshStore` refreshes the snapshot and the description mirror.",
+      "met": true
+    },
+    {
+      "criterion": "`moveProject` delegates to `ProjectManager.moveToStore` and surfaces its errors.",
+      "met": true
+    },
+    {
+      "criterion": "Two stores with the same Name coexist while a duplicate ID is rejected; the deps type is exported with every field named, so a missing dependency is a compile error at the construction site.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:05:58Z",
+      "completed_at": "2026-11-26T11:10:36Z",
+      "duration_ms": 278000,
+      "summary": [
+        "Implemented StoreOrchestrator (preview, create, trust-gated connect, edit, registration-only disconnect, aliases, refresh, acknowledge, move) built from one exported StoreOrchestratorDeps object.",
+        "Added src/tests/store-orchestrator.test.ts covering every acceptance criterion; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-orchestrator.ts",
+          "src/tests/store-orchestrator.test.ts",
+          "src/models/store/folder-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:10:36Z",
+          "note": "StoreOrchestratorDeps has a fifth field `locations` (storageFolder/projectsFolder) beyond the four named in the WP: the registry keeps its config private and the overlap checks plus unregistered preview backend need both folders. Still a required, named field.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:10:36Z",
+          "note": "Audit entries: Source 'store-audit', Severity 'audit', Operations create-store/connect-store/edit-store/disconnect-store/set-alias/remove-alias/acknowledge-store; ErrorLogContext has no StoreId, so the store ID is in Message and a JSON Details string (StoreId, Fingerprint, ...). Audit write failures are swallowed to stderr so they never undo an action.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:10:36Z",
+          "note": "previewStore excludes the marker's own store ID from conflicts (a registered store never conflicts with itself); connect refuses an already registered ID separately. editStore only requires writability when the marker must change, so re-pointing an unavailable store to a moved folder works. createStore requires a strictly empty folder (even .git is refused).",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:10:36Z",
+          "note": "overlaps() duplicates the private helper in folder-project-store.ts and readMarkerAt() mirrors the backend's marker read; exporting both from the model layer (or path-guard) would remove the drift risk.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:10:36Z",
+          "note": "Added additive readStoreSide(id) used by previewStore; no behaviour change to existing methods.",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:10:57Z",
+      "completed_at": "2026-11-26T11:11:58Z",
+      "duration_ms": 61000,
+      "summary": [
+        "tsc builds clean.",
+        "store-orchestrator tests: 29/29 pass, covering every AC.",
+        "Full suite: 2017 pass, 0 fail, 2 skipped."
+      ],
+      "metrics": {
+        "tests_passed": 2017,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:11:50Z",
+          "note": "No orchestrator-level test or explicit check for relative or non-absolute store paths in previewStore/createStore/connectStore; confirm the route layer (WP-019) rejects them. Also no test that a non-boolean trustAcknowledged (e.g. string \"true\") is rejected, although the code uses strict === true.",
+          "loc": "src/orchestration/store-orchestrator.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:12:06Z",
+      "completed_at": "2026-11-26T11:12:34Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Audited store-orchestrator.ts and the readStoreSide addition across all 14 areas. The trust gate uses strict === true before any I/O. Marker IDs are kebab-validated before use in stores-state paths, so there is no path traversal. Create/edit overlap, realpath and duplicate-path checks hold; disconnect only removes the registration. Re-point retains the reviewed fingerprint. npm audit reports 0 vulnerabilities and no manifest changes. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-orchestrator.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/models/store/store-registry.ts",
+          "src/models/store/store-local-state.ts",
+          "src/models/store/store-marker.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:12:34Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Two low observations recorded (path hygiene/log message, route-layer Origin check for trust gate)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:12:43Z",
+      "completed_at": "2026-11-26T11:13:03Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed store-orchestrator.ts (789 lines). 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS. Clean layering, validate-before-write ordering, rollback on partial failure, server-side trust gate, registration-only disconnect, single required deps object."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/store-orchestrator.ts",
+          "src/models/store/folder-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-26T11:13:03Z",
+          "note": "[documentation-forward] api-surface.md needs StoreOrchestrator, StoreOrchestratorDeps (incl. the fifth `locations` field), the exported preview/input/result types, STORE_AUDIT_SOURCE and FolderProjectStore.readStoreSide(); the orchestration README should describe the store lifecycle orchestrator and its store-audit operations."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:13:03Z",
+          "note": "[documentation-forward] constraints.md should note the connectStore error mapping (plain Error 400 without trust, StoreConflictError 409, StoreReadOnlyError) and that route layer (WP-019) must reject relative store paths."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-26T11:13:10Z",
+      "completed_at": "2026-11-26T11:13:41Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Added a Store Orchestrator section to api-surface.md (deps incl. locations field, preview/input/result types, STORE_AUDIT_SOURCE, trust gate, audit operations) and FolderProjectStore.readStoreSide().",
+        "Added the connect error mapping and route-layer path/trust validation requirement to constraints.md.",
+        "Described StoreOrchestrator in the orchestration README; regenerated .context via ctx generate.",
+        "Both documentation-forward items addressed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/orchestration/README.md",
+          ".context/"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-26T11:13:41Z",
+          "note": "data-flows.md has no store lifecycle flow; add after WP-019 routes exist. overlaps()/readMarkerAt() duplication is deferred debt.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-26T11:13:41Z",
+  "last_updated": "2026-11-26T11:13:41Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-26T11:10:36Z",
+      "notes": [
+        "Not-yet-done outside this WP: manifest docs (api-surface.md, orchestration README) for StoreOrchestrator and FolderProjectStore.readStoreSide belong to the documentation stage.",
+        "WP-019/WP-020 consume StoreOrchestrator; construct it with { registry, projectManager, repositories, errorLogManager, locations: config }. connectStore throws a plain Error (400) without trust, StoreConflictError (409) for ID/path conflicts, StoreReadOnlyError for default-store edit/disconnect.",
+        "Full suite: 1627 of 1629 pass, none fail."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-11-26T11:11:58Z",
+      "notes": [
+        "All ACs verified by passing tests. Low-priority edge case logged: relative-path and non-boolean trust inputs untested at the orchestrator level."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-26T11:13:03Z",
+      "notes": [
+        "Documentation: see two documentation-forward items. Low-priority deferred debt: duplicated overlaps()/readMarkerAt() with folder-project-store.ts."
+      ]
+    }
+  ]
+}
