@@ -74,6 +74,7 @@ Derived from the existing commit history.
 | `Projects` | Changes under `store/<tool>/…` (project folders, `.meta.json`) |
 | `Knowledge` | `store/.knowledge/*-insights.json` |
 | `Repos` | `store/.repositories.json` |
+| `Tasks` | `store/.tasks/tasks.json` |
 
 ### Verbs
 
@@ -83,7 +84,7 @@ Derived from the existing commit history.
 
 ### Grouping Rules
 
-- One commit per data domain: projects, knowledge and repos are never mixed.
+- One commit per data domain: projects, knowledge, repos and tasks are never mixed.
 - One commit per tool's project set.
 - Register a repository (`Repos:`) before adding its projects.
 

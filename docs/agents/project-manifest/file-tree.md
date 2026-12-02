@@ -24,6 +24,11 @@ ledger-storage/
     │                            per-repository namespaced layout, i.e. one folder per
     │                            registered `id` under `store/`, each holding its own
     │                            project folders).
+    ├── .tasks/
+    │   └── tasks.json             — Cross-repository task list managed by AI Insights:
+    │                                `version`, `last_updated`, and a `tasks` array (each
+    │                                with `id`, `text`, `tags`, `priority`, `completed`,
+    │                                `reference`, `color`, and timestamps).
     ├── .knowledge/
     │   ├── global-insights.json     — Cross-repository insights (`scope: "global"`).
     │   └── {repo-id}-insights.json  — Insights scoped to one repository

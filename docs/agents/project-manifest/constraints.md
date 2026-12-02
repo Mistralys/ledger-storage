@@ -5,7 +5,8 @@
 - Every file under `store/` is written by the AI Insights MCP server, GUI, or
   Python orchestrator running in the separate `ai-insights` workspace. Do not
   hand-edit `project-ledger.json`, `.meta.json`, `WP-*.json`,
-  `.repositories.json`, `.migration-state.json`, or any `.knowledge/*.json` file
+  `.repositories.json`, `.migration-state.json`, `.tasks/tasks.json`, or any
+  `.knowledge/*.json` file
   — these are read and written by code that assumes a specific schema, and a
   hand edit can silently desynchronize `.meta.json` from `project-ledger.json`,
   or break JSON parsing for every project in a repository namespace.
@@ -16,8 +17,8 @@
 ## Commit Conventions
 
 - Follow the root `AGENTS.md` for commit labels (`Projects`, `Knowledge`,
-  `Repos`), grouping rules, and verb choice. Never mix data domains — projects,
-  knowledge, and repos — in one commit.
+  `Repos`, `Tasks`), grouping rules, and verb choice. Never mix data domains —
+  projects, knowledge, repos, and tasks — in one commit.
 - Register a repository in `store/.repositories.json` (a `Repos:` commit) before
   committing its first project folder under `store/{repo-id}/` (a `Projects:`
   commit).
