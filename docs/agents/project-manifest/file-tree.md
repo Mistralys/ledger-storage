@@ -14,6 +14,21 @@ ledger-storage/
 │   └── agent-memory/      — Per-agent scratch/memory folders (e.g. `git-committer/`,
 │                            `agents-md-curator/`), created on demand when an agent
 │                            works in this repo standalone via Claude Code.
+├── workspaces/            — Workspace definitions written by the Parallelizer
+│   │                        workspace management tool (see below).
+│   └── .workspace/
+│       ├── store.json         — Store descriptor (`Kind: "paralizer-store"`, `Id`, `Name`,
+│       │                        `Description`, `SchemaVersion`).
+│       └── projects/
+│           └── {project-id}/
+│               ├── project.json       — One workspace project: its `Repositories` and its
+│               │                        `Workspaces` (e.g. `STABLE`, `DEV`), each with
+│               │                        descriptions, timestamps and optional `CustomFiles`
+│               │                        definitions.
+│               └── workspace-files/
+│                   └── {WORKSPACE}/{custom-file-id}/
+│                                  — Content of a custom workspace file defined in
+│                                    `project.json` (e.g. `.ai-insights-workspace.json`).
 └── store/                 — The data store itself. Everything below is generated.
     ├── .repositories.json     — Registry of every repository known to AI Insights:
     │                            `id` (the folder name used under `store/`), `label`,
@@ -60,6 +75,10 @@ ledger-storage/
 
 ## Notes
 
+- `workspaces/` is a separate storage area from `store/`: it holds the workspace
+  settings and custom workspace file definitions of the Parallelizer tool, not
+  AI Insights data. Its layout is owned by that tool; the tree above describes
+  only what is currently known.
 - Folder and file names for a given project are assigned by the AI Insights MCP
   server (e.g. `ledger_initialize_project`, `ledger_complete_pipeline`) and the
   orchestrator's log writer — never by hand. See `constraints.md`.

@@ -21,7 +21,8 @@ This repository's canonical documentation is the [project manifest](docs/agents/
 ## Repository Overview
 
 This repository (`ledger-storage`) is a data store, not a code project. It holds
-AI Insights project data, knowledge files and repository registrations — see
+AI Insights project data, knowledge files and repository registrations, plus the
+Parallelizer tool's workspace definitions under `workspaces/` — see
 `file-tree.md` in the manifest above for the full annotated layout.
 
 ## Manifest Maintenance Rules
@@ -75,6 +76,7 @@ Derived from the existing commit history.
 | `Knowledge` | `store/.knowledge/*-insights.json` |
 | `Repos` | `store/.repositories.json` |
 | `Tasks` | `store/.tasks/tasks.json` |
+| `Workspaces` | `workspaces/**` (Parallelizer workspace settings and custom workspace files) |
 
 ### Verbs
 
@@ -84,7 +86,7 @@ Derived from the existing commit history.
 
 ### Grouping Rules
 
-- One commit per data domain: projects, knowledge, repos and tasks are never mixed.
+- One commit per data domain: projects, knowledge, repos, tasks and workspaces are never mixed.
 - One commit per tool's project set.
 - Register a repository (`Repos:`) before adding its projects.
 

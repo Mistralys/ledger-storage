@@ -13,6 +13,9 @@ on. Nothing under `store/` is written by hand — it is produced by the AI Insig
 MCP server, GUI, and Python orchestrator running in a *separate* workspace
 (`ai-insights`), which may not be checked out alongside this repository.
 
+A second, unrelated area, `workspaces/`, holds the workspace settings and custom
+workspace file definitions of the Parallelizer workspace management tool.
+
 Because agents (particularly the Git Committer) may work in this repository in
 isolation, with no access to the `ai-insights` codebase that produces this data,
 this manifest exists to explain what each file and folder represents without

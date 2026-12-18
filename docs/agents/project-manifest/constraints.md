@@ -10,6 +10,9 @@
   — these are read and written by code that assumes a specific schema, and a
   hand edit can silently desynchronize `.meta.json` from `project-ledger.json`,
   or break JSON parsing for every project in a repository namespace.
+- Every file under `workspaces/` is written by the Parallelizer workspace
+  management tool. Do not hand-edit `store.json`, `project.json`, or any file
+  under `workspace-files/` — the tool owns their schema (`SchemaVersion`).
 - `plan.md` and `synthesis.md` are Markdown, not JSON, but are still generated
   artifacts (a plan import or a synthesis pipeline run) — treat them as
   read-only project history, not editable documentation.
@@ -22,6 +25,8 @@
 - Register a repository in `store/.repositories.json` (a `Repos:` commit) before
   committing its first project folder under `store/{repo-id}/` (a `Projects:`
   commit).
+- Changes under `workspaces/` use the `Workspaces` label and are committed
+  separately from the `store/` domains.
 
 ## Naming
 
