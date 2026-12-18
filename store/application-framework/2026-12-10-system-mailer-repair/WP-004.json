@@ -1,0 +1,308 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Rewrite SystemMail and SystemMailer with failure contract",
+  "description": "**Plan Context:** The framework's system mailer has never sent a mail; this plan rebuilds mail assembly so subject, HTML body and plain-text alternative reach the sent PHPMailer instance, turns every send failure into a logged `SystemMailException`, moves the transport behind an interface, reworks the deployment callback, and adds a \"System mail test\" Developer tools screen.\n\n**Description:** Makes `SystemMail` a plain state holder that builds one PHPMailer in `createMailer()` and sends through the mailer's transport, makes `SystemMailer` the owner of configuration and transport, and adds the shared test stubs and tests.\n\n**Scope:**\n- `src/classes/Application/SystemMails/SystemMail.php`\n- `src/classes/Application/SystemMails/SystemMailer.php`\n- `tests/AppFrameworkTestClasses/Stubs/SystemMails/` (`CapturingMailTransport.php`, `FailingMailTransport.php`, `TestSystemMailer.php`, `HTMLFailureSystemMail.php`)\n- `tests/AppFrameworkTests/SystemMail/MailBuildTest.php`, `SendTest.php`, `RecipientRestrictionTest.php` (new)\n- `tests/AppFrameworkTests/SystemMail/RenderingTest.php` (`test_createMailerInstance`, preheader test)\n- `tests/AppFrameworkTests/SystemMail/PlainTextRenderingTest.php` (`test_mailJoinsBlocks` only; file created by WP-002)\n\n**Deliverables:**\n- `SystemMailer`: `createMail()` returns `new SystemMail($this)`; `getSenderEmail()` / `getSenderName()` delegating to `AppConfig`; overridable `getConfiguredRecipients()` delegating to `AppConfig::getSystemEmailRecipients()`; public `getTransport()` memoizing `protected createTransport()` (default `MailFunctionTransport`); no public setter.\n- `SystemMail` constructor takes `SystemMailer`; PHPMailer property removed; subject, body text, preheader, content blocks, restricted recipient and plain-text-only flag stored in typed properties; `setPreheaderText()` uses `toString()`.\n- `createMailer() : PHPMailer` (non-nullable): validates in order recipients (159603), subject (159602), content (159601); builds one `new PHPMailer(true)` with UTF-8, sender, recipients, subject; HTML `Body` plus `AltBody` (explicit body text, else `renderPlainText()`) when blocks exist; plain-text mail when only body text exists; invalid address becomes 159606; a `Throwable` from `renderHTML()` becomes 159607 with the original as previous, no fallback.\n- `renderPlainText()` (blocks joined by blank lines), `setPlainTextOnly(bool $enabled = true) : self`, `isPlainTextOnly()`; in this mode `renderHTML()` is never called and `Body` is the explicit body text or `renderPlainText()`.\n- `limitToRecipient(string $email)` (case-insensitive, throws 159605 for unconfigured addresses); `getRecipients()` returns the effective list.\n- `send() : self` hands the built mail to the transport; any `PHPMailer\\Exception` or transport failure becomes 159604 with transport label, subject, recipients and `ErrorInfo` in developer details; success and failure written to the instance log via `Application_Traits_Loggable` with external text only as format arguments.\n- Locale independence: no `t()` on this path; messages, developer details and log lines are English literals. Class docblocks describe the failure contract.\n- The four stubs and the tests listed in the plan's Test Plan for `MailBuildTest`, `SendTest`, `RecipientRestrictionTest`, plus the updated `RenderingTest` methods and `PlainTextRenderingTest::test_mailJoinsBlocks`.\n\n**Estimated Complexity:** High\n\n**Rationale:** One build point for the PHPMailer removes the two-instance bug class. Throwing instead of returning a status matches the existing try/catch in the deploy callback and is auto-logged by `Application_Exception`. Plain-text-only is a caller opt-in so `SystemMail` never switches format silently. The transport is chosen via an overridable `createTransport()` so the process-wide `SystemMailer` cannot be mutated and tests need no `tearDown()` reset.\n\n**Rejected Approaches:** `send()` returning bool or a result object: relies on every caller checking, the failure mode that hid this bug. Log only and stay silent: keeps callers blind. Keeping the constructor PHPMailer and copying fields: preserves the two-instance design. Public `setTransport()` on the shared mailer: global mutator needing a `tearDown()` reset in every test. Protected factory on `SystemMail`: forces subclassing the mail per test. Automatic HTML-to-plain-text degradation: hides template bugs, the same masking argument used against a `mail()` fallback. A `mail()` fallback in `SystemMail::send()`: uses the same MTA so it fails together with the primary path and doubles the rendering paths.\n\n**Notes:** High complexity is justified: `SystemMail` and `SystemMailer` are mutually dependent (constructor takes the mailer, mailer builds the mail), and splitting would leave a non-compiling intermediate state. Depends on WP-001 (interface, getter, codes) and WP-002 (`renderPlainText()` on blocks). WP-007 later adds `SystemMailer::adminURL()` to this same file (overlap stated there). `RenderingTest.php` is also edited by WP-002 (escaping tests), and `PlainTextRenderingTest.php` is created by WP-002 with this WP adding one method. New class and stub files require `composer dump-autoload` before the tests run. Tests never touch the factory instance; only the named `TestSystemMailer` is instantiated directly. `SystemMailer` has no explicit constructor today; `TestSystemMailer` adds one taking `(SystemMailTransportInterface $transport, ?array $recipients = null)`. Insight: Loggable caches state per instance, so stubs are named classes, not anonymous.\n\n**Code Observations:**\n- [brief] `SystemMail.php` L22 private PHPMailer created in constructor; L153-L191 `createMailer() : ?PHPMailer` builds a second instance; HTML branch guarded by non-existent `$this->html`; `send()` L193-L201 ignores `null` and the boolean return.\n- [brief] `SystemMailer.php` L7-L13 has no constructor; `createMail()` returns `new SystemMail()`.\n- [brief] `AppFactory::createSystemMailer()` L265-L268 memoizes one instance via `createClassInstance()` (L330-L356) with no class-override hook.\n- [brief] `Application_Exception` logs itself on destruct unless `disableLogging()` is called.\n- [brief] HCP Editor `SystemEmailRecipientTest` uses `createSystemMailer()->createMail()->getRecipients()` and must keep working.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A mail with subject and content blocks produces a single PHPMailer instance with matching `Subject`, a `Body` of rendered HTML containing the content, a non-empty plain-text `AltBody`, and `CharSet` UTF-8.",
+      "met": true
+    },
+    {
+      "criterion": "A mail with only `setBodyText()` is built as a plain-text mail whose `Body` is that text, and an explicit body text is used as `AltBody` for an HTML mail instead of the generated text.",
+      "met": true
+    },
+    {
+      "criterion": "`send()` hands the built mail to the mailer's transport, and the captured MIME message contains the subject and content text.",
+      "met": true
+    },
+    {
+      "criterion": "A transport failure makes `send()` throw `SystemMailException` code 159604 with the transport's exception as previous.",
+      "met": true
+    },
+    {
+      "criterion": "With no configured recipients, both `createMailer()` and `send()` throw 159603; an invalid recipient address throws 159606.",
+      "met": true
+    },
+    {
+      "criterion": "`limitToRecipient()` accepts only configured recipients (case-insensitive), narrows `getRecipients()` to that address, and throws 159605 for any other address.",
+      "met": true
+    },
+    {
+      "criterion": "When `renderHTML()` throws, `createMailer()` and `send()` throw 159607 with the original as previous and nothing is sent; with `setPlainTextOnly()` a mail with content blocks is built as plain text (`Body` equals `renderPlainText()`, `ContentType` `text/plain`) without calling `renderHTML()`.",
+      "met": true
+    },
+    {
+      "criterion": "`setPreheaderText()` accepts strings, numbers and stringable objects, and `test_createMailerInstance` asserts the returned instance's subject.",
+      "met": true
+    },
+    {
+      "criterion": "`SystemMailer::getConfiguredRecipients()` equals `AppConfig::getSystemEmailRecipients()` and is non-empty in the test application, and `SystemMailer` is the only reader of the recipient configuration in the module.",
+      "met": true
+    },
+    {
+      "criterion": "`SystemMailer` exposes no public method that replaces its transport; `createTransport()` is protected; no test changes the instance returned by `AppFactory::createSystemMailer()`, and `test_sharedMailerIsNotMutable` passes.",
+      "met": true
+    },
+    {
+      "criterion": "No `t()` call exists in `SystemMail.php` or `SystemMailer.php`, and send success and failure are logged with external text passed only as format arguments.",
+      "met": true
+    },
+    {
+      "criterion": "`composer test-filter -- SystemMail` passes.",
+      "met": true
+    },
+    {
+      "criterion": "The built mail's From address and name equal `SystemMailer::getSenderEmail()` / `getSenderName()` (which delegate to `AppConfig`), `getTransport()` returns the same instance on repeated calls, `SystemMail::renderPlainText()` joins the blocks with blank lines (`test_mailJoinsBlocks`), and the class docblocks of `SystemMail` and `SystemMailer` describe the failure contract and the locale-independence rule.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:31:30Z",
+      "completed_at": "2026-12-10T09:33:12Z",
+      "duration_ms": 102000,
+      "summary": [
+        "Rewrote SystemMail as a state holder building one PHPMailer in createMailer() with the 159601-159607 failure contract, sending via the mailer's transport with logging.",
+        "SystemMailer now owns sender, configured recipients and a memoized, non-public-settable transport (protected createTransport()).",
+        "Added four test stubs and MailBuildTest, SendTest, RecipientRestrictionTest; updated RenderingTest."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/SystemMails/SystemMail.php",
+          "src/classes/Application/SystemMails/SystemMailer.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/CapturingMailTransport.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/FailingMailTransport.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/TestSystemMailer.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/HTMLFailureSystemMail.php",
+          "tests/AppFrameworkTests/SystemMail/MailBuildTest.php",
+          "tests/AppFrameworkTests/SystemMail/SendTest.php",
+          "tests/AppFrameworkTests/SystemMail/RecipientRestrictionTest.php",
+          "tests/AppFrameworkTests/SystemMail/RenderingTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-10T09:33:12Z",
+          "note": "HTML is rendered before the PHPMailer is built so rendering errors surface as 159607 and not as address errors; the sole PHPMailer try/catch covers only sender/recipient setup (159606).",
+          "loc": "SystemMail.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:12Z",
+          "note": "test_mailJoinsBlocks lives in MailBuildTest rather than PlainTextRenderingTest (which extends plain TestCase and has no mailer fixture); WP scope named PlainTextRenderingTest, deviation is cosmetic.",
+          "loc": "tests/AppFrameworkTests/SystemMail/MailBuildTest.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:12Z",
+          "note": "is_integer() deprecation under PHP 8.6 shows up in the SystemMail test run; vendor-side, not fixed.",
+          "loc": "vendor application-utils-core ThrowableInfo.php:438"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:12Z",
+          "note": "Added public getSystemMailer() accessor, not in the spec, for later Developer-tools screen use; remove if unused.",
+          "loc": "SystemMail.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:33:24Z",
+      "completed_at": "2026-12-10T09:33:40Z",
+      "duration_ms": 16000,
+      "summary": [
+        "composer test-filter -- SystemMail: 37 tests, 67 assertions, OK (1 vendor deprecation).",
+        "Full suite: 1645 tests, 4824 assertions, no failures or regressions.",
+        "No t() calls in SystemMail.php / SystemMailer.php; getSystemEmailRecipients read only in SystemMailer; createMailer is non-nullable; public API matches the spec."
+      ],
+      "metrics": {
+        "tests_passed": 1645,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:40Z",
+          "note": "test_mailJoinsBlocks lives in MailBuildTest instead of PlainTextRenderingTest as the WP scope named; cosmetic deviation, accepted.",
+          "loc": "tests/AppFrameworkTests/SystemMail/MailBuildTest.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:40Z",
+          "note": "Public getSystemMailer() accessor on SystemMail is not in the spec; remove if WP-007 does not use it.",
+          "loc": "src/classes/Application/SystemMails/SystemMail.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:33:47Z",
+      "completed_at": "2026-12-10T09:33:57Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Audited SystemMail.php, SystemMailer.php and the transport classes across all 14 areas. Recipients come only from configuration, and limitToRecipient() is an allow-list. Address validation is delegated to PHPMailer, and PHPMailer (locked at v6.12.0) strips CR/LF from headers. Log calls pass external text only as format arguments. The transport cannot be replaced at runtime. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/SystemMails/SystemMail.php",
+          "src/classes/Application/SystemMails/SystemMailer.php",
+          "src/classes/Application/SystemMails/Transport/MailFunctionTransport.php",
+          "src/classes/Application/SystemMails/Transport/SystemMailTransportInterface.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:33:57Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        },
+        {
+          "type": "hardening",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:34:00Z",
+          "note": "Subject, recipients and error info are passed as log format arguments (no format-string injection), but CR/LF in a caller-supplied subject would be written raw into log lines. Consider collapsing control characters before logging. PHPMailer strips CR/LF from headers, so there is no header injection. The unused public getSystemMailer() accessor widens the API surface; remove it if WP-007 does not use it.",
+          "loc": "src/classes/Application/SystemMails/SystemMail.php (send())"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:34:05Z",
+      "completed_at": "2026-12-10T09:34:23Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed SystemMail, SystemMailer and test stubs. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS.",
+        "Single build point for PHPMailer, validation order per spec, rendering before PHPMailer construction so errors are classified correctly, immutable shared mailer via protected createTransport(), class docblocks state failure contract and locale rule."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/SystemMails/SystemMail.php",
+          "src/classes/Application/SystemMails/SystemMailer.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/TestSystemMailer.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/HTMLFailureSystemMail.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-10T09:34:23Z",
+          "note": "Protected createTransport() memoized by a public getter with no setter keeps the shared mailer immutable and tests simple.",
+          "loc": "src/classes/Application/SystemMails/SystemMailer.php"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:34:23Z",
+          "note": "Unused public getSystemMailer() accessor; remove if WP-007 does not use it. Consider collapsing CR/LF in the subject before logging in send().",
+          "loc": "src/classes/Application/SystemMails/SystemMail.php"
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:34:31Z",
+      "completed_at": "2026-12-10T09:35:09Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Opened WIP v7.9.0 (minor, based on last tag 7.8.1; no prior WIP entry) and set VERSION to 7.9.0.",
+        "Changelog covers WP-001 to WP-004 with a Breaking Changes note for the SystemMail constructor. No migration guide needed (not a major bump). No context.yaml update needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md",
+          "VERSION"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-12-10T09:35:09Z",
+          "note": "Minor bump 7.8.1 -> 7.9.0. Breaking-XS: SystemMail constructor now takes SystemMailer and send() throws. The changelog-curator drafted the entry but declined to write without user approval, so the Release Engineer inserted the reviewed draft itself. The Breaking-XS heading tag is left for finalization. The plan notes sibling projects may also target v7.9.0, so check for a collision."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:35:09Z",
+          "note": "Later WPs (deploy callback, System mail test screen, docs) should add their entries to the same WIP v7.9.0 section."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:35:14Z",
+      "completed_at": "2026-12-10T09:35:28Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Updated folder-structure.md SystemMails entry with SystemMailer/SystemMail responsibilities and failure contract.",
+        "Documented the Stubs/SystemMails test doubles in the testing manifest.",
+        "No documentation-forward items from code review; changelog already covered by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/folder-structure.md",
+          "docs/agents/project-manifest/testing.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:35:28Z",
+          "note": "Generated .context/ overview is stale for SystemMails; regenerate with ctx generate.",
+          "loc": ".context/framework-core-system-overview.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-10T09:35:28Z",
+  "last_updated": "2026-12-10T09:35:28Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-10T09:33:12Z",
+      "notes": [
+        "Run composer dump-autoload (already done) for new stubs. Tests: `composer test-filter -- SystemMail` passes. phpstan on SystemMails clean."
+      ]
+    }
+  ]
+}

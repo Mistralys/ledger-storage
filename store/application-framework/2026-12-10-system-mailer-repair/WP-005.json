@@ -1,0 +1,221 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Deployment callback mail builder and bootstrap rework",
+  "description": "**Plan Context:** The framework's system mailer has never sent a mail; this plan rebuilds mail assembly so subject, HTML body and plain-text alternative reach the sent PHPMailer instance, turns every send failure into a logged `SystemMailException`, moves the transport behind an interface, reworks the deployment callback, and adds a \"System mail test\" Developer tools screen.\n\n**Description:** Extracts the deploy callback's mail building into a testable `DeployCallbackMailBuilder` that works without the driver or a selected locale, and rewires `DeployCallbackBootstrap` to use it.\n\n**Scope:**\n- `src/classes/Application/Bootstrap/Screen/DeployCallbackMailBuilder.php` (new, namespace `Application\\Bootstrap`)\n- `src/classes/Application/Bootstrap/Screen/DeployCallbackBootstrap.php`\n- `tests/AppFrameworkTestClasses/Stubs/SystemMails/NoLocaleScope.php` (new)\n- `tests/AppFrameworkTests/SystemMail/DeployCallbackMailBuilderTest.php` (new)\n\n**Deliverables:**\n- `DeployCallbackMailBuilder(SystemMailer $mailer, string $appName, bool $htmlAvailable)` with `createSuccessMail()` (completion time and host) and `createErrorMail(Throwable $e)` (class, message and file escaped with `htmlspecialchars()`, stack trace in `preformatted()`, previous exceptions recursively with separators); calls `setPlainTextOnly()` on both mails when `$htmlAvailable` is `false`; English literals only, no `t()`.\n- `DeployCallbackBootstrap`: `sendMailError()`, `addThrowable()`, `sendMailSuccess()` replaced by builder plus `->send()` with `isset($this->driver)` as `$htmlAvailable`; private `resolveAppName()` (driver short name, else `APP_SYSTEM_NAME` when defined, else `'Application'`); mail catch block keeps `logError()` and `convertException()->log()` and adds one `error_log()` line with code and message passed as data; successful sending is logged; HTTP status stays tied to the deployment result.\n- `NoLocaleScope::run(callable)` clearing and restoring `Localization::$selected` and `Localization::$translator` through reflection in a `finally` block.\n- `DeployCallbackMailBuilderTest` with the seven tests in the plan's Test Plan.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `_boot()` exits, so mail contents can only be tested outside it; the extraction also makes the escaping and driver-independence fixes verifiable. The plain-text decision lives in the one caller that knows the driver is missing. The whole path is free of `t()` because `initLocalization()` runs after database, session and authentication, so `t()` throws in exactly the early-boot case the error mail exists for.\n\n**Rejected Approaches:** Always requiring the driver for the app name: makes the error mail impossible for early-boot failures. The deploy builder composing a body-text-only mail itself: duplicates the block-to-text joining of `renderPlainText()`. A `mail()` fallback only in `DeployCallbackBootstrap`: same MTA as the primary path, fails together with it. Hardening `Application_Bootstrap_Screen::$driver` for all bootstraps: outside this plan's blast radius.\n\n**Notes:** Depends on WP-004 (`SystemMail`, `setPlainTextOnly()`, `TestSystemMailer`, capturing and failing transports). New class and stub files require `composer dump-autoload` before the tests run. `NoLocaleScope` relies on reflection over two protected statics of the localization library; a rename breaks only that helper. The `DeployCallbackBootstrap` wiring itself cannot be unit-tested (it exits) and is verified by code review against the builder tests; a manual run of `tests/application/deploy-callback.php?enable-output=yes` is optional if a local mail setup exists. The HTTP status must remain independent of mail success.\n\n**Code Observations:**\n- [brief] `DeployCallbackBootstrap.php` L41-L98 `_boot()`: second try/catch L80-L92; L102-L141 private mail methods read `$this->driver->getAppNameShort()` unguarded; `addThrowable()` puts message, class and file unescaped into `para()`.\n- [brief] `Screen.php` L38 `protected Application_Driver $driver` is uninitialized until `initDriver()`; `createEnvironment()` L70-L95 runs `initLocalization()` after database, session and authentication and before `initDriver()`.\n- [brief] `Localization.php` state is in `protected static ?LocalizationTranslator $translator` (L120) and `protected static array $selected` (L447); `reset()` cannot produce a no-locale state.\n- [brief] Only framework callers of the system mailer: `AppFactory`, `DeployCallbackBootstrap`, the template and `RenderingTest`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`DeployCallbackMailBuilder` builds a success mail (containing application name, completion time and host) and an error mail; the error mail contains the escaped exception message (a `<script>` message appears escaped), the class, the stack trace and every previous exception.",
+      "met": true
+    },
+    {
+      "criterion": "The builder is constructible and usable with a plain string app name and a `TestSystemMailer`, with no driver initialized.",
+      "met": true
+    },
+    {
+      "criterion": "With `$htmlAvailable = false`, both mails report `isPlainTextOnly()` and `createMailer()` produces a plain-text `Body` containing the exception message.",
+      "met": true
+    },
+    {
+      "criterion": "`DeployCallbackBootstrap` uses the builder, passes `isset($this->driver)` as `$htmlAvailable`, and resolves the application name without an initialized driver or a selected locale.",
+      "met": true
+    },
+    {
+      "criterion": "On mail failure `DeployCallbackBootstrap` logs to the bootstrap log, the framework error log and the PHP error log (`error_log()` with the message as data, never a format string), and the HTTP status still reflects only the deployment result.",
+      "met": true
+    },
+    {
+      "criterion": "Inside `NoLocaleScope` (after asserting `t('x')` throws `LocalizationException`), the plain-text error mail is built and `send()` hands it to a capturing transport without error, and with a failing transport `send()` throws `SystemMailException` 159604, not a `LocalizationException`.",
+      "met": true
+    },
+    {
+      "criterion": "`NoLocaleScope` restores both localization statics in a `finally` block, so no state leaks into later tests.",
+      "met": true
+    },
+    {
+      "criterion": "No `t()` call exists in `DeployCallbackMailBuilder.php` or in the mail code of `DeployCallbackBootstrap.php`.",
+      "met": true
+    },
+    {
+      "criterion": "`composer test-filter -- DeployCallbackMailBuilder` passes.",
+      "met": true
+    },
+    {
+      "criterion": "`DeployCallbackBootstrap::resolveAppName()` returns the driver short name when the driver is initialized, else `APP_SYSTEM_NAME` when defined, else `'Application'`, and successful mail sending is written to the bootstrap log.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:35:34Z",
+      "completed_at": "2026-12-10T09:36:45Z",
+      "duration_ms": 71000,
+      "summary": [
+        "Added DeployCallbackMailBuilder (driver- and locale-independent, escaped output, recursive previous exceptions, plain-text-only when HTML unavailable).",
+        "Rewired DeployCallbackBootstrap to use it with isset($this->driver), added resolveAppName(), error_log() line in the mail catch block and success logging.",
+        "Added NoLocaleScope helper and DeployCallbackMailBuilderTest."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackMailBuilder.php",
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackBootstrap.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/NoLocaleScope.php",
+          "tests/AppFrameworkTests/SystemMail/DeployCallbackMailBuilderTest.php"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-10T09:36:45Z",
+          "note": "Typed static $translator cannot be unset via reflection; when it was uninitialized before the scope it is restored to null, which getTranslator() treats the same via isset(). Semantically equivalent, no leak.",
+          "loc": "tests/AppFrameworkTestClasses/Stubs/SystemMails/NoLocaleScope.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:36:45Z",
+          "note": "Host is taken from gethostname() with an 'unknown' fallback, so it works in CLI and early boot without a request.",
+          "loc": "src/classes/Application/Bootstrap/Screen/DeployCallbackMailBuilder.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:36:45Z",
+          "note": "Pre-existing PHPStan error (assertIsString always true at L33) from WP-004; not touched here.",
+          "loc": "tests/AppFrameworkTests/SystemMail/MailFunctionTransportTest.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:37:49Z",
+      "completed_at": "2026-12-10T09:38:04Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Ran DeployCallbackMailBuilder tests (7 tests, 21 assertions) and the SystemMail group (48 tests) and both passed. I reviewed the builder, bootstrap and NoLocaleScope against every AC. The builder escapes message, class and file, and recurses through previous exceptions. resolveAppName follows the driver, then APP_SYSTEM_NAME, then 'Application' order. The mail catch block logs to the bootstrap log, the framework log and error_log with the message as data. The HTTP status is independent of mail success. NoLocaleScope restores both statics in finally. No t() calls exist in the mail code."
+      ],
+      "metrics": {
+        "tests_passed": 48,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:38:04Z",
+          "note": "DeployCallbackBootstrap wiring (resolveAppName fallbacks, error_log line, success logging) is untested because _boot() exits; verified by code review only. Consider extracting resolveAppName into a testable helper.",
+          "loc": "src/classes/Application/Bootstrap/Screen/DeployCallbackBootstrap.php"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:38:18Z",
+      "completed_at": "2026-12-10T09:38:40Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Audited the deploy callback mail builder and bootstrap across all 14 areas. Escaping is correct (paragraph text escaped in the builder, preformatted blocks escaped by the template). No injection path into the subject, no new dependencies, error_log() receives data and not a format string. Only Low hardening observations. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackMailBuilder.php",
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackBootstrap.php",
+          "src/classes/Application/SystemMails/MailContents/MailPreformatted.php",
+          "src/themes/default/templates/system-mail/html-email.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:38:40Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:38:57Z",
+      "completed_at": "2026-12-10T09:39:10Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed 3 source files (builder, bootstrap, NoLocaleScope). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Builder is driver/locale independent with escaping and recursive previous exceptions; bootstrap wiring is minimal, keeps HTTP status independent of mail result, and the mail catch block logs to all three sinks with message as data. NoLocaleScope restores statics in finally."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackMailBuilder.php",
+          "src/classes/Application/Bootstrap/Screen/DeployCallbackBootstrap.php",
+          "tests/AppFrameworkTestClasses/Stubs/SystemMails/NoLocaleScope.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:39:10Z",
+          "note": "[documentation-forward] Deploy callback docs/module context should mention that the status mail is built by DeployCallbackMailBuilder, is English-only, and falls back to plain text when the driver is not initialized."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-10T09:39:25Z",
+      "completed_at": "2026-12-10T09:39:40Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Addressed the documentation-forward item: the Bootstrap entry in docs/agents/folder-structure.md now describes DeployCallbackMailBuilder (English-only, driver/locale independent, plain-text fallback when the driver is not initialized) and the three-sink failure logging with HTTP status independent of mail result. Changelog already covers the SystemMail changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-10T09:39:40Z",
+          "note": "No module-context.yaml covers Application/Bootstrap or Application/SystemMails; consider adding module descriptions.",
+          "loc": "src/classes/Application/Bootstrap"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-10T09:39:40Z",
+  "last_updated": "2026-12-10T09:39:40Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-10T09:36:45Z",
+      "notes": [
+        "Verification: composer test-filter for DeployCallbackMailBuilder (7 tests) and SystemMail pass. PHPStan: one pre-existing error in MailFunctionTransportTest.php L33 only. The DeployCallbackBootstrap wiring (exits) is verified by review only. composer dump-autoload was run."
+      ]
+    }
+  ]
+}
