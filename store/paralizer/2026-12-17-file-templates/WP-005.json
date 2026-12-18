@@ -1,0 +1,215 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Template backend interface, default store and folder-store CRUD",
+  "description": "**Plan Context:** Paralizer gets a \"file templates\" feature: reusable file definitions saved in a user-chosen store (default or folder) and copied as independent files into project-level and workspace-level custom files through GUI, REST and CLI, plus three pulled-in follow-ups (workspace CLI add/update/delete, transfer route tests, narrow-viewport fix).\n\n**Description:** Declare `TemplateStoreBackend`, make `ProjectStoreBackend` extend it, and implement template list/read/write/remove in the default store and (through the write funnel) in the folder store.\n\n**Scope:**\n- `src/models/store/template-store-backend.ts` (new), `src/models/store/project-store-backend.ts`\n- `src/models/store/default-project-store.ts` (`{storageFolder}/file-templates.json`)\n- `src/models/store/folder-project-store.ts` (funnel methods, orphan removal of `templates/`)\n- Every test fake of `ProjectStoreBackend`\n- `src/tests/default-store-templates.test.ts` (new), `src/tests/folder-project-store.templates.test.ts` (CRUD, read-only, symlink, orphan removal tests only)\n- Docs: `api-surface.md`, `data-flows.md` (storage tree, folder layout), `constraints.md` (funnel rule extended to template writers, template trust rule), `project-folder-structure.md`\n\n**Deliverables:**\n- `TemplateStoreBackend` with `listTemplates()`, `readTemplate(id)`, `writeTemplate(template)`, `removeTemplate(id)`.\n- Default store: lazily created `file-templates.json` (`{ SchemaVersion, Templates }`, content inline), written with `writeJsonFileAtomic`.\n- Folder store: new funnel writers using `guardedStorePath`, atomic writes, `assertWritable()`, orphan removal; reads through `store-template-file.ts`.\n- Updated fakes and the documentation entries above.\n\n**Estimated Complexity:** High\n\n**Rationale:** One backend per store (extended rather than a parallel template backend) gives templates the existing status, writability, path guarding, fingerprinting and unavailability handling, so they inherit the trust model. A single lazily created default-store document keeps `projects-index.json` and the legacy layout byte-identical.\n\n**Rejected Approaches:** Separate template backend and registry, or templates inline in `project.json` (a parallel stack duplicates security-relevant code; inline cannot be shared across projects). One JSON per template or extending `projects-index.json` in the default store (breaks byte-identity of the legacy layout).\n\n**Notes:** High complexity: the interface change forces `FolderProjectStore` and `DefaultProjectStore` implementations and the fakes to land together to compile, so it is not split further. `folder-project-store.ts` and `folder-project-store.templates.test.ts` are also edited by WP-006 (fingerprint); WP-006 follows this WP. The fingerprint is NOT changed here. Depends on WP-004. Edits `folder-project-store.templates.test.ts`, which WP-001 creates, so it follows WP-001.\n\n**Code Observations:** Write funnel is `write/remove/rename/writeMarker`; `projectDirNames` (~L415) enumerates only `.workspace/projects/`, so a sibling `templates/` does not collide [brief]. `store-registry.ts` offers `getBackend`, `listAllProjects`, `locate`, `backendOf` but no template access [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A template can be created, listed, read, updated and deleted in the default store and in a folder store.",
+      "met": true
+    },
+    {
+      "criterion": "A default store without templates has no `file-templates.json` after any read operation (list, read, project operations), and its existing files remain byte-identical; `project-store.default-baseline.test.ts` passes unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A folder-store template is persisted as `.workspace/templates/{id}/template.json` plus raw content under `content/`, written only through the funnel.",
+      "met": true
+    },
+    {
+      "criterion": "A read-only or non-`ready` folder store refuses template writes (`StoreReadOnlyError`); a symlinked `templates/` component is refused; removing a template removes its orphaned files.",
+      "met": true
+    },
+    {
+      "criterion": "A symlinked, oversized or malformed template in a store directory is excluded with a `StoreProblem` and never read as content.",
+      "met": true
+    },
+    {
+      "criterion": "All existing `ProjectStoreBackend` test fakes compile and existing assertions are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`api-surface.md`, `data-flows.md`, `constraints.md` and `project-folder-structure.md` carry the entries listed in Scope.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:40:31Z",
+      "completed_at": "2026-12-17T08:43:18Z",
+      "duration_ms": 167000,
+      "summary": [
+        "Added TemplateStoreBackend (ProjectStoreBackend extends it); implemented template CRUD in DefaultProjectStore (lazy file-templates.json, atomic) and FolderProjectStore (funnel writers, guarded paths, orphan removal, reads via store-template-file.ts). Tests and docs added; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/template-store-backend.ts",
+          "src/models/store/project-store-backend.ts",
+          "src/models/store/store-template-file.ts",
+          "src/models/store/default-project-store.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/tests/default-store-templates.test.ts",
+          "src/tests/folder-project-store.templates.test.ts",
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/project-folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:43:18Z",
+          "note": "Added isValidTemplateId() to store-template-file.ts so backends share the parser's ID regex.",
+          "loc": "src/models/store/store-template-file.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T08:43:18Z",
+          "note": "Template ID/content validated before assertWritable/any write, so invalid input never touches disk; folder reads use a FolderFileSource rooted at .workspace/ so parseTemplates paths stay store-relative.",
+          "loc": "src/models/store/folder-project-store.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:43:18Z",
+          "note": "No test fakes of ProjectStoreBackend exist in the repo (only real stores), so none needed updating. No ESLint config exists in the repo; only tsc was run as static analysis.",
+          "loc": "src/tests"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:43:18Z",
+          "note": "removeOrphans only prunes under content/; stray files directly in templates/{id}/ other than template.json survive a rewrite. Harmless but could be swept.",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:43:24Z",
+      "completed_at": "2026-12-17T08:44:01Z",
+      "duration_ms": 37000,
+      "summary": [
+        "tsc build clean; full suite 2428 tests, 2426 pass, 0 fail, 2 skipped. New default/folder template tests (13) pass; default-baseline test passes unchanged. All ACs verified via tests and doc inspection."
+      ],
+      "metrics": {
+        "tests_passed": 2426,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:44:01Z",
+          "note": "removeOrphans only prunes under content/; stray files directly in templates/{id}/ survive a rewrite (as noted by Developer). No test covers it.",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:44:08Z",
+      "completed_at": "2026-12-17T08:44:23Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited template backend interface, default store and folder-store CRUD across all 14 areas. Template IDs are regex-restricted to 1-64 safe characters before use as folder names. FileName and Directory go through validateCustomFileInput, which rejects separators, \"..\", absolute paths and drive letters. Folder writes use guardedStorePath/writePath (symlink refusal) behind assertWritable. Reads go through a size-bounded, symlink-refusing file source with caps on template count, problem count and total content bytes. npm audit reports 0 vulnerabilities. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/template-store-backend.ts",
+          "src/models/store/project-store-backend.ts",
+          "src/models/store/store-template-file.ts",
+          "src/models/store/default-project-store.ts",
+          "src/models/store/folder-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:44:23Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        },
+        {
+          "type": "hardening",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:44:27Z",
+          "note": "removeTemplate calls fs.rmSync recursive on a path that passed guardedStorePath/writePath; a TOCTOU swap of the template directory to a symlink between guard and rm is theoretically possible but requires local write access to the store. Also removeOrphans only prunes under content/, so stray files in templates/{id}/ persist (no exposure, reads ignore them).",
+          "loc": "src/models/store/folder-project-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:44:34Z",
+      "completed_at": "2026-12-17T08:44:48Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Reviewed interface, default store and folder store template CRUD. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:44:48Z",
+          "note": "[documentation-forward] Note in data-flows.md that removeOrphans prunes only under templates/{id}/content/, so stray files beside template.json are not swept."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:44:57Z",
+      "completed_at": "2026-12-17T08:45:04Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Manifest entries from implementation verified present. Addressed the reviewer documentation-forward item by noting in data-flows.md that template orphan removal prunes only under templates/{id}/content/."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:45:04Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T08:45:04Z",
+  "last_updated": "2026-12-17T08:45:04Z"
+}

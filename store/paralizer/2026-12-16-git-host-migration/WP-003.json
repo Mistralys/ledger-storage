@@ -1,0 +1,265 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Git env seam, non-interactive SSH helper, configurable fake git",
+  "description": "**Plan Context:** The company is moving from GitHub to an SSH-only internal GitLab while HTTPS with PATs stays supported, and this plan makes the credential decide how a repository is reached and lets a credential switch rewrite the registered URL and every local clone.\n\n**Description:** Give git invocations a per-call env seam and apply a single `BatchMode` rule to every remote-reaching git call, including polling fetches, plus the fake-git test helper needed to test it.\n\n**Scope:**\n- `src/git/git-cli.ts`, `src/git/git.types.ts`, `src/git/git-clone.ts`, `src/git/git-remote.ts` (`fetchBranch`, `pushHead`), `src/git/git-branch.ts` (`fetchRemote`)\n- New `src/git/git-ssh.ts`\n- `src/tests/test-helpers.ts`, new `src/tests/test-helpers.test.ts`\n\n**Deliverables:**\n- `RunGitOptions.env` merged as `{ ...process.env, ...options.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'echo' }`; `CloneOptions.env`; `fetchBranch()` `options.env`; `pushHead()` options object `{ timeoutMs?, env? }` with callers updated\n- `SSH_BATCH_MODE_COMMAND`, `resolveSshBatchEnv(url, { repoPath? })`, `resolveRepoSshBatchEnv(repoPath, remote)` (regex-escaped remote name; exit 1 with no output means \"not set\"; any other failure yields `{}`)\n- `fetchRemote()` resolves and passes the env itself; signature and callers (`git-status.ts`, `branch-orchestrator.ts`) unchanged\n- `setupConfigurableFakeGit(dir, { commands? }): { argsFile, envFile }` per the plan; `setupFakeGit()` unchanged\n- Tests: `git-ssh.test.ts`, `git-cli.test.ts`, `git-clone.test.ts`, `git-branch.test.ts` additions\n\n**Estimated Complexity:** High\n\n**Rationale:** The BatchMode rule must hold on every remote-reaching call, and status polling runs most often; a git-layer helper lets `fetchRemote()` apply it without resolving credentials per poll. Resolving the effective `core.sshCommand` across scopes avoids a Paralizer-set env overriding a user's setting.\n\n**Rejected Approaches:** Applying BatchMode on resolved-access paths only — leaves status polling able to hang on `/dev/tty`. A global env in `runGit()` — would override `core.sshCommand`. Doing nothing — prompts hang until timeout. Replacing the inline success-clone scripts in orchestrator tests with the new helper — rejected so existing tests keep pinning today's behaviour.\n\n**Notes:** High complexity is justified: the env seam, the SSH helper and the test helper are mutually coupled (the helper exists to test the others) and splitting would separate them from their tests. Depends on WP-001 (`git-ssh.ts` uses `parseRemoteUrl()`). `git-remote.ts` is also edited by WP-001 (`normalizeRemoteUrl`) and WP-004 (`probeRemote`); different functions. WP-004, WP-005 and WP-006 use `setupConfigurableFakeGit()`. Updating existing `pushHead()` callers (e.g. in `src/orchestration/repository-info-sync.ts`) is a signature-only change here; WP-005 also edits that file (env wiring) and must follow this WP.\n\n**Code Observations:**\n- Only four network-reaching git calls exist: `cloneRepository()` (git-clone.ts L76), `fetchBranch()` (git-remote.ts L103), `pushHead()` (L126), `fetchRemote()` (git-branch.ts L189-L197) [brief]\n- `fetchRemote()` has two callers, both passing `'origin'` and swallowing failures [brief]\n- `git-branch.ts` imports only `git-cli.js` and `git.types.js`; no import cycle for a new `git-ssh.ts` [brief]\n- `setupFakeGit()` at `test-helpers.ts` L64-L87 fails every subcommand with 128 [brief]\n- `cloneRepository()` builds options then `url destination`; destination is always last (git-clone.ts L76-L100); managed clone passes `--filter=blob:none --no-checkout` [brief]\n- `pushHead` sole non-test caller: `repository-info-sync.ts` L1507 [brief, unverified]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`runGit()` applies caller `env` while `GIT_TERMINAL_PROMPT=0` and `GIT_ASKPASS=echo` cannot be overridden; a test shows caller env reaching the child.",
+      "met": true
+    },
+    {
+      "criterion": "`cloneRepository()`, `fetchBranch()` and `pushHead()` pass `env` through to git (asserted via the fake-git `envFile`), and all existing `pushHead()` callers compile with the new options object.",
+      "met": true
+    },
+    {
+      "criterion": "`resolveSshBatchEnv()` and `resolveRepoSshBatchEnv()` return `{ GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }` only for SSH URLs (SCP and `ssh://`) with no `GIT_SSH_COMMAND` in the process env and no effective `core.sshCommand` (local or global), and `{}` for HTTPS and `file://`, when either is set, and when the `git config` lookup fails with any code other than the unset exit code 1.",
+      "met": true
+    },
+    {
+      "criterion": "`resolveSshBatchEnv()` without `repoPath` uses the `--global` lookup; `resolveRepoSshBatchEnv()` reads URL and `core.sshcommand` in one `git config --get-regexp` call and returns `{}` for a non-repository or missing remote.",
+      "met": true
+    },
+    {
+      "criterion": "`fetchRemote()` runs with the BatchMode env for an SSH `origin` and without it for HTTPS, with an SSH URL plus `core.sshcommand`, and when the lookup fails; a real-git `file://` fetch still succeeds; `git-status.test.ts` and `branch-orchestrator.test.ts` pass unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`setupConfigurableFakeGit()` returns configured exit codes and output per subcommand, exits 128 for unlisted subcommands, records one `<subcommand> GIT_SSH_COMMAND=<value or empty>` line per invocation, `createGitDir` creates `<dest>/.git` under the last `clone` argument for both a plain and an option-laden clone, and a fixture containing a single quote is echoed verbatim; `setupFakeGit()` and its callers are unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:26:42Z",
+      "completed_at": "2026-12-16T10:29:45Z",
+      "duration_ms": 183000,
+      "summary": [
+        "Added RunGitOptions.env/CloneOptions.env seam with forced GIT_TERMINAL_PROMPT/GIT_ASKPASS; env pass-through in cloneRepository, fetchBranch, pushHead (options object, caller updated).",
+        "New src/git/git-ssh.ts with SSH_BATCH_MODE_COMMAND, resolveSshBatchEnv, resolveRepoSshBatchEnv; fetchRemote now async and applies the env itself.",
+        "Added setupConfigurableFakeGit and tests; full suite passes except pre-existing unrelated custom-file-transfer failures."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git-cli.ts",
+          "src/git/git.types.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-branch.ts",
+          "src/git/git-ssh.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/tests/test-helpers.ts",
+          "src/tests/test-helpers.test.ts",
+          "src/tests/git-ssh.test.ts",
+          "src/tests/git-cli.test.ts",
+          "src/tests/git-clone.test.ts",
+          "src/tests/git-remote.test.ts",
+          "src/tests/git-branch.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:29:45Z",
+          "note": "git-ssh.ts treats exit 0 with an empty core.sshCommand value as unset (BatchMode applied); every other lookup failure or spawn rejection yields {}.",
+          "loc": "src/git/git-ssh.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:29:45Z",
+          "note": "Pre-existing: custom-file-transfer tests fail (pm.transferCustomFile missing); no eslint config so lint not run.",
+          "loc": "src/tests/custom-file-transfer.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:29:45Z",
+          "note": "The runOptions-building snippet (timeoutMs/env -> RunGitOptions) is now repeated in git-clone, git-remote (x2) and git-branch; a small shared helper would remove it.",
+          "loc": "src/git/git-remote.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:29:50Z",
+      "completed_at": "2026-12-16T10:30:47Z",
+      "duration_ms": 57000,
+      "summary": [
+        "npm test (tsc + node --test) builds clean: 2259 pass, 7 fail. All 7 failures are custom-file-transfer tests (pm.transferCustomFile missing), unrelated to WP-003 files.",
+        "Reviewed git-ssh.ts against AC: SSH-only rule, GIT_SSH_COMMAND and core.sshCommand precedence, --global lookup without repoPath, single get-regexp call with regex-escaped remote, and {} on any other failure.",
+        "New and extended tests for git-ssh, git-cli, git-clone, git-remote, git-branch and test-helpers are in the passing set; git-status and branch-orchestrator tests pass unchanged."
+      ],
+      "metrics": {
+        "tests_passed": 2259,
+        "tests_failed": 7
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:30:47Z",
+          "note": "resolveRepoSshBatchEnv treats a core.sshcommand with an empty value as unset, and a non-zero exit from get-regexp as {} (exit 1 meaning no match also yields {}). Behaviour is safe but the empty-value path is only lightly pinned by tests.",
+          "loc": "src/git/git-ssh.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:30:47Z",
+          "note": "7 pre-existing custom-file-transfer test failures (pm.transferCustomFile missing) keep npm test red and can mask real regressions; fix separately.",
+          "loc": "src/tests/custom-file-transfer.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:30:53Z",
+      "completed_at": "2026-12-16T10:31:05Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Audited git-cli, git-ssh, git-clone, git-remote, git-branch across all 14 areas. spawn uses shell:false with an args array; GIT_TERMINAL_PROMPT/GIT_ASKPASS are applied after caller env so they cannot be overridden; remote name is regex-escaped; every lookup failure yields {} (never sets an unverified ssh command); no new dependencies, secrets or logging. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git-cli.ts",
+          "src/git/git.types.ts",
+          "src/git/git-clone.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-branch.ts",
+          "src/git/git-ssh.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:31:05Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:31:12Z",
+      "completed_at": "2026-12-16T10:31:32Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed git-ssh.ts, git-cli.ts and git-branch.ts (fetchRemote) in depth. 0 Blocking, 1 Fix-Forward applied (misplaced JSDoc in fetchRemote), 1 Documentation-Forward tagged. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/git/git-branch.ts",
+          "src/git/git-ssh.ts",
+          "src/git/git-cli.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 2259,
+        "tests_failed": 7
+      },
+      "comments": [
+        {
+          "type": "reviewer-applied-fix",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:31:32Z",
+          "note": "git-branch.ts fetchRemote JSDoc: prose paragraph was wedged between @param tags; moved above @param repoPath. Comment-only."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:31:32Z",
+          "note": "[documentation-forward] src/git/README.md and api-surface.md need entries for git-ssh.ts (SSH_BATCH_MODE_COMMAND, resolveSshBatchEnv, resolveRepoSshBatchEnv), RunGitOptions.env/CloneOptions.env, the pushHead options object, and setupConfigurableFakeGit."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:32:15Z",
+      "completed_at": "2026-12-16T10:32:25Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Merged WP-003 into the existing v1.8.0 WIP; UNRELEASED changelog entry (opened by WP-002; no larger bump needed, backwards-compatible internal/behavioural hardening). package.json and package-lock.json already at 1.8.0. No migration guide needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:32:25Z",
+          "note": "Joined WIP v1.8.0; no bump change."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:32:25Z",
+          "note": "Readiness: 7 pre-existing stale custom-file-transfer test failures from dist; clean dist before release. Tagging/publishing left to the user."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:32:56Z",
+      "completed_at": "2026-12-16T10:33:20Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Addressed the documentation-forward item. api-surface.md: env on RunGitOptions/CloneOptions/fetchBranch, new pushHead options object, new git-ssh.ts section. src/git/README.md: git-ssh.ts row and env seam notes. constraints.md: setupConfigurableFakeGit documented beside the fake-git pattern."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md",
+          "src/git/README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:33:20Z",
+          "note": "constraints.md Known Input Validation Gaps and the Timeouts table still describe fetchRemote()/pushHead() without mentioning the BatchMode env or the pushHead options object; data-flows.md sync flows could note the non-interactive ssh rule once credential-driven ssh URLs land (later WPs).",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-16T10:33:20Z",
+  "last_updated": "2026-12-16T10:33:20Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-16T10:29:45Z",
+      "notes": [
+        "Tests via npm test (tsc + node --test). 7 failing custom-file-transfer tests are unrelated/pre-existing. git/README.md and api-surface docs not updated (documentation stage)."
+      ]
+    }
+  ]
+}

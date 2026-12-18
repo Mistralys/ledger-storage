@@ -1,0 +1,198 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Remote probe and failure classifier",
+  "description": "**Plan Context:** The company is moving from GitHub to an SSH-only internal GitLab while HTTPS with PATs stays supported, and this plan makes the credential decide how a repository is reached and lets a credential switch rewrite the registered URL and every local clone.\n\n**Description:** Add a connection probe (`git ls-remote`) and a pure classifier that maps git/ssh stderr to readable failure categories with hints.\n\n**Scope:**\n- `src/git/git-remote.ts` (new `probeRemote()`, `classifyRemoteProbeFailure()`)\n- `src/tests/git-remote.test.ts`\n\n**Deliverables:**\n- `probeRemote(url, { env, timeoutMs })` running `git ls-remote --heads -- <url>` after `isAllowedCloneUrl()`\n- `classifyRemoteProbeFailure(stderr): { category, hint }` with categories `host-key-unknown | host-key-changed | permission-denied | not-found | unreachable | timeout | other`\n- Tests per the plan's Test Plan for `git-remote.test.ts`\n\n**Estimated Complexity:** Low\n\n**Notes:** Depends on WP-003 (`setupConfigurableFakeGit()`, env seam). Shares `git-remote.ts` with WP-001 and WP-003. Hints for `host-key-unknown` and `permission-denied` are consumed by the GUI (WP-011, WP-012) and should include the `ssh -T git@{host}` guidance.\n\n**Code Observations:**\n- `isAllowedCloneUrl()` and `ALLOWED_URL_PREFIXES` at `git-clone.ts` L20-L36 [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`classifyRemoteProbeFailure()` maps representative stderr samples (\"Host key verification failed\", \"REMOTE HOST IDENTIFICATION HAS CHANGED\", \"Permission denied (publickey)\", HTTPS \"Authentication failed\", \"Could not resolve hostname\", \"Repository not found\" / \"does not appear to be a git repository\", timeout text) to the correct category, each with a non-empty hint.",
+      "met": true
+    },
+    {
+      "criterion": "`probeRemote()` succeeds against a real `file://` bare repository in a temp dir.",
+      "met": true
+    },
+    {
+      "criterion": "`probeRemote()` rejects a URL failing `isAllowedCloneUrl()` (e.g. `ext::…`) without spawning git (fake-git `argsFile` stays empty).",
+      "met": true
+    },
+    {
+      "criterion": "`probeRemote()` returns category `timeout` when the configurable fake sleeps on `ls-remote` past a short `timeoutMs`.",
+      "met": true
+    },
+    {
+      "criterion": "`probeRemote()` passes the caller's `env` to git (fake-git `envFile` shows the supplied `GIT_SSH_COMMAND` on the `ls-remote` line).",
+      "met": true
+    },
+    {
+      "criterion": "`remoteUrlsMatch()` results are unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:33:27Z",
+      "completed_at": "2026-12-16T10:35:02Z",
+      "duration_ms": 95000,
+      "summary": [
+        "Added probeRemote() and classifyRemoteProbeFailure() to git-remote.ts with tests; remoteUrlsMatch untouched."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/git/git-remote.ts",
+          "paralizer/src/tests/git-remote.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:35:02Z",
+          "note": "classifyRemoteProbeFailure(stderr, host?) takes an optional host so hints can carry the concrete `ssh -T git@{host}` command; probeRemote derives host via parseRemoteUrl. Result type RemoteProbeResult {ok, exitCode, stderr (credential-stripped), failure?{category,hint}}. Disallowed URLs resolve as category 'other' without spawning git.",
+          "loc": "paralizer/src/git/git-remote.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:35:02Z",
+          "note": "Full npm test shows 7 failing 'transfer:' tests unrelated to this WP (git-remote suite passes fully); worth checking separately.",
+          "loc": "paralizer/src/tests (custom-files transfer tests)"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:35:02Z",
+          "note": "git-remote.ts now imports isAllowedCloneUrl from git-clone.ts; the allowlist could move to a shared module if more consumers appear.",
+          "loc": "paralizer/src/git/git-remote.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:41:26Z",
+      "completed_at": "2026-12-16T10:42:34Z",
+      "duration_ms": 68000,
+      "summary": [
+        "tsc builds clean. The git-remote suite passes 42 of 42, covering the classifier categories, probeRemote against a real file:// repo, disallowed URL with no spawn, timeout, env passthrough, and unchanged remoteUrlsMatch. The full suite is 2299 pass and 7 fail. All 7 failures are 'transfer:' tests that call pm.transferCustomFile, which does not exist in src (the compiled test file has no matching source). They are unrelated to WP-004."
+      ],
+      "metrics": {
+        "tests_passed": 2299,
+        "tests_failed": 7
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:42:38Z",
+          "note": "The timeout test passes timeoutMs 200 but takes about 5.2s, because the fake git's sleep outlives the kill and holds the pipe. Use a shorter sleepSeconds. Also the not-found regex includes a bare \"not found\", which could misclassify unrelated stderr; consider anchoring it.",
+          "loc": "paralizer/src/tests/git-remote.test.ts; paralizer/src/git/git-remote.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:43:31Z",
+      "completed_at": "2026-12-16T10:43:56Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Audited probeRemote/classifyRemoteProbeFailure in git-remote.ts (plus runGit, isAllowedCloneUrl, stripEmbeddedCredentials) across all 14 areas. No Critical/High/Medium findings. Argv spawn without shell, literal -- separator, transport allowlist enforced before spawn, env guards not overridable, stderr credential-stripped, timeout and buffer cap present. Two non-blocking observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/git/git-remote.ts",
+          "paralizer/src/tests/git-remote.test.ts",
+          "paralizer/src/git/git-cli.ts",
+          "paralizer/src/git/git-clone.ts",
+          "paralizer/src/git/git-credentials.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:43:56Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Non-blocking: host interpolated into hints (GUI must escape); local-path probing oracle."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:44:43Z",
+      "completed_at": "2026-12-16T10:44:59Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Reviewed git-remote.ts (probeRemote, classifyRemoteProbeFailure) and its tests. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS. The classifier is pure and ordered most-specific-first; probeRemote reuses existing helpers, validates the URL before spawning, and strips credentials from stderr. Two minor behavioral tweaks are noted as observations (bare \"not found\" regex, literal <host> in the ssh-keygen hint)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/git/git-remote.ts",
+          "paralizer/src/tests/git-remote.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:44:59Z",
+          "note": "[documentation-forward] api-surface.md needs entries for probeRemote(), classifyRemoteProbeFailure(stderr, host?), RemoteProbeResult, RemoteProbeFailure and RemoteProbeFailureCategory exported from src/git/git-remote.ts."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:44:59Z",
+          "note": "[documentation-forward] Document in constraints.md or data-flows.md that hint strings interpolate the remote host, so GUI consumers (WP-011, WP-012) must escape them when rendering."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:45:36Z",
+      "completed_at": "2026-12-16T10:45:56Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Added probeRemote(), classifyRemoteProbeFailure(), RemoteProbeResult, RemoteProbeFailure and RemoteProbeFailureCategory to api-surface.md (Remote section) with behavior notes. Addressed both reviewer documentation-forward items: API entries, and a constraints.md bullet stating that hints interpolate the host and must be escaped by GUI consumers (WP-011, WP-012)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/docs/agents/project-manifest/api-surface.md",
+          "paralizer/docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:45:56Z",
+          "note": "constraints.md Git Subprocess Security: the \"Pre-embedded-credentials passthrough\" bullet and the \"Token masking rule\" bullet are fused on one line (missing newline), and the credential-injection bullets still say \"future WPs\". Split and reword.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-16T10:45:56Z",
+  "last_updated": "2026-12-16T10:45:56Z"
+}

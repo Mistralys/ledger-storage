@@ -1,0 +1,219 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Clone re-point service",
+  "description": "**Plan Context:** The company is moving from GitHub to an SSH-only internal GitLab while HTTPS with PATs stays supported, and this plan makes the credential decide how a repository is reached and lets a credential switch rewrite the registered URL and every local clone.\n\n**Description:** Add a `RemoteRepointOrchestrator` that lists every clone of a repository and rewrites each clone's `origin` to match its resolved access, with per-clone results and audit logging.\n\n**Scope:**\n- New `src/orchestration/remote-repoint.ts`\n- `src/orchestration/repository-info-sync.ts` (`repointMainFolder()`), `src/orchestration/orchestration.types.ts`, `src/server/index.ts`\n- New `src/tests/remote-repoint.test.ts`\n\n**Deliverables:**\n- `RemoteRepointOrchestrator` with `listClones()`, `repointClone()`, `repointRepository(repositoryId, { verify? })`\n- `RepositoryInfoSyncOrchestrator.repointMainFolder(repositoryId, access)` running `applyRemoteAccess()` inside `runLocked()`\n- Types `CloneTarget`, `CloneRemoteState`, `CloneRepointResult`, `RepointResult { clones, skippedStores, probe? }`\n- Orchestrator instantiated in `src/server/index.ts`\n- Audit entries: `Severity: 'audit'`, `Source: 'remote-migration'` per updated clone; `Severity: 'error'` same source per failed clone; none for unchanged\n\n**Estimated Complexity:** High\n\n**Rationale:** A re-point is a local `git remote set-url` per clone, so one call for all clones of a repository returns almost immediately; a single re-point flow is shared by the credential switch, the REST endpoint, \"Update clones\" and the CLI.\n\n**Notes:** High complexity justified: listing, applying and auditing share the same clone enumeration and result types and are not separable. Depends on WP-005 and WP-004 (probe). `repository-info-sync.ts` is also edited by WP-005; `src/server/index.ts` and `src/orchestration/orchestration.types.ts` are also edited by WP-007 (different additions: types and instantiation; WP-007 follows this WP). Only `remote.origin.url` changes; working trees, branches and stashes are never touched.\n\n**Code Observations:**\n- `RepositoryOrchestrator.deleteRepositoryGlobally()` L374-L420 is the enumeration pattern, skipping `StoreUnavailableError` [brief]\n- `inspectMainFolder(folder, repoUrl)` reports `remoteMatches` via `remoteUrlsMatch` [brief]\n- `runLocked(repositoryId, fn)` is public at `repository-info-sync.ts` L424 [brief]\n- Workspace clone path `{projectsFolder}/{projectId}/{workspaceId}/{repoId}` [brief]\n- `src/server/index.ts` L120-L170 instantiates orchestrators [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`listClones()` reports every workspace clone (projects referencing the repository x workspaces with `.git`) and the managed main folder when info sync is enabled, each with a credential-stripped `currentUrl` and correct `matches`, and reports unavailable stores in `skippedStores`.",
+      "met": true
+    },
+    {
+      "criterion": "`repointClone()` rejects targets not returned by `listClones()` (unknown project/workspace, project not referencing the repository, main folder with sync disabled); targets are addressed by ID, never by path.",
+      "met": true
+    },
+    {
+      "criterion": "`repointClone()` and `repointRepository()` set `origin` to the access URL, writing the new token for HTTPS and removing the token for SSH, while leaving working-tree changes and the current branch intact.",
+      "met": true
+    },
+    {
+      "criterion": "The main-folder update runs under `runLocked()`.",
+      "met": true
+    },
+    {
+      "criterion": "`repointRepository()` continues past a failing clone (e.g. a corrupted one) and returns every clone's result plus `skippedStores`; with `verify` it also returns a probe result.",
+      "met": true
+    },
+    {
+      "criterion": "With a mock `ErrorLogManager`, exactly one `Severity: 'audit'`, `Source: 'remote-migration'` entry is written per updated clone naming the repository, location and credential-stripped old and new URLs (no token present), one `Severity: 'error'` entry of the same source per failed clone, and none for unchanged clones.",
+      "met": true
+    },
+    {
+      "criterion": "The orchestrator is instantiated in `src/server/index.ts`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:51:17Z",
+      "completed_at": "2026-12-16T10:53:48Z",
+      "duration_ms": 151000,
+      "summary": [
+        "Added RemoteRepointOrchestrator (listClones, repointClone, repointRepository with optional verify probe), repointMainFolder under runLocked in the info-sync orchestrator, result types, server instantiation and tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/remote-repoint.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/orchestration/orchestration.types.ts",
+          "src/server/index.ts",
+          "src/tests/remote-repoint.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:53:48Z",
+          "note": "Unchanged detection compares the raw origin URL with access.url so a rotated token alone triggers a rewrite; stored/logged URLs are always credential-stripped. Unresolvable access throws RemoteOperationError instead of per-clone failures.",
+          "loc": "src/orchestration/remote-repoint.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:53:48Z",
+          "note": "Stale compiled test in dist with no source file fails in npm test (7 failures, unrelated to this WP). Clean dist or add tsc clean step.",
+          "loc": "dist/tests/custom-file-transfer.test.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:53:48Z",
+          "note": "The verify test probes an unresolvable host and so depends on the network layer failing fast; consider a local file:// remote for determinism.",
+          "loc": "src/tests/remote-repoint.test.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:53:48Z",
+          "note": "remoteRepointOrchestrator is instantiated but not yet consumed; WP-007 wires it to routes.",
+          "loc": "src/server/index.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:53:53Z",
+      "completed_at": "2026-12-16T10:54:31Z",
+      "duration_ms": 38000,
+      "summary": [
+        "tsc builds clean; remote-repoint.test.js 7/7 pass.",
+        "Code review confirms all ACs: ID-addressed targets validated via enumeration, main folder re-point under runLocked, continue-past-failure, audit/error entries credential-stripped, orchestrator instantiated in server/index.ts.",
+        "Full suite: 1873/1882 pass; 7 failures are the stale dist/tests/custom-file-transfer.test.js (no source), unrelated to this WP."
+      ],
+      "metrics": {
+        "tests_passed": 1873,
+        "tests_failed": 7
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:54:31Z",
+          "note": "No test for skippedStores being populated with an unavailable store, nor for repointClone on main folder with sync disabled; the enumerate() logic covers it but is untested.",
+          "loc": "src/tests/remote-repoint.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:54:31Z",
+          "note": "listClones() does not catch getRemoteUrl failures on a corrupted clone, so one corrupt clone could make the whole listing throw (repointRepository handles this via applyToEntry try/catch).",
+          "loc": "src/orchestration/remote-repoint.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:54:31Z",
+          "note": "Stale dist/tests/custom-file-transfer.test.js fails npm test (7 failures); clean dist.",
+          "loc": "dist/tests/custom-file-transfer.test.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:54:36Z",
+      "completed_at": "2026-12-16T10:54:54Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Audited remote-repoint.ts, repointMainFolder in repository-info-sync.ts, remote-access.ts and the git-remote/git-credentials helpers across all 14 areas. No verdict-affecting findings. Targets are ID-addressed and validated against server-side enumeration (no path traversal/IDOR); logs, results and errors are credential-stripped; main-folder writes are serialised under runLocked; no new dependencies. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/remote-repoint.ts",
+          "src/orchestration/repository-info-sync.ts",
+          "src/orchestration/remote-access.ts",
+          "src/orchestration/orchestration.types.ts",
+          "src/server/index.ts",
+          "src/git/git-remote.ts",
+          "src/git/git-credentials.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:54:54Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded (set-url option-injection guard)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:55:01Z",
+      "completed_at": "2026-12-16T10:55:21Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed remote-repoint.ts, repointMainFolder (runLocked), types and server wiring. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Clean design: single enumerate() backs listing, ID-based validation and apply; credential stripping on all logs/results; continue-past-failure."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:55:21Z",
+          "note": "[documentation-forward] api-surface.md needs RemoteRepointOrchestrator (listClones, repointClone, repointRepository), RepositoryInfoSyncOrchestrator.repointMainFolder, and types CloneTarget, CloneRemoteState, CloneRepointResult, RepointResult, REPOINT_PROBE_TIMEOUT_MS; data-flows.md should note the re-point flow and the remote-migration audit source."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:55:21Z",
+          "note": "listClones() has no per-clone try/catch around getRemoteUrl; a throwing corrupt clone would fail the whole listing. Non-blocking; consider in WP-007."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:55:26Z",
+      "completed_at": "2026-12-16T10:55:48Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Addressed the documentation-forward item: added RemoteRepointOrchestrator section (methods, CloneTarget, CloneRemoteState, CloneRepointResult, RepointResult, REPOINT_PROBE_TIMEOUT_MS, audit source) and repointMainFolder to api-surface.md; added data flow 18 (clone re-point) to data-flows.md."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md"
+        ]
+      }
+    }
+  ],
+  "status_changed_at": "2026-12-16T10:55:48Z",
+  "last_updated": "2026-12-16T10:55:48Z"
+}

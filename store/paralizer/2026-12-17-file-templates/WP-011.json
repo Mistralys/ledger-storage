@@ -1,0 +1,211 @@
+{
+  "work_package_id": "WP-011",
+  "title": "REST: from-template routes with risk gate",
+  "description": "**Plan Context:** Paralizer gets a \"file templates\" feature: reusable file definitions saved in a user-chosen store (default or folder) and copied as independent files into project-level and workspace-level custom files through GUI, REST and CLI, plus three pulled-in follow-ups (workspace CLI add/update/delete, transfer route tests, narrow-viewport fix).\n\n**Description:** Add the project- and workspace-level from-template routes that resolve once, enforce the D3 gate, copy the resolved value and regenerate the target.\n\n**Scope:**\n- `src/server/routes/projects.ts`, `src/server/routes/workspaces.ts`, `src/server/custom-file-body.ts`\n- `src/server/__tests__/routes/templates.test.ts` (from-template cases)\n- Docs: `rest-api.md` (two from-template routes, `acknowledgeRisk` gate, `notices` shape)\n\n**Deliverables:**\n- `POST /api/projects/:id/custom-files/from-template` and `POST /api/projects/:id/workspaces/:wid/custom-files/from-template` with body `{ templateStoreId, templateId, directory?, fileName?, acknowledgeRisk? }` (no `mode` field), responding 201 with the created `CustomFile` plus `notices` (`executable`, `autoExecuting`, `crossStore`).\n- Handler sequence: `StoreRegistry.locate`, one `resolveForUse`, D3 gate (400 when acknowledgement required and missing), `createCustomFileFromTemplate` with the resolved template and path, best-effort regeneration (`warning` on failure).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Gate and copy must see the same content, hence resolve once and copy a value. No `mode` field now: MS02 adds it with a default of `'copy'`, an additive change; a one-value field is API surface nobody needs.\n\n**Rejected Approaches:** `mode: 'copy'` in the body from day one (adds API surface carried unchanged).\n\n**Notes:** Depends on WP-007, WP-008 and WP-010 (shared body reader and test file). Edits `routes/projects.ts` and `routes/workspaces.ts`, which WP-014 only touches through tests. Register static `/custom-files/from-template` routes before any `:id`/`:fileId` wildcard.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-008",
+    "WP-010"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "At project and workspace level a copy is created with a fresh `Id`, no provenance and verbatim content, answering 201 with the file and `notices`; collisions, reserved names and limits are reported as for add.",
+      "met": true
+    },
+    {
+      "criterion": "A flagged folder-store template (executable or auto-run path) is refused with 400 unless `acknowledgeRisk: true`; a default-store or unflagged template needs none; the flag is evaluated on the final (overridden) path.",
+      "met": true
+    },
+    {
+      "criterion": "`notices`, the gate and the created file all come from one `resolveForUse` call, and the template passed to `createCustomFileFromTemplate` is the resolved one (spy-fake test); `ProjectManager` does not read templates.",
+      "met": true
+    },
+    {
+      "criterion": "A copy from any available store into a project of any store succeeds and `notices.crossStore` is true when the stores differ.",
+      "met": true
+    },
+    {
+      "criterion": "Regeneration failure after a copy is tolerated and reported as a `warning`; the response is otherwise unchanged. The target (and only the target workspace) is regenerated.",
+      "met": true
+    },
+    {
+      "criterion": "`rest-api.md` carries the new routes, the gate and the `notices` shape.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T09:04:38Z",
+      "completed_at": "2026-12-17T09:07:39Z",
+      "duration_ms": 181000,
+      "summary": [
+        "Added project- and workspace-level from-template routes. A shared core resolves once, enforces the D3 gate, copies the resolved template value, and regenerates the target best-effort. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/custom-file-body.ts",
+          "src/server/template-copy.ts",
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/server/index.ts",
+          "src/server/__tests__/routes/templates.test.ts",
+          "docs/agents/project-manifest/rest-api.md",
+          "docs/agents/project-manifest/project-folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T09:07:39Z",
+          "note": "Handler core shared by both routes in a new file to avoid duplicating the resolve/gate/copy sequence. Uses ProjectManager.getStoreIdOf (wraps StoreRegistry.locate). A workspace owner is checked for existence before the template is read so an unknown workspace answers 404, not a gate 400.",
+          "loc": "src/server/template-copy.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T09:07:39Z",
+          "note": "templateManager added as an optional trailing parameter so existing test call sites stay valid; the from-template route is registered only when provided. Routes are registered before the :fileId routes. Regeneration failures are logged as warnings via the existing helpers, response unchanged.",
+          "loc": "src/server/routes/projects.ts, src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:07:39Z",
+          "note": "registerWorkspaceRoutes takes test-only launch overrides before the new optional param, so callers must pass undefined placeholders. An options object would be cleaner.",
+          "loc": "src/server/routes/workspaces.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:07:39Z",
+          "note": "Shebang content flags a file as executable on any path, so a path override cannot lift the D3 requirement for it. Worth stating in user-facing docs.",
+          "loc": "src/models/template/file-template.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T09:07:47Z",
+      "completed_at": "2026-12-17T09:08:26Z",
+      "duration_ms": 39000,
+      "summary": [
+        "tsc clean; full suite 2472 pass, 0 fail, 2 skipped. From-template tests cover verbatim copy, fresh Id and no provenance, cross-store, risk gate on final path, resolve-once spy, regeneration warning, and error mapping. rest-api.md documents routes, gate and notices."
+      ],
+      "metrics": {
+        "tests_passed": 2472,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:08:26Z",
+          "note": "No test for 409 (unavailable store) on from-template routes, though documented in rest-api.md.",
+          "loc": "src/server/__tests__/routes/templates.test.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:08:26Z",
+          "note": "Auto-executing path (not shebang/extension) gate is not exercised separately in route tests; notices.autoExecuting only tested via fake.",
+          "loc": "src/server/__tests__/routes/templates.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T09:08:33Z",
+      "completed_at": "2026-12-17T09:08:58Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Audited the from-template routes and shared core across all 14 areas. Path overrides are validated server-side, template IDs are validated in both store backends, the gate and the copy use a single resolve, and body types are checked. No new dependencies. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/server/template-copy.ts",
+          "src/server/custom-file-body.ts",
+          "src/server/routes/projects.ts",
+          "src/server/routes/workspaces.ts",
+          "src/models/template/template.manager.ts",
+          "src/models/store/folder-project-store.ts",
+          "src/models/store/default-project-store.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:08:58Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T09:09:05Z",
+      "completed_at": "2026-12-17T09:09:22Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed template-copy.ts, custom-file-body.ts, and the project/workspace from-template routes. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:09:22Z",
+          "note": "[documentation-forward] rest-api.md should state that shebang content flags a file as executable regardless of path override, so the acknowledgeRisk requirement cannot be lifted by overriding the path."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T09:09:29Z",
+      "completed_at": "2026-12-17T09:09:37Z",
+      "duration_ms": 8000,
+      "summary": [
+        "rest-api.md already documented both from-template routes, the D3 gate and notices shape. Addressed the reviewer documentation-forward item by stating that shebang content flags a file as executable on any path, so a path override cannot lift the acknowledgeRisk requirement (both routes)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/rest-api.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T09:09:37Z",
+          "note": "No documentation observations — adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T09:09:37Z",
+  "last_updated": "2026-12-17T09:09:37Z"
+}

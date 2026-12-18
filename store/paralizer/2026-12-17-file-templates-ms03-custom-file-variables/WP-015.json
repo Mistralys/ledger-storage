@@ -1,0 +1,233 @@
+{
+  "work_package_id": "WP-015",
+  "title": "REST: Preview Routes and Built-in Variables Route",
+  "description": "**Plan Context:** Custom files gain declarative variable commands such as `{showvar: $WORKSPACE.ID}`, rendered per workspace when a file is written into a workspace folder (built-in IDs and paths only), with save-time validation, a rendered preview in REST, CLI and GUI, and a per-file line-ending setting; stored content is never rewritten and files without a known command stay byte-identical.\n\n**Description:** Add the two preview routes rendering unsaved content through `renderCustomFileForWorkspace` and `GET /api/variables/builtins`.\n\n**Scope:**\n- `src/server/routes/projects.ts`, `src/server/routes/workspaces.ts`\n- `src/server/routes/variables.ts` (new), `src/server/index.ts`\n- Tests: `projects.test.ts`, `workspaces.test.ts`, `src/server/__tests__/routes/variables.test.ts` (new)\n\n**Deliverables:**\n- `POST /api/projects/:id/custom-files/preview` (body incl. `workspaceId`) and `POST /api/projects/:id/workspaces/:wid/custom-files/preview`, registered before the `:fileId` routes, each building a synthetic file with the body's `lineEnding` as given and calling only `renderCustomFileForWorkspace` with `builtinLookup`; 200 `{ ok: true, content, executable, lineEnding }` (`null` for legacy) or 200 `{ ok: false, issues }`; 404 for a missing project or workspace.\n- `GET /api/variables/builtins` answering `{ variables: [{ name, description, safety }], commands: [{ name, usage }] }`, registered in `src/server/index.ts`.\n\n**Estimated Complexity:** Low\n\n**Notes:** Depends on WP-007, WP-010 (imports `renderCustomFileForWorkspace`) and WP-013 (`readCustomFilePreviewBody`, helper). Overlaps with WP-006 and WP-013 in `routes/projects.ts` and `routes/workspaces.ts` (stated). The routes must not call `applyLineEnding` themselves. Documentation stage: `rest-api.md`, `api-surface.md`, `project-folder-structure.md` (`routes/variables.ts`). Changelog entry (preview).\n\n**Rationale:** Preview works on unsaved content so errors surface at edit time, and both preview and write go through one function so they cannot disagree.\n\n**Rejected Approaches:** GUI-side renderer — duplicates the engine and can drift. Preview only of saved files — forces a save before checking.\n\n**Code Observations:**\n- First-match-wins router: static routes before `:id` wildcards [brief].\n- `registerWorkspaceRoutes` takes positional arguments (`server/index.ts` L235); the preview route needs only `config` and `projectManager`, already passed, so no signature change [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-010",
+    "WP-013"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Both preview routes render unsaved content and write nothing; a CRLF body renders CRLF exactly once, and an absent `lineEnding` answers `null` with the legacy policy.",
+      "met": true
+    },
+    {
+      "criterion": "The rendered content equals what `writeCustomFiles` writes for the same file (route test).",
+      "met": true
+    },
+    {
+      "criterion": "Render problems answer `{ ok: false, issues }`; an unknown project or workspace answers 404.",
+      "met": true
+    },
+    {
+      "criterion": "A route test shows the static preview route is not shadowed by `:fileId`.",
+      "met": true
+    },
+    {
+      "criterion": "`GET /api/variables/builtins` lists the registry entries and the `showvar` usage, covered by `variables.test.ts`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T17:11:34Z",
+      "completed_at": "2026-12-17T17:13:13Z",
+      "duration_ms": 99000,
+      "summary": [
+        "Added project and workspace custom-file preview routes (via shared previewCustomFile helper calling only renderCustomFileForWorkspace) and GET /api/variables/builtins; registered in server/index.ts. Full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/server/custom-file-preview.ts",
+          "paralizer/src/server/routes/variables.ts",
+          "paralizer/src/server/routes/projects.ts",
+          "paralizer/src/server/routes/workspaces.ts",
+          "paralizer/src/server/index.ts",
+          "paralizer/src/server/__tests__/routes/projects.test.ts",
+          "paralizer/src/server/__tests__/routes/workspaces.test.ts",
+          "paralizer/src/server/__tests__/routes/variables.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T17:13:13Z",
+          "note": "registerProjectRoutes gained an optional trailing appConfig parameter (needed for projectsFolder in built-in variables); the project preview route is only registered when it is passed, mirroring templateManager. index.ts passes it.",
+          "loc": "paralizer/src/server/routes/projects.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T17:13:13Z",
+          "note": "Shared previewCustomFile helper keeps both routes identical and ensures applyLineEnding is only reached through renderCustomFileForWorkspace.",
+          "loc": "paralizer/src/server/custom-file-preview.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T17:13:13Z",
+          "note": "Optional-parameter route registration means a forgotten appConfig silently drops the preview route; making appConfig required in a later cleanup would remove that risk.",
+          "loc": "paralizer/src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-18T13:08:12Z",
+      "completed_at": "2026-12-18T13:08:49Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Build (tsc) clean; full npm test: 2630 tests, 2628 pass, 0 fail, 2 skipped.",
+        "Reviewed preview helper and variables route; route tests cover CRLF-once, equality with writeCustomFiles, ok:false issues, 404s, 400 on bad body, static-route non-shadowing, and builtins listing."
+      ],
+      "metrics": {
+        "tests_passed": 2628,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:08:49Z",
+          "note": "Project preview route is silently not registered if appConfig is omitted; no test asserts the missing-appConfig behavior.",
+          "loc": "paralizer/src/server/routes/projects.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-18T13:09:23Z",
+      "completed_at": "2026-12-18T13:09:36Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Audited preview helper, variables route, and both preview route registrations across all 14 areas. Inputs validated server-side (type checks, validateFileContent size cap, validateFileLocation path validation); workspaceId checked via own-property lookup; renderer performs no filesystem or network access; no new dependencies. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/src/server/custom-file-preview.ts",
+          "paralizer/src/server/routes/variables.ts",
+          "paralizer/src/server/routes/projects.ts",
+          "paralizer/src/server/routes/workspaces.ts",
+          "paralizer/src/server/custom-file-body.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:09:36Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-18T13:09:42Z",
+      "completed_at": "2026-12-18T13:09:50Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Reviewed 5 source files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward beyond planned docs. PASS.",
+        "Shared previewCustomFile helper routes everything through renderCustomFileForWorkspace (no applyLineEnding in routes); static preview routes precede :fileId; own-property workspace check; builtins route is a thin registry projection."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:09:50Z",
+          "note": "Optional appConfig in registerProjectRoutes silently drops the project preview route if omitted; consider making it required in a later cleanup (already noted by Developer/QA).",
+          "loc": "paralizer/src/server/routes/projects.ts"
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:09:50Z",
+          "note": "Single previewCustomFile helper shared by both routes guarantees preview/write parity and identical behavior."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-18T13:10:08Z",
+      "completed_at": "2026-12-18T13:10:37Z",
+      "duration_ms": 29000,
+      "summary": [
+        "WIP v1.8.0 already open (last tag v1.7.0); additive REST change, no bump needed. package.json already 1.8.0.",
+        "Merged 5 bullets (preview routes, built-in variables endpoint) into the WIP changelog entry. No migration guide needed; no context.yaml step."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:10:37Z",
+          "note": "Stay at 1.8.0 WIP; backwards-compatible additions within an existing minor WIP."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:10:37Z",
+          "note": "Changelog Curator only drafted the bullets (it requires user approval to write); the Release Engineer applied the draft verbatim to changelog.md."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-18T13:10:42Z",
+      "completed_at": "2026-12-18T13:11:01Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Documented both custom-file preview routes and GET /api/variables/builtins in rest-api.md; added registerVariableRoutes, previewCustomFile, readCustomFilePreviewBody and the optional appConfig parameter of registerProjectRoutes to api-surface.md; listed routes/variables.ts and custom-file-preview.ts in project-folder-structure.md. Changelog was already handled by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "paralizer/docs/agents/project-manifest/rest-api.md",
+          "paralizer/docs/agents/project-manifest/api-surface.md",
+          "paralizer/docs/agents/project-manifest/project-folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-18T13:11:01Z",
+          "note": "No further documentation observations - adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-18T13:11:01Z",
+  "last_updated": "2026-12-18T13:11:01Z"
+}

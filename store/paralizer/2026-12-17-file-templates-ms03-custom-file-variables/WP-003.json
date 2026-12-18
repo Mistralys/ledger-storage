@@ -1,0 +1,156 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Own-Write Protocol for Template Mutations",
+  "description": "**Plan Context:** Custom files gain declarative variable commands such as `{showvar: $WORKSPACE.ID}`, rendered per workspace when a file is written into a workspace folder (built-in IDs and paths only), with save-time validation, a rendered preview in REST, CLI and GUI, and a per-file line-ending setting; stored content is never rewritten and files without a known command stay byte-identical.\n\n**Description:** Extract the snapshot protocol into `StoreRegistry.runOwnWrite` and route template mutations through it so a user's own template edit no longer flags the store as changed.\n\n**Scope:**\n- `src/models/store/store-registry.ts`\n- `src/models/project/project.manager.ts` (`withSnapshot`)\n- `src/models/template/template.manager.ts` (`create`, `update`, `remove`, `createFromCustomFile`, `TemplateManagerRegistry`)\n- Tests: `store-registry.test.ts`, `template.manager.test.ts`\n\n**Deliverables:**\n- `StoreRegistry.runOwnWrite(storeId, action)` capturing `fingerprintOf`, running the action, then `refreshSnapshot` with `fingerprintBefore`; a no-op wrapper for the default store.\n- `ProjectManager.withSnapshot` delegating to it; the four template mutations writing through it; `TemplateManagerRegistry` widened by `runOwnWrite`.\n\n**Estimated Complexity:** Low\n\n**Notes:** Independent of WP-002, WP-005, WP-007 and WP-008. Overlaps in `template.manager.ts` and `project.manager.ts` with WP-009 and WP-006 (stated). Documentation stage: `constraints.md` (\"every store write goes through `StoreRegistry.runOwnWrite`\"), `data-flows.md`, `api-surface.md`. MS04's store-level variable writes are its third consumer.\n\n**Rationale:** Copying `withSnapshot` into the template manager would create a third duplicate once MS04 lands.\n\n**Rejected Approaches:** Copy `withSnapshot` into `TemplateManager` — third duplicate. Refresh from the routes — misses the CLI.\n\n**Code Observations:**\n- `withSnapshot` at `project.manager.ts` L136–L145; `fingerprintOf` L469–L472 and `refreshSnapshot` L484–L502 in `store-registry.ts` [brief].\n- Template writes call `backend.writeTemplate`/`removeTemplate` directly with no snapshot refresh [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`runOwnWrite` exists, is covered by `store-registry.test.ts`, and is a no-op wrapper for the default store.",
+      "met": true
+    },
+    {
+      "criterion": "`ProjectManager.withSnapshot` delegates to `runOwnWrite` with no behaviour change.",
+      "met": true
+    },
+    {
+      "criterion": "An own template create, update and delete in a folder store leaves `contentChangedSinceReview` false.",
+      "met": true
+    },
+    {
+      "criterion": "A foreign edit of a template file still sets `contentChangedSinceReview`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:14:54Z",
+      "completed_at": "2026-12-17T16:15:50Z",
+      "duration_ms": 56000,
+      "summary": [
+        "Added StoreRegistry.runOwnWrite, delegated ProjectManager.withSnapshot to it, routed template create/update/remove/createFromCustomFile through it; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/store/store-registry.ts",
+          "src/models/project/project.manager.ts",
+          "src/models/template/template.manager.ts",
+          "src/tests/store-registry.test.ts",
+          "src/tests/template.manager.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:15:50Z",
+          "note": "runOwnWrite is generic (returns the action result) and decides by backend instanceof FolderProjectStore, matching fingerprintOf; ProjectManager.withSnapshot previously used backend.kind.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:17:13Z",
+      "completed_at": "2026-12-17T16:17:47Z",
+      "duration_ms": 34000,
+      "summary": [
+        "Build clean; full suite 2482 pass, 0 fail, 2 skipped.",
+        "Verified runOwnWrite (folder store: fingerprint before/refresh; non-folder: plain call; unknown store throws NotFoundError), withSnapshot delegation, create/update/remove through runOwnWrite (createFromCustomFile delegates to create), and tests for own writes (flag stays false) and foreign edit (flag true)."
+      ],
+      "metrics": {
+        "tests_passed": 2482,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:17:47Z",
+          "note": "If the action throws inside runOwnWrite, the snapshot is not refreshed (no try/finally); matches prior withSnapshot behaviour but a partially-written template would later show as a foreign change. No test for the throwing-action path.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:18:06Z",
+      "completed_at": "2026-12-17T16:18:14Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Reviewed 3 source files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Snapshot protocol consolidated in one place, ProjectManager delegates cleanly, template mutations routed through it."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:18:14Z",
+          "note": "[documentation-forward] constraints.md, data-flows.md and api-surface.md should document StoreRegistry.runOwnWrite<T>(storeId, action): T, the rule that every store write goes through it, and the widened TemplateManagerRegistry (fakes must supply runOwnWrite)."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:18:14Z",
+          "note": "runOwnWrite does not refresh the snapshot if the action throws (matches prior withSnapshot behaviour); consider try/finally in a later WP.",
+          "loc": "src/models/store/store-registry.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:18:41Z",
+      "completed_at": "2026-12-17T16:18:55Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Documented StoreRegistry.runOwnWrite, the every-store-write-goes-through-it rule, and the widened TemplateManagerRegistry in api-surface.md, data-flows.md and constraints.md (addresses the documentation-forward item)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:18:55Z",
+          "note": "rest-api.md per-section error notes (e.g. stores section 'Error body is { error }') will become outdated as later WPs adopt sendErrorFrom (WP-002 observation; add_observation failed for missing project_path, folded here).",
+          "loc": "docs/agents/project-manifest/rest-api.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T16:18:55Z",
+  "last_updated": "2026-12-17T16:18:55Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-17T16:15:50Z",
+      "notes": [
+        "Docs: constraints.md, data-flows.md, api-surface.md should mention StoreRegistry.runOwnWrite<T>(storeId, action): T and the widened TemplateManagerRegistry (fakes must supply runOwnWrite)."
+      ]
+    }
+  ]
+}

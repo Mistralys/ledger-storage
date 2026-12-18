@@ -1,0 +1,247 @@
+{
+  "work_package_id": "WP-010",
+  "title": "Render Custom Files in the Write Path",
+  "description": "**Plan Context:** Custom files gain declarative variable commands such as `{showvar: $WORKSPACE.ID}`, rendered per workspace when a file is written into a workspace folder (built-in IDs and paths only), with save-time validation, a rendered preview in REST, CLI and GUI, and a per-file line-ending setting; stored content is never rewritten and files without a known command stay byte-identical.\n\n**Description:** Render each custom file for its workspace inside `writeCustomFiles`, derive line endings and the executable bit from the rendered content, and report failures from `regenerateWorkspace`.\n\n**Scope:**\n- `src/orchestration/custom-file-rendering.ts` (new)\n- `src/orchestration/custom-files.ts` (`writeCustomFiles`, `CustomFilesResult`)\n- `src/orchestration/workspace-artifacts.ts` (`regenerateWorkspace`, `regenerateProject`)\n- `src/tests/ms03-oracles.test.ts` (call site only)\n- Tests: `custom-files.test.ts`, `project-orchestrator.test.ts` or `workspace-artifacts.render.test.ts`\n\n**Deliverables:**\n- `renderCustomFileForWorkspace(file, lookup)` returning `{ ok: true, content, executable } | { ok: false, issues }`, with `content` after `applyLineEnding(rendered, file.LineEnding, file.FileName)` and `executable` from `isExecutableFile(file.FileName, rendered)`.\n- `writeCustomFiles(..., lookup)` writing rendered content and mode; `CustomFilesResult.failed: { path, issues }[]`; a failed file is not written and its existing copy stays.\n- `regenerateWorkspace` builds `builtinLookup(...)`, returns `WorkspaceRegenerationResult { customFiles }` and logs each failure (`Severity: 'error'`, `Source: 'custom-files'`, `Operation: 'render'`, `Context: { ProjectId, WorkspaceId, Path }`, message naming file and variable); `regenerateProject` aggregates results.\n- The `writeCustomFiles` call site in the oracle test passes a built-in lookup.\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-001, WP-005, WP-007, WP-008. Must follow WP-001 (named oracle capture). WP-012 and WP-015 import from this WP's modules. A failed render never deletes the stale copy (V10). Documentation stage: `data-flows.md` (rendering in the write flow), `constraints.md` (\"never render outside `writeCustomFiles`\", V9/V10), `api-surface.md` (changed signatures), `project-folder-structure.md`. Changelog entry (regenerate failure reporting). Duplicate error-log entries on repeated failures are deferred by the plan. Overlap: `src/tests/custom-files.test.ts` is also extended by WP-013 (stated).\n\n**Rationale:** Values differ per workspace, so a stored rendering would turn one definition into many; `writeCustomFiles` is the existing choke point reaching every trigger. A return value plus an error-log entry gives \"fail loudly\" a channel without changing 21 call sites. A failed copy is left in place because deleting it could break a workspace.\n\n**Rejected Approaches:** Render in `ProjectManager` on save and store per-workspace output — multiplies data and goes stale on workspace rename. Render in each REST/CLI caller — duplicates logic and misses triggers such as store refresh. Delete the stale copy — can break a working workspace. Write the unrendered content — produces broken files silently. Throw and abort the whole regeneration — blocks index files and other custom files for one bad file.\n\n**Code Observations:**\n- `writeCustomFiles` at `custom-files.ts` L99–L159 writes `applyLineEndingPolicy` at L143 and chmod from `isExecutableFile` at L145; `CustomFilesResult` at L63–L66 [brief].\n- `regenerateWorkspace` at `workspace-artifacts.ts` L275–L337 returns `void` and discards the result at L320–L327; 21 non-test call sites [brief].\n- `buildIndexContext` (L215–L255) already assembles `projectsFolder`, `projectId`, `workspaceId` [brief].\n- `errorLogManager` is optional; `safeSync` L112–L130 shows the `append` call shape [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-005",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Rendering substitutes built-ins per workspace in the written file; stored content is untouched.",
+      "met": true
+    },
+    {
+      "criterion": "An undefined variable, syntax error or output over 256 KB makes `writeCustomFiles` skip that file, keep any existing on-disk copy, and list it in `failed` with issues carrying line, column and variable.",
+      "met": true
+    },
+    {
+      "criterion": "The executable mode derives from the rendered content (a rendered `#!` first line or shell extension), and a file with `LineEnding` is written with exactly LF or CRLF while one without uses `applyLineEndingPolicy`.",
+      "met": true
+    },
+    {
+      "criterion": "WP-001's write golden is byte- and mode-identical, and the only edit to `ms03-oracles.test.ts` is the `writeCustomFiles` call site; the pinned constants and assertions are unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`regenerateWorkspace` returns the failures and logs each to the error log with the specified fields; the 21 existing call sites compile unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`regenerateProject` returns the aggregated per-workspace `WorkspaceRegenerationResult`s (tested).",
+      "met": true
+    },
+    {
+      "criterion": "The repository-folder create-only rule of `writeCustomFiles` is unchanged.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:49:18Z",
+      "completed_at": "2026-12-17T16:51:41Z",
+      "duration_ms": 143000,
+      "summary": [
+        "New renderCustomFileForWorkspace (pure) renders variables, applies the file LineEnding, and derives the executable flag from rendered content.",
+        "writeCustomFiles takes a required lookup, writes rendered content/mode, reports failed {path, issues} without writing or deleting the existing copy; repo-folder create-only logic untouched.",
+        "regenerateWorkspace returns WorkspaceRegenerationResult { customFiles }, builds builtinLookup, logs each failure to the error log; regenerateProject returns Record<workspaceId, result>.",
+        "ErrorLogContext gained optional Path; test stubs of regenerateWorkspace updated to return a result. Oracle golden unchanged; npm test passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/custom-file-rendering.ts",
+          "src/orchestration/custom-files.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/error-log/error-log.types.ts",
+          "src/tests/fixtures/ms03-oracle-inputs.ts",
+          "src/tests/custom-files.test.ts",
+          "src/tests/workspace-artifacts.test.ts",
+          "src/tests/cli-custom-files.test.ts",
+          "src/tests/cli-storage.test.ts",
+          "src/tests/cli-regenerate.test.ts",
+          "src/tests/cli-directives.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:51:41Z",
+          "note": "lookup is a required parameter of writeCustomFiles so no caller can forget rendering. The call site edit lives in fixtures/ms03-oracle-inputs.ts (renderWriteGolden), not ms03-oracles.test.ts itself, which is unchanged.",
+          "loc": "src/orchestration/custom-files.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:51:41Z",
+          "note": "regenerateProject returns Record<workspaceId, WorkspaceRegenerationResult>; the plan left the aggregate shape open.",
+          "loc": "src/orchestration/workspace-artifacts.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:51:41Z",
+          "note": "Added optional ErrorLogContext.Path required by the specified log entry. Repeated failures log duplicate entries (deferred by plan). The ms03 oracle test file itself was not touched.",
+          "loc": "src/error-log/error-log.types.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:53:49Z",
+      "completed_at": "2026-12-17T16:54:22Z",
+      "duration_ms": 33000,
+      "summary": [
+        "npm test (tsc + node --test): 2553 tests, 2551 pass, 0 fail, 2 skipped; no type errors.",
+        "Verified renderCustomFileForWorkspace, writeCustomFiles failed[] handling (too-large, undefined variable with line/variable), regenerateWorkspace error-log entry and result, regenerateProject aggregation; oracle golden passes unchanged."
+      ],
+      "metrics": {
+        "tests_passed": 2551,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:54:22Z",
+          "note": "Call-site edit for the oracle lives in fixtures/ms03-oracle-inputs.ts rather than ms03-oracles.test.ts; the AC wording differs slightly but the golden is unchanged. Repeated failures log duplicate error entries (deferred by plan).",
+          "loc": "src/tests/fixtures/ms03-oracle-inputs.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:55:24Z",
+      "completed_at": "2026-12-17T16:55:35Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited rendering and write path across all 14 areas. Rendering is single-pass (no recursive expansion), values are limited to IDs and config-derived paths, output is size-capped (256 KB), path guards (symlink re-check, reserved names, create-only in repo folders) are preserved and run before render/write, failed renders never write or delete. No new dependencies, no network surface. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/orchestration/custom-file-rendering.ts",
+          "src/orchestration/custom-files.ts",
+          "src/orchestration/workspace-artifacts.ts",
+          "src/models/variables/variable-renderer.ts",
+          "src/models/variables/variable-commands.ts",
+          "src/models/variables/builtin-variables.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:55:35Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:55:55Z",
+      "completed_at": "2026-12-17T16:56:05Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Reviewed custom-file-rendering.ts, custom-files.ts and workspace-artifacts.ts. 0 blocking, 0 fix-forward, 2 documentation-forward. A pure render helper is the single entry point. The render runs after the path guards, and a failed file is neither written nor deleted. The lookup parameter is required, so no caller can skip rendering. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:56:05Z",
+          "note": "[documentation-forward] data-flows.md / constraints.md: document rendering inside writeCustomFiles only, a failed render leaving the existing copy (V9/V10), and the changed writeCustomFiles, regenerateWorkspace and regenerateProject signatures in api-surface.md; add the file to project-folder-structure.md."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:56:05Z",
+          "note": "[documentation-forward] Changelog entry for regenerate failure reporting."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:56:05Z",
+          "note": "Making lookup a required parameter of writeCustomFiles makes the compiler enforce rendering at all call sites."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:57:02Z",
+      "completed_at": "2026-12-17T16:57:11Z",
+      "duration_ms": 9000,
+      "summary": [
+        "WIP v1.8.0 unchanged (manifest already 1.8.0; last tag v1.7.0). Merged render-in-write-path and regenerate failure reporting into the WIP changelog; dropped the stale \"not yet applied on write\" clause. No migration guide, no breaking changes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:57:11Z",
+          "note": "No bump; WIP v1.8.0 already open. regenerateWorkspace/regenerateProject return types changed (void to result) but remain source-compatible for callers."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:57:35Z",
+      "completed_at": "2026-12-17T16:57:56Z",
+      "duration_ms": 21000,
+      "summary": [
+        "api-surface.md: updated writeCustomFiles/CustomFilesResult signatures, rendering behaviour, regenerateWorkspace/regenerateProject return types and render-failure logging; removed the 'not yet wired' note. data-flows.md: rendering in the write flow (V9/V10). constraints.md: V9/V10 rules. project-folder-structure.md: custom-file-rendering.ts. Both reviewer documentation-forward items addressed; changelog done by release engineering."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/project-folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:57:56Z",
+          "note": "Addressed documentation-forward items. Stale line in constraints.md about the writer still using applyLineEndingPolicy (line-ending setting bullet) was observed; the writer now uses the file's LineEnding when set."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T16:57:56Z",
+  "last_updated": "2026-12-17T16:57:56Z"
+}

@@ -1,0 +1,425 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Variable Engine (Parser, Renderer, Usage Validation)",
+  "description": "**Plan Context:** Custom files gain declarative variable commands such as `{showvar: $WORKSPACE.ID}`, rendered per workspace when a file is written into a workspace folder (built-in IDs and paths only), with save-time validation, a rendered preview in REST, CLI and GUI, and a per-file line-ending setting; stored content is never rewritten and files without a known command stay byte-identical.\n\n**Description:** Build the pure, I/O-free variable engine: name rules, command registry with `showvar`, escape-aware parser, renderer and usage validation.\n\n**Scope:**\n- `src/models/variables/variable-names.ts`\n- `src/models/variables/variable-commands.ts`\n- `src/models/variables/variable-syntax.ts`\n- `src/models/variables/variable-renderer.ts`\n- `src/models/variables/variable-usage.ts`\n- `src/tests/variable-names.test.ts`, `variable-syntax.test.ts`, `variable-renderer.test.ts`, `variable-usage.test.ts` (new)\n\n**Deliverables:**\n- `isValidVariableName`, `CUSTOM_VARIABLE_PREFIX`, `isCustomVariableName`.\n- `VARIABLE_COMMANDS` registry with `showvar` (exactly one variable, no quoted parameters).\n- `parseVariableContent` with segments for literal, live command (name, args, offset, line, column) and syntax issue.\n- `renderVariableContent(content, lookup: VariableLookup)` returning `{ ok: true, content } | { ok: false, issues }`, short-circuiting to the input string when no command boundary exists, enforcing the 256 KB limit on output.\n- `validateVariableUsage` and `assertVariableUsage(content, isKnown)` throwing `VariableIssueError`, with the `CUSTOM_` message \"user-defined variables are not available yet\" and a message naming each variable and line.\n\n**Estimated Complexity:** High\n\n**Rationale:** A pure engine with a lookup function is testable exhaustively with strings and is the smallest interface MS04's layer chain can satisfy. A command registry gives the escaping rule (V4), defined in terms of known commands, a single definition. Validation lives in the engine, not in `validateCustomFileInput`.\n\n**Rejected Approaches:** Regex replace of `{showvar: …}` — cannot express the backslash-parity escape rule or report line and column. Embedding a template library — adds a runtime dependency the project vets and syntax the owner did not want. Shipping `chainLookups` and `listVariableReferences` now — no MS03 caller and MS04 may need a different shape for object variables.\n\n**Notes:** Depends on WP-002 (`VariableIssue`, `VariableIssueError`). High complexity is justified: parser, renderer and usage check share the V4 \"known command\" definition and split poorly. No chain composition and no reference lister are built here. Documentation stage: `api-surface.md` (engine exports), `constraints.md` (V1, V3–V5, V8 syntax rules), `curation-log.md` (record V1–V11, the MS03/MS04 split and run order MS01, MS03, MS04, MS02), `project-folder-structure.md`. Changelog entry (variables) in release-engineering.\n\n**Code Observations:**\n- `src/models/file-definition.ts` L16 `FILE_DEFINITION_MAX_CONTENT_BYTES = 256 * 1024` [brief].\n- `project.manager.ts` L5 and `template.manager.ts` L14 already import typed errors from `../../errors.js` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`renderVariableContent` substitutes `{showvar: $NAME}` with the looked-up value and implements the V4 escape table exactly for 0–4 backslashes before a known command, including `\\}` and `\\\"` in an escaped command; unknown commands and stray braces stay untouched.",
+      "met": true
+    },
+    {
+      "criterion": "Content without a known command renders as the identical string (property test over the WP-001 fixture set and random ASCII with braces and backslashes).",
+      "met": true
+    },
+    {
+      "criterion": "An undefined variable, a syntax error, or output over 256 KB returns issues carrying line, column and variable name where applicable.",
+      "met": true
+    },
+    {
+      "criterion": "`assertVariableUsage` throws `VariableIssueError` whose message names each offending variable and its line, passes silently for known names, and reports `CUSTOM_` names as \"user-defined variables are not available yet\".",
+      "met": true
+    },
+    {
+      "criterion": "Variable names follow V3 (uppercase dot-separated segments of `A-Z`, `0-9`, `_`, each starting with a letter) and `isCustomVariableName` detects the `CUSTOM_` prefix.",
+      "met": true
+    },
+    {
+      "criterion": "The module has no I/O and imports only from `src/models/variables/`, `src/models/file-definition.ts` and `VariableIssueError` from `src/errors.ts`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:20:36Z",
+      "completed_at": "2026-12-17T16:22:32Z",
+      "duration_ms": 116000,
+      "summary": [
+        "Built the pure variable engine under src/models/variables: names (V3), command registry with showvar, escape-aware single-pass parser with line/column, renderer with V5 short-circuit and V8 size check, and usage validation/assertion. Added four test files; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/variables/variable-names.ts",
+          "src/models/variables/variable-commands.ts",
+          "src/models/variables/variable-syntax.ts",
+          "src/models/variables/variable-renderer.ts",
+          "src/models/variables/variable-usage.ts",
+          "src/tests/variable-names.test.ts",
+          "src/tests/variable-syntax.test.ts",
+          "src/tests/variable-renderer.test.ts",
+          "src/tests/variable-usage.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:22:32Z",
+          "note": "Commands never span lines; an unterminated live command is a syntax issue, an unterminated escaped command leaves only its opening escaped. Escaped command ends at first `}` or `\\}` on the line. Command spec carries checkArgs/variables/render so MS04 commands are additive.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:22:32Z",
+          "note": "Spec behaviour for escaped-but-unterminated commands and multi-line commands is not defined by V4; confirm with owner if multi-line commands are wanted.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:25:57Z",
+      "completed_at": "2026-12-17T16:26:39Z",
+      "duration_ms": 42000,
+      "summary": [
+        "Build clean; full suite 2514 tests, 2512 pass, 0 fail, 2 skipped.",
+        "Independent probe against dist: V4 escape table for 0-4 backslashes (live/escaped, with and without escaped closing brace) matches the plan; unknown commands, stray braces and JSON untouched; undefined variable, syntax errors and >256KB output return issues with line/column/variable; 20000-iteration random property test (no known command) gave byte-identical output.",
+        "assertVariableUsage names each variable with its line and reports CUSTOM_ as 'not available yet'; passes silently for known names. Imports confined to src/models/variables, file-definition.ts and errors.ts."
+      ],
+      "metrics": {
+        "tests_passed": 2512,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:26:39Z",
+          "note": "Live command with even backslashes and an escaped closing brace (e.g. '{showvar: $X\\}') yields a syntax issue 'Unexpected character'; behaviour is reasonable but unspecified by V4 and untested. Unterminated escaped and multi-line commands are likewise unspecified.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:26:39Z",
+          "note": "variable-syntax.test.ts is only 43 lines; the byte-identical property test over random input is not in the repo (QA verified ad hoc). Consider committing a seeded random property test.",
+          "loc": "src/tests/variable-syntax.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "FAIL",
+      "started_at": "2026-12-17T16:27:41Z",
+      "completed_at": "2026-12-17T16:28:07Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Audited the variable engine (parser, renderer, usage, names, commands) across all 14 areas. Engine is I/O-free, no dependencies, no injection sink (output is plain string substitution of built-in values). One Medium finding: quadratic-time regex backtracking in the command-open pattern allows a CPU-blocking DoS with content under the 256 KB limit. FAIL - routes to Developer."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/variables/variable-names.ts",
+          "src/models/variables/variable-commands.ts",
+          "src/models/variables/variable-syntax.ts",
+          "src/models/variables/variable-renderer.ts",
+          "src/models/variables/variable-usage.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 1
+      },
+      "comments": [
+        {
+          "type": "risk",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:28:07Z",
+          "note": "MEDIUM, A04 Insecure Design / Input Validation (algorithmic-complexity DoS, CWE-1333). src/models/variables/variable-syntax.ts L22-25 (commandOpenPattern) and L136 (pattern.exec loop): the regex /(\\\\*)\\{(showvar):/g scans a run of n backslashes and backtracks at every start position inside the run, giving O(n^2). Reachable path: any custom file content (project/template/store-supplied, up to the 256 KB limit) containing one known command boundary (so containsCommandBoundary does not short-circuit) plus a long run of backslashes, passed through renderVariableContent / validateVariableUsage / assertVariableUsage (save-time validation, preview, render). Reproduced against dist: '{showvar: $A}' + 20000 backslashes = 150 ms, 40000 = 596 ms, 80000 = 2396 ms; extrapolated ~24 s for ~256 KB, blocking the single-threaded Node event loop (REST server and CLI). Remediation: do not backtrack over the backslash run - e.g. scan with a linear hand-written loop (find each '{name:' via indexOf, then count backslashes backwards from the brace) or use a sticky/lookbehind-free pattern anchored so runs are consumed once (match '\\\\+' only when immediately followed by the command open, via indexOf of '{showvar:' and counting preceding backslashes). Add a test asserting a 256 KB backslash run plus one command renders in well under a second."
+        },
+        {
+          "type": "hardening",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:28:07Z",
+          "note": "positionAt() rescans newlines from offset 0 for every command, so content of many short command lines is O(commands x lines). Bounded by 256 KB (~1.6e8 steps) but a single incremental line counter in the parse loop would remove it. Also reject/limit command count if MS04 adds costlier commands.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:28:47Z",
+      "completed_at": "2026-12-17T16:29:32Z",
+      "duration_ms": 45000,
+      "summary": [
+        "Addressed security-audit finding (CWE-1333): replaced the backtracking command-open regex with a linear indexOf-based finder that counts the backslash run backwards once per match; positionAt replaced by an incremental line tracker (also resolves the low hardening note). Added 256 KB backslash-run performance tests. Build clean, full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/variables/variable-syntax.ts",
+          "src/tests/variable-syntax.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:29:32Z",
+          "note": "Linear findCommandOpen with per-name next-index cache preserves V4 semantics (run starts at first backslash at or after the cursor); line/column now via monotonic tracker.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:29:32Z",
+          "note": "Perf tests appended to variable-syntax.test.ts import the renderer mid-file; could be moved to the top import block.",
+          "loc": "src/tests/variable-syntax.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-12-17T16:29:51Z",
+      "completed_at": "2026-12-17T16:30:48Z",
+      "duration_ms": 57000,
+      "summary": [
+        "Build clean; full suite 2516 tests, 2514 pass, 0 fail, 2 skipped. All six ACs still hold: the V4 escape table for 0-5 backslashes matches, 30000 random no-command strings render identically, and the line/column and import constraints are intact.",
+        "The CWE-1333 backslash-run fix is verified: 262 KB runs render in 0-1 ms, and the 18000 command lines case takes 9 ms.",
+        "FAIL: a second quadratic path remains. renderVariableContent('\\\\{showvar: '.repeat(20000)) (about 220 KB, single line) takes about 8.8 s, because each escaped opener with no closing brace rescans the rest of the line for '}'. This is the same DoS class the security audit raised and the new perf tests do not cover it. Fix: cache the next '}' position, or the 'no close on this line' result, with a monotonic cursor, and add a perf test for this shape."
+      ],
+      "metrics": {
+        "tests_passed": 2514,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-12-17T16:30:48Z",
+          "note": "Escaped unterminated command rescan is quadratic (about 8.8 s for 220 KB); see summary.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:31:05Z",
+      "completed_at": "2026-12-17T16:33:44Z",
+      "duration_ms": 159000,
+      "summary": [
+        "Fixed the quadratic rescans in the parser. Escaped openers with no closing brace now cache the line end already known to have no close. Broken live-command bodies (unterminated quote or no closing brace) now consume to end of line instead of rescanning from the colon. Added linear-time perf tests for three repeated-unterminated shapes plus a V4 output check. Build clean; full suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/variables/variable-syntax.ts",
+          "src/tests/variable-syntax.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:33:44Z",
+          "note": "Broken live-command bodies now advance the cursor to end of line (one issue per line) instead of re-parsing from the colon; this removes a second quadratic path beyond the one QA reported.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:33:44Z",
+          "note": "Perf tests still import the renderer mid-file; move to the top import block.",
+          "loc": "src/tests/variable-syntax.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:33:50Z",
+      "completed_at": "2026-12-17T16:34:31Z",
+      "duration_ms": 41000,
+      "summary": [
+        "Build clean; full suite 2520 tests, 2518 pass, 0 fail, 2 skipped.",
+        "Previously failed quadratic path fixed: '\\\\{showvar: ' x20000 (220 KB) now renders in 8 ms (was 8.8 s). Probed 12 adversarial shapes (unterminated live/escaped/quoted, nested, backslash runs, mixed, colon-only, many lines) at 220-520 KB: all under 350 ms, linear.",
+        "V4 escape table for 0-5 backslashes re-verified unchanged; unknown commands/stray braces untouched; undefined variable and unterminated quote report issues. All six ACs still hold."
+      ],
+      "metrics": {
+        "tests_passed": 2518,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:34:31Z",
+          "note": "Live command with even backslashes and an escaped closing brace ('{showvar: $X\\}') gives 'Unexpected character' syntax issue; unspecified by V4. Behaviour change: broken live command now yields one issue and skips rest of line.",
+          "loc": "src/models/variables/variable-syntax.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:34:31Z",
+          "note": "No seeded random property test for byte-identical no-command rendering is committed; verified ad hoc (30000 strings).",
+          "loc": "src/tests/variable-syntax.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:34:38Z",
+      "completed_at": "2026-12-17T16:34:59Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Re-audit after remediation. Prior Medium finding (CWE-1333 regex backtracking over backslash runs, variable-syntax.ts) is CLOSED: findCommandOpen is indexOf-based and linear. The second quadratic path QA found (escaped unterminated openers) is also closed via the noCloseLineEnd cache and end-of-line consumption of broken live bodies. Probed 11 adversarial shapes at 220-270 KB against dist (backslash runs, unterminated live/escaped/quoted, colon-only, many lines, mixed): all under 90 ms. The engine is I/O-free with no injection sink, and the name regex is unambiguous and linear. All 14 areas swept: no Critical, High or Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/models/variables/variable-syntax.ts",
+          "src/models/variables/variable-renderer.ts",
+          "src/models/variables/variable-usage.ts",
+          "src/models/variables/variable-commands.ts",
+          "src/models/variables/variable-names.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:34:59Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified. Prior finding (CWE-1333 backtracking) closed."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:36:01Z",
+      "completed_at": "2026-12-17T16:36:16Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed the 5 engine files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. The registry-driven design is cohesive, the parser is linear after the two rework cycles, and the module imports stay within the allowed set."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-17T16:36:16Z",
+          "note": "[documentation-forward] Document the V4 escape rule, the single-line command rule (a broken live command yields one issue and skips the rest of the line), and the linear-time scanning constraint in constraints.md. Add the engine exports to api-surface.md and src/models/variables/ to project-folder-structure.md."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:40:08Z",
+      "completed_at": "2026-12-17T16:40:34Z",
+      "duration_ms": 26000,
+      "summary": [
+        "WIP version stays v1.8.0 (last release 1.7.0; minor already carried). Variables-engine changes merged into the existing WIP changelog entry as four CustomFiles bullets. package.json already at 1.8.0. No migration guide needed, no context.yaml."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "/Users/smordziol/Webserver/Workspaces/repo-parallelizer/DEV/paralizer/CHANGELOG.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:40:34Z",
+          "note": "Minor bump (new capability) is already carried by WIP v1.8.0; no change. Marker left in place."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:40:34Z",
+          "note": "Documentation stage should record V4 escape rule, single-line command rule and linear-time constraint (constraints.md), engine exports (api-surface.md), src/models/variables/ (project-folder-structure.md)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T16:40:50Z",
+      "completed_at": "2026-12-17T16:41:18Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Documented the variable engine: exports in api-surface.md, a new \"Variable Syntax\" section in constraints.md (V3, V4 escape rule, V5, V8, single-line commands, linear-time scanning, purity), and the models/variables module row in project-folder-structure.md. The reviewer's documentation-forward item is addressed. curation-log.md left untouched because it is restricted to the manifest curator/reviewer; recorded as an observation."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "/Users/smordziol/Webserver/Workspaces/repo-parallelizer/DEV/paralizer/docs/agents/project-manifest/api-surface.md",
+          "/Users/smordziol/Webserver/Workspaces/repo-parallelizer/DEV/paralizer/docs/agents/project-manifest/constraints.md",
+          "/Users/smordziol/Webserver/Workspaces/repo-parallelizer/DEV/paralizer/docs/agents/project-manifest/project-folder-structure.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-12-17T16:41:18Z",
+          "note": "curation-log.md V1-V11 / MS03-MS04 split record not written: file restricts edits to manifest curator/reviewer."
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 2,
+    "qa": 2,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-12-17T16:41:18Z",
+  "last_updated": "2026-12-17T16:41:18Z",
+  "handoff_notes": [
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-12-17T16:30:48Z",
+      "notes": [
+        "Developer: fix the O(n^2) rescan for repeated unterminated escaped openers in src/models/variables/variable-syntax.ts. Repro: '\\\\{showvar: '.repeat(20000) takes about 8.8 s. Add a perf test and re-check that the V4 escape table is unchanged."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-17T16:33:44Z",
+      "notes": [
+        "QA: V4 escape table unchanged. Behaviour change: a broken live command (unterminated quote / unclosed brace) now yields one issue and skips the rest of that line."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Release Engineer",
+      "timestamp": "2026-12-17T16:36:16Z",
+      "notes": [
+        "Release engineering and docs: changelog entry (variables); document the V4 escape rule and the engine exports."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-17T16:40:34Z",
+      "notes": [
+        "Documentation: changelog done. Document V4 escape rule, single-line commands, linear-time scanning, engine exports and folder structure."
+      ]
+    }
+  ]
+}

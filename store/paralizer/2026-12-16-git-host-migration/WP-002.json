@@ -1,0 +1,235 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Credential kinds and config parsing",
+  "description": "**Plan Context:** The company is moving from GitHub to an SSH-only internal GitLab while HTTPS with PATs stays supported, and this plan makes the credential decide how a repository is reached and lets a credential switch rewrite the registered URL and every local clone.\n\n**Description:** Turn `GitCredentialEntry` into a discriminated union of `token` and `ssh` kinds with a shared kind registry, and make config parsing dispatch on kind.\n\n**Scope:**\n- `src/config/config.types.ts`, `src/config/config.ts`, `src/config/config.constants.ts`\n- New `src/config/credential-kinds.ts`\n\n**Deliverables:**\n- `GitCredentialKind`, `TokenCredentialEntry`, `SshCredentialEntry`, `GitCredentialEntry` union\n- `MAX_CREDENTIAL_SSH_USER_LENGTH` (64)\n- `CREDENTIAL_KINDS` with `transport`, `parseFields()`, `toPublic()` (`maskToken` moved here)\n- `parseGitCredentials()` dispatching on `kind` (missing means `token`), saving writes `kind` explicitly\n- `src/tests/credential-kinds.test.ts`, updated `src/tests/config.test.ts`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A kind registry removes the existing validation duplication between `config.ts` and the REST route and is the natural extension point for a later key-path variant. A discriminated union stops invalid field combinations from type-checking.\n\n**Rejected Approaches:** A flat interface with optional fields — it would let invalid combinations type-check.\n\n**Notes:** WP-008 reuses `parseFields()` and `toPublic()`. Optional field additions need no schema-version bump [brief]. Config sits below git in the layering; do not import from `src/git`.\n\n**Code Observations:**\n- `parseGitCredentials()` at `config.ts` L193-L311; `saveConfigField()` L398-L425 [brief]\n- Field validation duplicated in `src/server/routes/config.ts` L212-L343 (handled in WP-008) [brief]\n- Length constants at `config.constants.ts` L80-L110 [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`config.json` entries without `kind` and the legacy host-to-token map still load as token credentials.",
+      "met": true
+    },
+    {
+      "criterion": "`ssh` entries with optional valid `sshUser` (`/^[A-Za-z_][A-Za-z0-9_.-]*$/`, max 64) and `sshPort` (integer 1-65535) load; invalid user or port, unknown kinds, and a `token` field on an ssh entry are rejected with field-specific errors.",
+      "met": true
+    },
+    {
+      "criterion": "Duplicate IDs are rejected across kinds; host lowercasing and trimming are preserved.",
+      "met": true
+    },
+    {
+      "criterion": "`toPublic()` masks tokens for token entries and exposes no secret for ssh entries; `maskToken` lives in `credential-kinds.ts`.",
+      "met": true
+    },
+    {
+      "criterion": "Saved config writes `kind` explicitly for every entry.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:16:06Z",
+      "completed_at": "2026-12-16T10:19:53Z",
+      "duration_ms": 227000,
+      "summary": [
+        "GitCredentialEntry is now a token/ssh discriminated union with a CREDENTIAL_KINDS registry (transport, parseFields, toPublic, maskToken). parseGitCredentials dispatches on kind (missing means token, legacy map yields token); saveConfigField writes kind explicitly for gitCredentials. Minimal compile fixes in the credentials route and remote-auth; existing tests updated, new credential-kinds tests added."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/config/config.types.ts",
+          "src/config/config.constants.ts",
+          "src/config/config.ts",
+          "src/config/credential-kinds.ts",
+          "src/server/routes/config.ts",
+          "src/orchestration/remote-auth.ts",
+          "src/tests/credential-kinds.test.ts",
+          "src/tests/config.test.ts",
+          "src/tests/git-credentials.test.ts",
+          "src/tests/remote-auth.test.ts",
+          "src/tests/repository-orchestrator.test.ts",
+          "src/tests/workspace-orchestrator.test.ts",
+          "src/server/__tests__/routes/config.test.ts",
+          "src/server/__tests__/routes/repositories.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:19:53Z",
+          "note": "Only token credentials get URL token injection; ssh credentials currently pass the URL through unchanged. Real ssh URL handling belongs to a later WP.",
+          "loc": "src/orchestration/remote-auth.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:19:53Z",
+          "note": "Route only minimally adapted (always creates kind token, retains existing token only from token entries, uses credentialToPublic). Full kind-aware validation is WP-008; route still duplicates field validation.",
+          "loc": "src/server/routes/config.ts"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:19:53Z",
+          "note": "Stale compiled test with no source in src/tests fails in npm test (pm.transferCustomFile missing); pre-existing and unrelated. Clean dist or make the test script clear stale output.",
+          "loc": "dist/tests/custom-file-transfer.test.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:19:53Z",
+          "note": "Verification: tsc clean; npm test passes except the 7 stale dist transfer tests.",
+          "loc": "src/config/credential-kinds.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:21:04Z",
+      "completed_at": "2026-12-16T10:21:15Z",
+      "duration_ms": 11000,
+      "summary": [
+        "tsc clean; credential-kinds and config tests 89/89 pass; full suite only fails the 7 stale dist transfer tests (unrelated). Code review confirmed kind dispatch (missing=token, legacy map), ssh user regex/length and port range validation, cross-kind field rejection, duplicate IDs across kinds, host lowercase/trim, toPublic masking, explicit kind on save, and no src/git import in config."
+      ],
+      "metrics": {
+        "tests_passed": 89,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:21:15Z",
+          "note": "sshPort rejects numeric strings (e.g. \"22\") by design; src/server/routes/config.ts still duplicates validation and always creates token kind until WP-008. saveConfigField explicit-kind write relies on entry['kind'] ?? 'token' with no type check on value. Verify these in WP-008 tests.",
+          "loc": "src/config/credential-kinds.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:21:56Z",
+      "completed_at": "2026-12-16T10:22:10Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Audited credential-kinds.ts, config.ts parsing/saving, routes/config.ts and remote-auth.ts across all 14 areas. No Critical/High/Medium findings. Token masking intact, ssh entries expose no secret, sshUser regex blocks leading '-', kind dispatch guarded against prototype keys. One low posture observation recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/config/credential-kinds.ts",
+          "src/config/config.ts",
+          "src/config/config.types.ts",
+          "src/config/config.constants.ts",
+          "src/server/routes/config.ts",
+          "src/orchestration/remote-auth.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:22:10Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:26:00Z",
+      "completed_at": "2026-12-16T10:26:11Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed credential-kinds.ts and the config.ts dispatch/save paths. Discriminated union plus kind registry is clean and extensible, config does not import from src/git, error messages are field-specific, and kind is written explicitly on save. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:26:11Z",
+          "note": "[documentation-forward] Update docs/agents/project-manifest/api-surface.md (GitCredentialKind, TokenCredentialEntry, SshCredentialEntry, GitCredentialEntry union, CREDENTIAL_KINDS, credentialToPublic, maskToken move, MAX_CREDENTIAL_SSH_USER_LENGTH) and constraints.md/config docs for the new optional kind/sshUser/sshPort fields in config.json."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:31:38Z",
+      "completed_at": "2026-12-16T10:32:14Z",
+      "duration_ms": 36000,
+      "summary": [
+        "Last release tag is 1.7.0 and the changelog had no WIP entry, so opened v1.8.0 WIP; UNRELEASED (minor, backwards-compatible feature) in CHANGELOG.md. Version fields in package.json and package-lock.json raised to 1.8.0. No migration guide needed (no breaking change); no context.yaml regeneration needed (one new source file, CTX-generated structure re-run is a user/documentation task)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md",
+          "package.json",
+          "package-lock.json"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:32:14Z",
+          "note": "Minor bump from released 1.7.0 to 1.8.0 WIP: new credential kinds, backwards-compatible (missing kind and legacy map load as token). Changelog curator drafted the entry but did not write it; the Release Engineer wrote it into CHANGELOG.md."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T10:32:14Z",
+          "note": "Release readiness: stale dist/tests/custom-file-transfer.test.js fails npm test (pre-existing, unrelated); clean dist before release. src/new file credential-kinds.ts means .context/ should be regenerated with ctx generate. Tagging and publishing left to the user."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-16T10:32:30Z",
+      "completed_at": "2026-12-16T10:32:53Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Addressed the documentation-forward item. api-surface.md now documents the credential union types and the new credential-kinds registry (CREDENTIAL_KINDS, credentialToPublic, maskToken move, kind dispatch). constraints.md now documents the ssh fields and rules, and the masking rule references credentialToPublic."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api-surface.md",
+          "docs/agents/project-manifest/constraints.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-12-16T10:32:48Z",
+          "note": "rest-api.md credential section (around L559-584) and api-surface.md resolveRemoteAuth notes still describe token-only credentials; update once WP-008 makes the route kind-aware. Also constraints.md line 26 has two bullets run together on one line.",
+          "loc": "docs/agents/project-manifest/rest-api.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-16T10:32:53Z",
+  "last_updated": "2026-12-16T10:32:53Z"
+}
