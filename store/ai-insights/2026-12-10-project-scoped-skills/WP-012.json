@@ -1,0 +1,225 @@
+{
+  "work_package_id": "WP-012",
+  "title": "Publish parts: run planning and execution",
+  "description": "**Plan Context:** Give every skill in `skills/` a declared local or global publish scope, publish local skills into this repository as tracked generated output, and turn the `sync-personas` command into the combined personas-and-skills publish action with a checkbox part selector backed by a new public `cli-menu` prompt.\n\n**Description:** Add the execution half of `scripts/lib/publish-parts.js`: `planSkillsRun`, `parseSkillsRunArgs`, `planPublishRun`, `executePublishPlan` and `runPublishAction`. All process and terminal I/O is injected, so the publish action's rules are unit-testable.\n\n**Scope:**\n- `scripts/lib/publish-parts.js` (execution layer)\n- `scripts/tests/publish-parts.test.js` (execution-layer cases)\n- `docs/agents/project-manifest/root-tooling.md`\n\n**Deliverables:**\n- `planSkillsRun({ scope, dryRun, strict, check })` returning the build entry and the publish entry\n- `parseSkillsRunArgs(args)`\n- `planPublishRun(ids, args)`\n- `executePublishPlan(entries, { runScript, cwd, scriptsDir })` (synchronous)\n- `runPublishAction({ args, isTTY, prompt, runScript, log, statePath, counts, cwd, scriptsDir })` returning `Promise<{ exitCode, promptShown }>`, which never calls `process.exit` or `waitForKey`\n- Confirmation that `node scripts/build-skills.js --dry-run` exits 0 on a checkout with no `dist/`\n- Unit tests\n- A `root-tooling.md` row\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `planSkillsRun` is the one build-then-publish sequence in the repository: `cmdPublishSkills`, `cmdBuildMaintain` and the publish action all execute it, so there is no second sequence to drift. Cancel, empty-selection and first-failure rules are acceptance criteria, so they live in `runPublishAction` with injected I/O. `--target` and `--custom-path` stay personas-only because `publish-skills.js` has no IDE filter and the request does not ask for one.\n\n**Rejected Approaches:** An inline async `cmdSyncPersonas` plus a `runSkillsBuildAndPublish` helper in `cli.js` was rejected because `cli.js` cannot be imported, so inline rules could only be tested through subprocesses. A separate `cmdPublishSkills` path with its own flag handling was rejected because it would drift from the first. Making `--target` filter the skill deploys, or imply `--parts personas`, was rejected because the request does not ask for an IDE filter and an implied part selection would be a hidden rule.\n\n**Notes:** Depends on WP-011, which defines the same module and test file; WP-012 edits only the functions named above, and the Sequencer should order WP-011 first. Shared doc: `root-tooling.md` (this WP edits only its row). The dry-run behaviour of the library's check mode on absent output was not verified by the plan, hence AC 5.\n\n**Code Observations:** `scripts/cli.js` L511-L517: `cmdPublishSkills(args)` runs `build-skills.js` with all args and then `publish-skills.js` with only `--dry-run` forwarded [brief]. `scripts/build-skills.js` `--dry-run` is an alias for `--check` and skips the `dist/` clear and `mkdir`, so a dry-run build writes nothing [brief]. `scripts/sync-personas.js` flags: `--dry-run`, `--target vscode|claude-code|all`, `--custom-path <path>`; it always builds every suite first [brief]. `cli-menu/src/parser.ts` passes every argument after the command name to it [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-007",
+    "WP-011"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`planSkillsRun` returns the `build-skills.js` entry (`--dry-run` and `--strict` when set, but never `--dry-run` when `check` is set) and the `publish-skills.js` entry (`--scope <scope>` when given, plus `--dry-run` or `--check`). `parseSkillsRunArgs` reads `--scope x`, `--scope=x`, `--dry-run`, `--strict` and `--check` and passes an unknown scope value through unvalidated.",
+      "met": true
+    },
+    {
+      "criterion": "`planPublishRun(ids, args)` orders the Personas entry first (`sync-personas.js`, with only `--dry-run`, `--target` and `--custom-path`) and then, when a skill part is selected, exactly the `planSkillsRun` output for the mapped scope (`local` for `skills-local`, `global` for `skills-global`, `all` for both). `--strict` reaches only the skills build. Unselected parts are omitted, an empty selection yields an empty plan, and `planPublishRun(['personas'], args)` is exactly one `sync-personas.js` entry.",
+      "met": true
+    },
+    {
+      "criterion": "`executePublishPlan` runs entries in order through `runScript('node', [path.join(scriptsDir, script), ...args], { cwd })`, defaults `scriptsDir` to `scripts/` (`path.join(import.meta.dirname, '..')`), stops after the first non-zero code and returns it, and returns 0 when all succeed.",
+      "met": true
+    },
+    {
+      "criterion": "`runPublishAction` (awaited) handles every case:\n   - A flag error returns `exitCode: 1`, logs the valid ids and runs nothing.\n   - A non-TTY run without `--parts` returns `exitCode: 1`, logs the `--parts is required` message and never calls `runScript`.\n   - An empty confirm and a cancel each run nothing, log \"Nothing selected — nothing published.\" or \"Cancelled — nothing published.\", return `exitCode: 0` with `promptShown: true`, and leave the state file unchanged.\n   - A failing second script returns its code and the third is never run.\n   - A stored-selection warning is logged.\n   - `promptShown` is false with `--parts` and in a non-TTY.",
+      "met": true
+    },
+    {
+      "criterion": "Where `node scripts/build-skills.js --dry-run` fails on a checkout with no `dist/`, `planSkillsRun` omits `--dry-run` from the build entry in dry-run mode, the test is adjusted to match, and the choice is recorded in the handoff notes. Otherwise the confirmed exit-0 behaviour is recorded.",
+      "met": true
+    },
+    {
+      "criterion": "The execution-layer cases of `scripts/tests/publish-parts.test.js` pass with a fake `runScript` and a temporary `scriptsDir`, asserting the script paths the fake receives.",
+      "met": true
+    },
+    {
+      "criterion": "`root-tooling.md` has a row for `scripts/lib/publish-parts.js` naming `planSkillsRun` (the single build-then-publish sequence shared by `publish-skills`, `build-maintain` and the publish action) and `runPublishAction` with injected I/O.",
+      "met": true
+    },
+    {
+      "criterion": "`executePublishPlan` is synchronous, and `scripts/lib/publish-parts.js` contains no `process.exit` and no `waitForKey` call (source-text assertion); `runPublishAction` reports its outcome only through the returned `{ exitCode, promptShown }`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:22:39Z",
+      "completed_at": "2026-12-10T13:23:56Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Added the execution layer to scripts/lib/publish-parts.js: planSkillsRun, parseSkillsRunArgs, planPublishRun, executePublishPlan, runPublishAction with injected I/O.",
+        "Added emptyConfirm to resolvePublishSelection to distinguish an empty confirm from a cancel.",
+        "Confirmed `node scripts/build-skills.js --dry-run` exits 0 with no dist/, so planSkillsRun keeps --dry-run on the build in dry-run mode.",
+        "Added unit tests and the root-tooling.md row."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/publish-parts.js",
+          "scripts/tests/publish-parts.test.js",
+          "docs/agents/project-manifest/root-tooling.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:23:56Z",
+          "note": "resolvePublishSelection now also returns emptyConfirm: true for a confirmed empty selection (cancelled stays true for both) so runPublishAction can log the two distinct messages without breaking the existing selection-layer tests.",
+          "loc": "scripts/lib/publish-parts.js"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:23:56Z",
+          "note": "planSkillsRun returns a two-element array [build, publish] so planPublishRun can concatenate it unchanged.",
+          "loc": "scripts/lib/publish-parts.js"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:23:56Z",
+          "note": "Pre-existing failures (exit 127) when the MCP server dist is not built; unrelated to this WP.",
+          "loc": "scripts/tests/backfill-duration.test.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:24:31Z",
+      "completed_at": "2026-12-10T13:24:42Z",
+      "duration_ms": 11000,
+      "summary": [
+        "publish-parts.test.js passes 40/40. Source reviewed: planSkillsRun, parseSkillsRunArgs, planPublishRun, executePublishPlan (sync, stops on first non-zero), runPublishAction (error, cancel, empty confirm paths return {exitCode, promptShown}). No process.exit or waitForKey in publish-parts.js. root-tooling.md row present. build-skills.js --dry-run exits 0 (re-confirmed), consistent with the recorded choice."
+      ],
+      "metrics": {
+        "tests_passed": 40,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:24:42Z",
+          "note": "parseSkillsRunArgs treats `--scope` followed by another flag as no scope (silently ignored) rather than passing an empty value; publish-skills.js would then default to all. Minor; consider test.",
+          "loc": "scripts/lib/publish-parts.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:25:11Z",
+      "completed_at": "2026-12-10T13:25:21Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Audited the execution layer of scripts/lib/publish-parts.js across all 14 areas. It builds argv arrays for fixed script names and never uses a shell or string concatenation. It reads the state file inside try/catch, and the pass-through --scope value is validated downstream by publish-skills.js. No dependency changes. One Low posture observation recorded about the future runScript wiring. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/publish-parts.js"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:25:21Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:25:52Z",
+      "completed_at": "2026-12-10T13:26:04Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Reviewed the execution layer of publish-parts.js. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Plan-as-data design with injected I/O, synchronous executor, no process.exit/waitForKey, emptyConfirm added without breaking the selection layer. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 40,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:25:58Z",
+          "note": "Plan-as-data pattern: planSkillsRun/planPublishRun return {script,args} entries and executePublishPlan runs them via an injected runScript, so the cli.js sequencing rules are unit-testable without subprocesses. Reusable for other multi-step CLI actions.",
+          "loc": "scripts/lib/publish-parts.js"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:26:00Z",
+          "note": "parseSkillsRunArgs and personaArgs hand-roll two similar flag-value parsers with slightly different edge behaviour (--scope followed by a flag is ignored; --target consumes any next token). Consider one shared helper if more flags are added.",
+          "loc": "scripts/lib/publish-parts.js"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:26:33Z",
+      "completed_at": "2026-12-10T13:26:42Z",
+      "duration_ms": 9000,
+      "summary": [
+        "The root-tooling.md row for scripts/lib/publish-parts.js already covers the execution layer (planSkillsRun as the single build-then-publish sequence, runPublishAction with injected I/O, synchronous executePublishPlan, no process.exit/waitForKey) and matches the code; no edit needed.",
+        "The module docblock lists the new exports. User-facing docs (menu-guide.md) describe sync-personas as personas-only until cli.js is wired in a later WP; recorded as an observation."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:26:42Z",
+          "note": "menu-guide.md sync-personas rows are personas-only; revisit when cli.js is wired to runPublishAction.",
+          "loc": "docs/references/menu-guide.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-10T13:26:42Z",
+  "last_updated": "2026-12-10T13:26:42Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-10T13:23:56Z",
+      "notes": [
+        "Verified: build-skills.js --dry-run exits 0 on a checkout with no dist/ (writes nothing), so --dry-run stays on the build entry in dry-run mode. Check mode runs the build for real (never --dry-run).",
+        "cli.js still needs to be wired to runPublishAction/planSkillsRun (cmdPublishSkills, cmdBuildMaintain, sync-personas); not part of this WP.",
+        "Unrelated pre-existing failures in scripts/tests/backfill-duration.test.js (exit 127; MCP server dist missing)."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-10T13:26:04Z",
+      "notes": [
+        "Code review passed. Low observation: two similar hand-rolled flag parsers (parseSkillsRunArgs, personaArgs). cli.js wiring to runPublishAction is expected in a later WP."
+      ]
+    }
+  ]
+}

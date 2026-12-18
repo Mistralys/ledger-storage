@@ -1,0 +1,150 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Store: idempotent sink import",
+  "description": "**Plan Context:** This milestone adds the Ledger AX Curator persona and the one server tool it needs, `ledger_import_ax_feedback`, so that standalone agents' transient AX sink is imported idempotently into the ledger's AX store and duplicates are retired, with lifecycle-tool ownership enforced by the build.\n\n**Description:** Add `importAxReports()` to the AX store, which filters already-stored lines by multiset identity key and appends the remainder in one locked write.\n\n**Scope:**\n- `mcp-server/src/storage/ax-feedback-store.ts` (`importAxReports` only)\n- `mcp-server/tests/storage/ax-feedback-store.test.ts`\n\n**Deliverables:**\n- `importAxReports(storePath, repoName, items)` inside one `mutate()`.\n- Store tests for the import.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Multiset matching turns the post-crash window into a no-op re-run without a journal, marker file or id-derivation scheme. A single lock and write follows the lock-cost insight favouring batched writes.\n\n**Rejected Approaches:** Deterministic ids derived from line content were rejected: they need an id field the tools do not accept and break identical-line recurrence.\n\n**Notes:** WP-004 also edits `mcp-server/src/storage/ax-feedback-store.ts` and its test file (different functions); the Sequencer should order the two. Depends on WP-001 (parser, keys). Two accepted limits are documented later: an entry deleted between a failed run and its resume is re-imported, and a sink line's local date may differ from the UTC date of a twin added through the add tool.\n\n**Code Observations:** `[brief]` The store is `{storePath}/.ax-feedback/{repoName}.json`; the private `mutate()` takes `withLock`, reads, applies and writes with `atomicWriteJson`; `AxFeedbackFileInvalidError` reports an unreadable file without overwriting. `[brief]` A stored report with zero entries is a \"no friction\" session.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`importAxReports` counts the identity keys of every stored entry and empty report (date = first 10 characters of `recorded_at`), drops the surplus-matching items in file order, groups the remainder with `groupImportItems`, and appends reports with `recorded_at = {date}T00:00:00Z`, new ids, status `open` and no project.",
+      "met": true
+    },
+    {
+      "criterion": "It returns the new report ids, entry ids and the count of already-stored items; an entirely already-stored item set writes nothing new and creates no empty report.",
+      "met": true
+    },
+    {
+      "criterion": "A second import of the same items adds nothing; a partial overlap adds only the surplus; two identical items import twice into an empty store and exactly once more than the stored count into a non-empty one; stored `none` reports are matched.",
+      "met": true
+    },
+    {
+      "criterion": "Remaining items regroup into chunks of 3.",
+      "met": true
+    },
+    {
+      "criterion": "An unreadable existing store file throws and writes nothing.",
+      "met": true
+    },
+    {
+      "criterion": "A concurrent `importAxReports` and `appendAxReport` both land.",
+      "met": true
+    },
+    {
+      "criterion": "A resume after an entry was deleted re-imports that line (accepted limit, pinned in a test).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:25:07Z",
+      "completed_at": "2026-12-17T08:25:37Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Added importAxReports to the AX store: multiset identity-key filtering of already-stored items, regrouping, and one locked append, with tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:25:37Z",
+          "note": "No observations of note; the report-construction code in importAxReports duplicates the entry mapping in appendAxReport and could share a helper if a third caller appears.",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:26:06Z",
+      "completed_at": "2026-12-17T08:26:16Z",
+      "duration_ms": 10000,
+      "summary": [
+        "tsc clean; 17 store tests pass (9 import tests covering all AC); full suite 5267/5267 pass. Code reviewed against all seven AC."
+      ],
+      "metrics": {
+        "tests_passed": 5267,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:26:16Z",
+          "note": "No test for an empty items array (should be a no-op returning empty ids) or for items spanning multiple dates/agents in one import.",
+          "loc": "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:27:02Z",
+      "completed_at": "2026-12-17T08:27:08Z",
+      "duration_ms": 6000,
+      "summary": [
+        "Reviewed importAxReports in ax-feedback-store.ts (tests relied on QA). Multiset filtering inside one mutate() lock, accepted limits documented in TSDoc. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-17T08:27:08Z",
+          "note": "Multiset identity-key matching inside a single locked mutate() makes re-import crash-safe without journal or id derivation; accepted limits are documented in TSDoc @remarks.",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:27:08Z",
+          "note": "Report/entry construction duplicates appendAxReport mapping; extract a shared helper if a third caller appears (as the Developer noted).",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:27:31Z",
+      "completed_at": "2026-12-17T08:27:38Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Documented importAxReports in the manifest file-tree and the AX storage constraint (multiset idempotence, chunking, single locked write, accepted limits)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/constraints-storage.md"
+        ]
+      }
+    }
+  ],
+  "status_changed_at": "2026-12-17T08:27:38Z",
+  "last_updated": "2026-12-17T08:27:38Z"
+}

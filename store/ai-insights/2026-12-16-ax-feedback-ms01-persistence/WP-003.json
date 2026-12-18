@@ -1,0 +1,183 @@
+{
+  "work_package_id": "WP-003",
+  "title": "AX feedback store",
+  "description": "**Plan Context:** Persist the `## AX Feedback` block that agents emit only in chat, through a repository-level ledger store with four MCP tools, a transient standalone sink, a reworked shared partial, a Synthesis AX section and a persona build check.\n\n**Description:** Implement the repository-level AX storage module as plain functions with its own lock scope and the report-and-stop invalid-file policy, and its store tests.\n\n**Scope:**\n- `mcp-server/src/storage/ax-feedback-store.ts` (new)\n- `mcp-server/tests/storage/ax-feedback-store.test.ts` (new)\n\n**Deliverables:**\n- `AX_FEEDBACK_DIR_NAME`, `axFeedbackDir()`, `axFeedbackPath()` (validates `repoName` with `assertSafeSegment`, rejects `unknown`)\n- `AxFeedbackFileInvalidError` (path plus message)\n- `readAxFeedbackFile()`, `appendAxReport()`, `updateAxEntryStatus()`, `deleteAxEntries()`, each mutation under `withLock(axFeedbackDir(storePath))`, stamping `last_updated`, validating and writing through `atomicWriteJson()`\n- Store tests\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Repository-level state lives in a store-root dot-directory like `.tasks/` and `.knowledge/`, invisible to project enumeration, so entries survive project renames and deletions. The store is canonical and user-synced, so an invalid file is reported and never reset.\n\n**Rejected Approaches:** Per-project sibling file (orphans entries with the project); `ax_feedback[]` in the root index (bloats every status response); the knowledge store (not shaped for lifecycle entries); copy-aside-and-restart on an invalid file (silently destroys the user's record); a shared base class with `task-store.ts` (premature for two small modules).\n\n**Notes:** Depends on WP-001. Do not change `STORAGE_VERSION` (stays 2). Tests use temporary directories only.\n\n**Code Observations:** `task-store.ts` L1-L60 is the dot-directory, lock-scope and `TaskFileInvalidError` precedent [brief]. `readJsonStateFile()` returns `missing | parsed | unparsable` [brief]. `listAllProjectDirs()` skips dot-prefixed entries [brief]. `assertSafeSegment` (`path-validator.ts` L51), `now()` (`timestamp.ts` L4) and `TaskFileInvalidError` (`task-store.ts` L36) are auditor-added and unverified [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A missing store file reads as an empty log, and the first append creates `{storePath}/.ax-feedback/{repoName}.json` with `version: 1` and a stamped `last_updated`; two appends keep recording order.",
+      "met": true
+    },
+    {
+      "criterion": "`updateAxEntryStatus` stamps `resolved_at` for `resolved`/`dismissed` and clears `resolution` and `resolved_at` for `open`; both it and `deleteAxEntries` return matched and unmatched ids.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteAxEntries` removes a report when its last entry is deleted.",
+      "met": true
+    },
+    {
+      "criterion": "An unparsable or schema-invalid file makes read, append, update and delete throw `AxFeedbackFileInvalidError` naming the path, and the file bytes are unchanged afterwards.",
+      "met": true
+    },
+    {
+      "criterion": "A repository name of `unknown` or one containing a traversal segment is rejected.",
+      "met": true
+    },
+    {
+      "criterion": "No file in a project directory is created or modified, and `LedgerStore.listAllProjectDirs()` still returns only project directories while `.ax-feedback/` is present.",
+      "met": true
+    },
+    {
+      "criterion": "The module writes nothing to `stdout`; `npx tsc --noEmit` and the store tests pass.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-16T14:01:21Z",
+      "completed_at": "2026-12-16T14:02:10Z",
+      "duration_ms": 49000,
+      "summary": [
+        "Added ax-feedback-store.ts (repo-level .ax-feedback/{repo}.json, own lock scope, report-and-stop invalid policy) and its store tests. tsc and tests pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:02:10Z",
+          "note": "Mutations share one private mutate() helper (lock, read, fn, stamp, validate, atomic write); readAxFeedbackFile throws on invalid rather than returning a status union, per the WP AC. Input ids in batch results preserve caller order.",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:02:10Z",
+          "note": "task-store and ax-feedback-store now duplicate the invalid-file/lock/stamp pattern; a shared helper could be considered if a third store appears.",
+          "loc": "mcp-server/src/storage/task-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-16T14:02:52Z",
+      "completed_at": "2026-12-16T14:03:23Z",
+      "duration_ms": 31000,
+      "summary": [
+        "tsc clean; full suite 201 files / 5196 tests pass; store tests cover all ACs; no stdout writes; code review of store confirms report-and-stop policy and lock scope."
+      ],
+      "metrics": {
+        "tests_passed": 5196,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:03:23Z",
+          "note": "Tests do not cover concurrent appends (lock contention) or an invalid file with a schema-valid-but-empty reports array; duplicate ids in the input list are returned twice in matched.",
+          "loc": "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-16T14:04:05Z",
+      "completed_at": "2026-12-16T14:04:16Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited 2 files across all 14 areas. The repoName path segment is validated by assertSafeSegment (lowercase slug, max 128 chars, no separators or dots) and 'unknown' is rejected, so path traversal is closed. Mutations run under a lock and write atomically. An invalid file is reported and never overwritten. No new dependencies, no network or interpreter sinks, no stdout writes. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:04:16Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-16T14:04:29Z",
+      "completed_at": "2026-12-16T14:04:43Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Reviewed the store module. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The code is well-structured: one mutate() path, own lock scope, report-and-stop policy, schema validation before the atomic write. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:04:43Z",
+          "note": "Minor: readAxFeedbackFile reads without the lock (safe because writes are atomic); consider a doc note. Not blocking."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-16T14:05:05Z",
+      "completed_at": "2026-12-16T14:05:31Z",
+      "duration_ms": 26000,
+      "summary": [
+        "Documented the AX feedback store in the storage constraints manifest (location, lock scope, report-and-stop policy, lock-free read note forwarded from review) and added it to the file tree."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/constraints-storage.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-16T14:05:31Z",
+          "note": "api-surface.md documents the ax-feedback schema but not yet the ax-feedback-store functions; add an entry once the MCP tools land.",
+          "loc": "mcp-server/docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-16T14:05:31Z",
+  "last_updated": "2026-12-16T14:05:31Z"
+}

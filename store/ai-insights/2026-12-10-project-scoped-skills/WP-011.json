@@ -1,0 +1,224 @@
+{
+  "work_package_id": "WP-011",
+  "title": "Publish parts: registry, counts, flag parsing, remembered selection",
+  "description": "**Plan Context:** Give every skill in `skills/` a declared local or global publish scope, publish local skills into this repository as tracked generated output, and turn the `sync-personas` command into the combined personas-and-skills publish action with a checkbox part selector backed by a new public `cli-menu` prompt.\n\n**Description:** Create the selection half of `scripts/lib/publish-parts.js`: the frozen `PUBLISH_PARTS` registry, part counts and labels, `--parts` parsing, the per-checkout stored selection, and `resolvePublishSelection` with injected I/O.\n\n**Scope:**\n- `scripts/lib/publish-parts.js` (new; selection layer)\n- `scripts/tests/publish-parts.test.js` (new; selection-layer cases)\n\n**Deliverables:**\n- Frozen `PUBLISH_PARTS` in display order (`personas`, `skills-global`, `skills-local`) and `PUBLISH_PART_IDS`, each with a `desc` naming its destinations\n- `countPublishParts({ personasDir, skillsDir, nameMappingPath })`\n- `formatPartLabel(part, count)`\n- `parsePartsArg(args)` returning `{ ids, rest, error? }`\n- `skillScopeForParts(ids)`\n- `loadPublishSelection(statePath)`\n- `savePublishSelection(statePath, ids)`\n- `DEFAULT_CLI_STATE_FILE = '.cli-state.json'`\n- Async `resolvePublishSelection({ args, isTTY, prompt, statePath, counts })`\n- Unit tests\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `cli.js` calls `createMenu(...).run(...)` at module top level and cannot be imported, so rules left in a `cmd*` function can only be tested through subprocesses. The rules behind AC-20 to AC-23 therefore live in a library module with injected I/O, following `scripts/lib/store-commands.js`. `--parts` is mandatory in a non-TTY because an agent that omits a flag should get a readable error, not a publish of every part, and a non-interactive run must not depend on a hidden stored selection. Per-checkout storage in the gitignored `.cli-state.json` follows the `.orchestrator-run.json` precedent, and a DEV checkout can differ from STABLE. An empty selection is not saved so the next submenu keeps \"all selected by default\".\n\n**Rejected Approaches:** A non-TTY without `--parts` publishing all parts (the plan's previous shape) was rejected because an agent could publish every part by omission. Reusing the stored selection in a non-TTY was rejected because it makes agent runs machine-dependent. Keeping non-TTY personas-only was rejected as a silent default that differs by mode. Requiring `--parts` in a TTY was rejected because the `p` hotkey passes no arguments, and the submenu already makes the choice explicit there. Separate boolean flags (`--personas`, `--skills global`) were rejected: one list flag maps one-to-one onto the submenu rows and onto `--scope`. Storing the selection in `~/.ai-insights/cli-state.json`, or inside the library, was rejected: per checkout is right for a part named \"Local\", and the library stays stateless.\n\n**Notes:** Depends on WP-004 (`listPersonaMetaFiles`) and WP-005 (catalog). `scripts/lib/publish-parts.js` and `scripts/tests/publish-parts.test.js` are also edited by WP-012 (execution layer); each WP edits only the functions named in its own Deliverables, and the Sequencer should order WP-011 before WP-012. Fresh-clone count tests must tolerate the absence of `personas/name-mapping.json` (the persona count does not read it) [brief]. Real-tree skill counts of 1 and 4 only hold once WP-016 to WP-018 have run; the test may assert catalog-derived counts instead of literals.\n\n**Code Observations:** `scripts/lib/launch-toggles.js` is the frozen-registry precedent (`LAUNCH_TOGGLES`), and `scripts/lib/store-commands.js` and `scripts/lib/launch-agent-core.js` are the thin-command, injected-I/O precedents [brief]. `.orchestrator-run.json` is the per-checkout gitignored repo-root state-file precedent [brief]. `listPersonaMetaFiles()` arrives in WP-004; persona count is 45 today [brief]. `isRawModeSupported()` is `process.stdin.isTTY === true`, so an agent shell can never exercise the checkbox prompt [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`PUBLISH_PARTS` is frozen, in the order `personas`, `skills-global`, `skills-local`, with `skillScope` `global` and `local` on the skill parts; `formatPartLabel` yields `Personas (45)` style labels.",
+      "met": true
+    },
+    {
+      "criterion": "`countPublishParts` on a temporary tree (two personas across suites, one global and two local skills) returns 2 / 1 / 2. On the real tree, personas equal the `listPersonaMetaFiles()` length and skills equal the catalog counts by scope (1 global, 4 local once the real set is complete).",
+      "met": true
+    },
+    {
+      "criterion": "`parsePartsArg` handles `--parts a,b`, `--parts=a,b` and `all`, collapses duplicates, returns ids in registry order, keeps other args in `rest`, and returns an error naming the valid ids for an empty or unknown value. `skillScopeForParts` returns `all`, `global`, `local` or `null`.",
+      "met": true
+    },
+    {
+      "criterion": "`loadPublishSelection` returns all ids for a missing file, all ids plus a warning for an unparsable file or one holding no known id, drops unknown ids, and returns a valid selection unchanged. `savePublishSelection` writes `{ \"publish\": { \"parts\": [...] } }` and preserves any other top-level key.",
+      "met": true
+    },
+    {
+      "criterion": "`resolvePublishSelection` with `--parts` never calls `prompt` and never reads or writes the state file, in a TTY and a non-TTY alike. In a non-TTY without `--parts` it returns `ids: []`, `source: null` and the error `--parts is required in a non-interactive shell. Valid parts: personas, skills-global, skills-local, all.`, without calling `prompt` and without touching the state file (a planted file holding `[\"personas\"]` is neither used nor changed).",
+      "met": true
+    },
+    {
+      "criterion": "In a TTY without `--parts` it calls the injected `prompt` with the three items, pre-checked from the stored selection (all checked on first use). A confirmed non-empty selection is saved; an empty confirm and a `null` cancel are not saved and are reported as `cancelled`.",
+      "met": true
+    },
+    {
+      "criterion": "`scripts/tests/publish-parts.test.js` selection-layer cases pass, using temporary directories for the personas tree, skills tree and state file.",
+      "met": true
+    },
+    {
+      "criterion": "Each `PUBLISH_PARTS` entry has a `desc` naming its destinations (Personas: \"VS Code and Claude Code agent folders\"; Skills - Global: \"~/.copilot/skills and ~/.claude/skills\"; Skills - Local: \".github/skills and .claude/skills in this repository\"), `PUBLISH_PART_IDS` equals the registry ids in order, and `DEFAULT_CLI_STATE_FILE` equals `.cli-state.json`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:09:55Z",
+      "completed_at": "2026-12-10T13:11:10Z",
+      "duration_ms": 75000,
+      "summary": [
+        "Created the selection layer of scripts/lib/publish-parts.js: frozen PUBLISH_PARTS / PUBLISH_PART_IDS, DEFAULT_CLI_STATE_FILE, countPublishParts, formatPartLabel, parsePartsArg, skillScopeForParts, load/savePublishSelection and async resolvePublishSelection with injected prompt, isTTY and statePath.",
+        "Added selection-layer unit tests in scripts/tests/publish-parts.test.js using temp directories."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/publish-parts.js",
+          "scripts/tests/publish-parts.test.js"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:11:10Z",
+          "note": ".cli-state.json is not in the repository .gitignore although the plan treats it as gitignored; add the entry in a WP that owns .gitignore.",
+          "loc": ".gitignore"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:11:10Z",
+          "note": "parsePartsArg treats a following token starting with -- as a missing value (error) rather than consuming it; savePublishSelection replaces an unparsable state file instead of failing.",
+          "loc": "scripts/lib/publish-parts.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:13:40Z",
+      "completed_at": "2026-12-10T13:13:54Z",
+      "duration_ms": 14000,
+      "summary": [
+        "21 of 21 publish-parts tests pass. Manual probes on the real tree confirm counts 45 / 1 / 4, frozen registry, parsePartsArg handling (duplicates, all, --parts= form, a following -- token and unknown ids), skillScopeForParts and the non-TTY error text, with prompt never invoked.",
+        "Source review matches all 8 ACs, including the TTY prompt/save/cancel rules and the state-file preservation."
+      ],
+      "metrics": {
+        "tests_passed": 21,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:13:54Z",
+          "note": ".cli-state.json is not gitignored (git check-ignore returns 1), although the selection is stored per checkout and the plan assumes it is ignored. Add it to .gitignore in a WP that owns that file, or the remembered selection will show up as an untracked file.",
+          "loc": ".gitignore"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:13:54Z",
+          "note": "parsePartsArg treats a following token starting with -- as a missing value; a value such as `--parts -x` is also treated as a value. This is acceptable but untested for single-dash tokens.",
+          "loc": "scripts/lib/publish-parts.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:18:39Z",
+      "completed_at": "2026-12-10T13:18:48Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Audited scripts/lib/publish-parts.js across all 14 areas. The module is a local CLI selection layer with no network, auth, crypto or new dependencies.",
+        "--parts values and stored state ids are whitelisted against the frozen registry. State file parsing is guarded with try/catch and shape checks. The non-TTY path never reads or writes state. The state path is caller-supplied and not user-controlled.",
+        "No Critical, High or Medium findings. One Low observation was recorded: .cli-state.json is not gitignored. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/publish-parts.js",
+          ".gitignore"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:18:48Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:19:21Z",
+      "completed_at": "2026-12-10T13:19:39Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed scripts/lib/publish-parts.js (selection layer) and its tests. 0 Blocking, 0 Fix-Forward. 21 publish-parts and 14 skill-publish tests pass under vitest. PASS.",
+        "Clean, stateless, registry-driven design with injected I/O; all ids whitelisted through normalizeIds. One non-blocking follow-up: .cli-state.json is still not gitignored (git check-ignore returns 1), although the plan assumes it is."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/publish-parts.js",
+          "scripts/tests/publish-parts.test.js"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 35,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:19:39Z",
+          "note": "`.cli-state.json` is not in `.gitignore`; the remembered selection will appear as an untracked file. A later WP that owns `.gitignore` (or the PM) should add the entry before release.",
+          "loc": ".gitignore"
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-10T13:19:39Z",
+          "note": "[documentation-forward] Document the `--parts` flag (values personas, skills-global, skills-local, all; mandatory in a non-TTY) and the per-checkout `.cli-state.json` selection once the CLI wiring lands."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-10T13:20:24Z",
+      "completed_at": "2026-12-10T13:20:45Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Added a root-tooling.md row for scripts/lib/publish-parts.js covering the selection layer: the registry, flag parsing, stored selection and resolution rules.",
+        "Reviewer documentation-forward item (--parts flag and per-checkout .cli-state.json) is covered in the manifest row. User-facing docs (README, menu-guide) are deferred until the CLI wiring lands, since the flag does not exist in the CLI yet; recorded as an observation, along with the missing .gitignore entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/root-tooling.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-12-10T13:20:37Z",
+          "note": "The reviewer-forwarded --parts flag and per-checkout .cli-state.json selection are not yet in README.md, docs/references/menu-guide.md or development-commands.md because the CLI wiring has not landed. Document them (values personas, skills-global, skills-local, all; --parts mandatory in a non-TTY) once the CLI WP is done. .cli-state.json is also still missing from .gitignore.",
+          "loc": "docs/references/menu-guide.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-10T13:20:45Z",
+  "last_updated": "2026-12-10T13:20:45Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-10T13:11:10Z",
+      "notes": [
+        "WP-012 extends scripts/lib/publish-parts.js and its test file; the selection layer is complete above the marked sections. resolvePublishSelection returns { ids, rest, source: 'flag'|'prompt'|null, error?, cancelled?, warning? }. The injected prompt receives items { id, label, desc, checked } and returns ids or null.",
+        "parsePartsArg returns ids: null when --parts is absent (and also null with an error for empty/unknown values).",
+        "Full npm test: only scripts/tests/backfill-duration.test.js fails (exit 127, missing command in the environment), unrelated to these files.",
+        ".cli-state.json is not yet in .gitignore (recorded as an observation); no WP in my scope covers it."
+      ]
+    }
+  ]
+}

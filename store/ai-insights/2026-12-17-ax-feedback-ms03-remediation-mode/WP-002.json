@@ -1,0 +1,252 @@
+{
+  "work_package_id": "WP-002",
+  "title": "List tool: recurrence, entries view, filters, paging, sink status",
+  "description": "**Plan Context:** This plan gives the ledger Planner an explicit AX Remediation mode that plans fixes for curated open AX entries and names them in a reconciliation table the Ledger AX Curator executes, backed by server-side recurrence fields, a read-only sink status and a build check against contract drift.\n\n**Description:** Extends `ledger_list_ax_feedback` additively: per-entry recurrence fields, a flat `entries` view, five new filters, `limit`/`offset` paging and a read-only `sink` status, keeping the default response unchanged.\n\n**Scope:**\n- `mcp-server/src/tools/ax-feedback.ts` (list schema, `listAxFeedback`, `AxListedEntry`, `AxFlatEntry`, `entryIdsField` moved above the list section, registration description)\n- `mcp-server/src/tools/help-content.ts` (list table row and help section)\n- `mcp-server/tests/tools/ax-feedback.test.ts` (`describe('list')` cases)\n- `mcp-server/docs/agents/project-manifest/api-surface.md` (list tool, response keys, entry types)\n- `mcp-server/changelog.md` (v2.15.0 WIP bullet)\n\n**Deliverables:**\n- `ListAxFeedbackSchema` gains `view`, `category`, `severity`, `agent`, `entry_ids`, `resolved_by`, `limit`, `offset` (using `positiveIntInput()`/`nonNegativeIntInput()`).\n- `listAxFeedback` computes `groupDuplicates` on the unfiltered file, then applies scope, agent, entry-level filters, computes aggregates over the filtered set, maps entries to copies with `duplicate_count`/`duplicate_ids`/`distinct_agents`, flattens in the entries view, pages, and adds `view`, `returned`, `next_offset`, `sink`, `sink_error`.\n- Exported `AxListedEntry` and `AxFlatEntry`.\n- Rewritten tool description and help-content row/section with an entries-view example.\n- API-surface documentation of the new parameters, response keys, recurrence semantics and entry types.\n- The changelog bullet: \"Tools: `ledger_list_ax_feedback` gains an `entries` view, category/severity/agent/entry-id/`resolved_by` filters, `limit`/`offset` paging, a read-only `sink` status, and per-entry `duplicate_count`, `duplicate_ids` and `distinct_agents`.\"\n\n**Estimated Complexity:** High\n\n**Rationale:** Recurrence is a repository-level fact, so it is counted before any filter and computed on the server; an `entries` view on the existing tool keeps filtering, aggregates and recurrence in one place, with `reports` as the default so the Synthesis persona is unaffected. Paging and the `resolved_by` filter stay because MS05's stub names them and they share the function, test block and response contract this WP already changes.\n\n**Rejected Approaches:** Planner counts recurrence from a second `status: 'all'` call: hand assembly every session. Stored counter on the survivor: duplicates state the pointers already hold and needs write-path maintenance. Separate recurrence tool: adds a tool for numbers the list nearly has. Changing the default response to flat entries: breaks the Synthesis persona. A separate `ledger_get_ax_entries` tool: duplicates filtering, aggregates and recurrence. Failing the whole list call when the probe fails: breaks existing callers that pass an unusable `cwd_path`. Moving paging/`resolved_by` filter to MS05: reopens the list contract in a GUI milestone.\n\n**Notes:** High is justified: all list-tool changes share one function, one response contract and one test block, and splitting them would leave intermediate states of a half-shaped response. Depends on WP-001 (`groupDuplicates`, `probeAxSink`). Shares `ax-feedback.ts`, `help-content.ts`, `api-surface.md` and `mcp-server/changelog.md` with WP-003, `api-surface.md` also with WP-001, and the tool test file with WP-003 and WP-004 (WP-004 touches only that test file): order WP-002 before WP-003. No in-plan caller pages. Read `docs/agents/project-manifest/live-workspace.md` before starting (the workspace hosts the live server; the change is inert until rebuild and restart, a Human Action). The `resolved_by` filter operates on the stored field WP-003 adds to the schema; the filter tests may seed entries directly in the store.\n\n**Code Observations:** [brief] `listAxFeedback` is at `mcp-server/src/tools/ax-feedback.ts` L191–L270 and returns stored report objects unchanged, so entries must be mapped to copies. [brief] `entryIdsField()` is at L274–L277, after the list section. [brief] `resolveAxTarget` (L87–L120) never touches the file system under `cwd_path`. [brief] Registration description at L459–L467. [brief] `positiveIntInput()`/`nonNegativeIntInput()` at `mcp-server/src/schema/common.ts` L89/L94; `limitParam`/`offsetParam` in `mcp-server/src/tools/tasks.ts` L120–L125 have no ceiling. [brief] Help table rows L54–L58, list help section L903+; api-surface list tool at L598. [brief] The Synthesis persona calls the tool with `scope: project, status: all`.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Every entry in both views carries an integer `duplicate_count`, a `duplicate_ids` array and `distinct_agents` ≥ 1, computed from the unfiltered store: `status: 'open'` counts dismissed duplicates, `scope: 'project'` counts duplicates of other projects, and an entry without dependants reports 0, `[]`, 1.",
+      "met": true
+    },
+    {
+      "criterion": "A list call, in either view, leaves the store file's bytes unchanged and the parsed file contains no derived key.",
+      "met": true
+    },
+    {
+      "criterion": "`view: 'entries'` returns a flat `entries` array in store order whose elements carry `report_id`, `agent`, `recorded_at` and, where set, `agent_version` and `project`; a call without `view` returns the previous keys and nesting plus only `view`, `returned`, `next_offset`, `sink`.",
+      "met": true
+    },
+    {
+      "criterion": "`category`, `severity`, `agent`, `entry_ids` and `resolved_by` each narrow the result alone, AND across filters, OR within one, drop reports left with no entries, and the aggregates describe the filtered set.",
+      "met": true
+    },
+    {
+      "criterion": "`limit`/`offset` page reports (reports view) and entries (entries view); `returned` equals the page size, `next_offset` is `null` on the last page, and aggregates are identical with and without paging.",
+      "met": true
+    },
+    {
+      "criterion": "With a `cwd_path`, `sink` reports `pending`, `set_aside` and `root` (a passed subdirectory is echoed as `root`) without changing any file; without `cwd_path` it is `null`; with a relative `cwd_path` it is `null`, `sink_error` is set and the call succeeds.",
+      "met": true
+    },
+    {
+      "criterion": "The tool description, help content and `api-surface.md` document the new parameters, response keys, the recurrence semantics and the `sink` probe base; `AxListedEntry` and `AxFlatEntry` are exported.",
+      "met": true
+    },
+    {
+      "criterion": "`mcp-server/changelog.md` carries the stated bullet exactly once under the existing open `v2.15.0` WIP entry, and no second WIP entry is created.",
+      "met": true
+    },
+    {
+      "criterion": "`npm run build`, `npx tsc --noEmit` and the `ax-feedback` tool tests pass in `mcp-server/`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:30:22Z",
+      "completed_at": "2026-12-17T14:32:08Z",
+      "duration_ms": 106000,
+      "summary": [
+        "Extended ledger_list_ax_feedback: recurrence fields from groupDuplicates on the unfiltered store, entries view, category/severity/agent/entry_ids/resolved_by filters, limit/offset paging, read-only sink probe with sink_error. Docs, help, changelog and tests updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/ax-feedback.ts",
+          "mcp-server/src/schema/ax-feedback.ts",
+          "mcp-server/src/tools/help-content.ts",
+          "mcp-server/tests/tools/ax-feedback.test.ts",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T14:32:08Z",
+          "note": "Added optional resolved_by to the storage entry schema so the filter can read it (zod strips unknown keys); WP-003 should reuse it.",
+          "loc": "mcp-server/src/schema/ax-feedback.ts"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:32:08Z",
+          "note": "Entry-level filters take arrays (OR within one). No-friction reports are kept unless an entry-level filter is active.",
+          "loc": "mcp-server/src/tools/ax-feedback.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:33:57Z",
+      "completed_at": "2026-12-17T14:34:20Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Build, tsc clean; full vitest suite 5317/5317 pass. Verified exports, changelog bullet appears exactly once under v2.15.0 WIP, and tests cover resolved_by filter, paging with stable aggregates, read-only sink probe and unusable cwd_path."
+      ],
+      "metrics": {
+        "tests_passed": 5317,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:34:20Z",
+          "note": "No dedicated tests spotted for entry_ids OR-within/AND-across combinations or last-page next_offset null edge; consider adding.",
+          "loc": "mcp-server/tests/tools/ax-feedback.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:34:28Z",
+      "completed_at": "2026-12-17T14:34:39Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Audited list tool changes across all 14 areas. Filters are zod-bounded, store is read-only on list, sink probe only lstat's and requires absolute existing dir, no dependency changes. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/ax-feedback.ts",
+          "mcp-server/src/schema/ax-feedback.ts",
+          "mcp-server/src/storage/ax-sink-file.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:34:39Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:34:45Z",
+      "completed_at": "2026-12-17T14:34:55Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Reviewed listAxFeedback and schema changes. Recurrence computed on the unfiltered store before filters, entries mapped to copies (store untouched), aggregates computed before paging, sink probe failure degrades to sink_error. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/tools/ax-feedback.ts",
+          "mcp-server/src/schema/ax-feedback.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-17T14:34:55Z",
+          "note": "Recurrence grouped before any filter and entries copied rather than mutated keeps the list tool read-only and the default response stable.",
+          "loc": "mcp-server/src/tools/ax-feedback.ts"
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:34:55Z",
+          "note": "listAxFeedback is now ~140 lines; consider extracting filter/aggregate/paging helpers if it grows further. QA's coverage gap (entry_ids OR/AND combinations, last-page next_offset null) remains worth a follow-up test.",
+          "loc": "mcp-server/src/tools/ax-feedback.ts"
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:35:05Z",
+      "completed_at": "2026-12-17T14:35:13Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Verified WIP v2.15.0 (minor over released v2.14.0 at tag 2.18.0) already carries the WP changelog bullet exactly once; package.json version already 2.15.0. No edits needed, no migration guide required (additive change).",
+        "Changelog curation delegation skipped as the entry was already complete and accurate."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:35:13Z",
+          "note": "Last released module version is v2.14.0 (git show 2.18.0:mcp-server/changelog.md); WIP v2.15.0 is a minor bump for additive list-tool features. Manifest matches."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:35:13Z",
+          "note": "Change is inert until the live server is rebuilt and restarted (Human Action). No publishing or tagging performed."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T14:35:19Z",
+      "completed_at": "2026-12-17T14:35:32Z",
+      "duration_ms": 13000,
+      "summary": [
+        "api-surface.md, help content and changelog were already current from implementation. Updated the stale AX list flow (X.2) in the MCP server data-flows.md to cover recurrence, entries view, new filters, paging and the sink probe."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/data-flows.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "medium",
+          "timestamp": "2026-12-17T14:35:32Z",
+          "note": "Fixed: data-flows.md X.2 list flow predated the new list contract.",
+          "loc": "mcp-server/docs/agents/project-manifest/data-flows.md"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T14:35:32Z",
+          "note": "personas/docs/agents/project-manifest/api-surface.md and data-flows.md mention ledger_list_ax_feedback; not verified against the new entries view (out of WP scope).",
+          "loc": "personas/docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T14:35:32Z",
+  "last_updated": "2026-12-17T14:35:32Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-17T14:32:08Z",
+      "notes": [
+        "Build, tsc and full vitest suite pass. Change is inert until live server rebuild/restart (Human Action). WP-003 can build on the resolved_by schema field already added."
+      ]
+    }
+  ]
+}

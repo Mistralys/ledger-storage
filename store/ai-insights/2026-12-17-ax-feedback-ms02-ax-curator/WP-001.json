@@ -1,0 +1,201 @@
+{
+  "work_package_id": "WP-001",
+  "title": "AX schema constants and sink parser",
+  "description": "**Plan Context:** This milestone adds the Ledger AX Curator persona and the one server tool it needs, `ledger_import_ax_feedback`, so that standalone agents' transient AX sink is imported idempotently into the ledger's AX store and duplicates are retired, with lifecycle-tool ownership enforced by the build.\n\n**Description:** Extend the AX schema with `duplicate_of` and the sink size cap, and add the pure sink-line parser, grouping and identity-key functions.\n\n**Scope:**\n- `mcp-server/src/schema/ax-feedback.ts`\n- `mcp-server/src/utils/ax-sink-parser.ts` (new)\n- `mcp-server/tests/utils/ax-sink-parser.test.ts` (new)\n- `mcp-server/tests/schema/ax-feedback.test.ts`\n\n**Deliverables:**\n- `duplicate_of` as an optional permissive string on `AxFeedbackEntrySchema`; `duplicate_of` (`uuidField().optional()`) on `AxStatusUpdateInputSchema`, documented as accepted only with status `dismissed`; `AX_SINK_MAX_BYTES` (1 MiB).\n- `parseAxSinkText(text)` returning `{ items, skipped }`, `groupImportItems(items)` returning report drafts, and the identity-key functions.\n- Parser, grouping and key tests; schema tests for `duplicate_of`, whitespace-only evidence (permissive) and non-UUID entry ids.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Parsing, grouping and deciding \"already stored\" are mechanical, so they are done deterministically on the server instead of by an agent assembling calls by hand.\n\n**Rejected Approaches:** Having the Curator read the sink with `Read` and hand-parse it was rejected: it needs shell access on three operating systems and loses idempotency. One report per sink line was rejected: it would triple the report count and misstate how many sessions ran.\n\n**Notes:** Storage fields are unbounded in the storage schema, so the parser must enforce the input bounds itself. Skipped sink lines are reported only, never written to a quarantine file. The parser takes text in and returns data; file I/O belongs to WP-002.\n\n**Code Observations:** `[brief]` `mcp-server/src/schema/ax-feedback.ts` (L1-L95) holds the `AX_*_MAX` limits, `AX_MAX_ENTRIES_PER_REPORT = 3`, strict input and permissive storage schemas; pure module with no I/O. `[brief]` `mcp-server/src/utils/synthesis-parser.ts` is the parser-module precedent. `[brief]` `AxFeedbackEntrySchema` is a non-strict `z.object`, so a field missing from the storage schema is stripped on write, which is why `duplicate_of` must be added there.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`AxFeedbackEntrySchema` accepts an optional `duplicate_of` string, and `AxStatusUpdateInputSchema` accepts `duplicate_of` only as a UUID; `AX_SINK_MAX_BYTES` equals 1 MiB (1048576).",
+      "met": true
+    },
+    {
+      "criterion": "Blank lines are ignored silently; lines that are not a JSON object, lack `agent`, `date`, `category` or (friction lines) `severity`/`evidence`, have non-string values in known keys, an invalid calendar date (e.g. `2026-13-40`), a severity outside `low|medium|high`, or a field over the `AX_*_MAX` limits are skipped with line number, reason and text truncated to 300 characters.",
+      "met": true
+    },
+    {
+      "criterion": "Unknown keys are ignored; an unknown category imports as `other` and is flagged normalised; `category: none` yields a no-friction item regardless of its other keys; strings are trimmed and empty optional values omitted.",
+      "met": true
+    },
+    {
+      "criterion": "`groupImportItems` groups friction items by (agent, agent version, date) in order of first appearance in chunks of `AX_MAX_ENTRIES_PER_REPORT` (3); each no-friction item becomes its own empty report.",
+      "met": true
+    },
+    {
+      "criterion": "Identity keys cover agent, agent version, session date, category, severity, evidence, improvement and loc for friction lines, and agent, version and date for `none` lines; keys differ per field and are stable.",
+      "met": true
+    },
+    {
+      "criterion": "Schema tests pin that storage accepts whitespace-only evidence and rejects a non-UUID entry id, and that `duplicate_of` is optional in storage and UUID-only in the update input.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:21:09Z",
+      "completed_at": "2026-12-17T08:22:25Z",
+      "duration_ms": 76000,
+      "summary": [
+        "Added duplicate_of (storage and update input) and AX_SINK_MAX_BYTES to the AX schema; added the pure sink parser with grouping and identity keys; added parser and schema tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/schema/ax-feedback.ts",
+          "mcp-server/src/utils/ax-sink-parser.ts",
+          "mcp-server/tests/utils/ax-sink-parser.test.ts",
+          "mcp-server/tests/schema/ax-feedback.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T08:22:25Z",
+          "note": "### Implementation Summary\nSchema extended; pure parser/grouping/identity-key module added.\n\n### Verification Summary\n- Tests run: full mcp-server vitest suite\n- Static analysis run: tsc --noEmit\n- Result: PASS\n\n### Code Insights\n#### Implementation Decisions\n- [MEDIUM] (decision) mcp-server/src/utils/ax-sink-parser.ts: identity keys are JSON-array strings to avoid field-boundary collisions; none lines validate only agent/version/date."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:22:57Z",
+      "completed_at": "2026-12-17T08:23:19Z",
+      "duration_ms": 22000,
+      "summary": [
+        "tsc clean; full vitest suite 203 files / 5247 tests pass. Reviewed parser against all ACs: schema fields and 1 MiB cap, skip rules, normalisation, grouping/chunking, identity keys, schema tests all verified."
+      ],
+      "metrics": {
+        "tests_passed": 5247,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:23:19Z",
+          "note": "Category length cap is a hardcoded 100 and severity 10 in ax-sink-parser.ts, not tied to AX_* constants; an over-long unknown category is skipped rather than normalised to other.",
+          "loc": "mcp-server/src/utils/ax-sink-parser.ts"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:23:19Z",
+          "note": "AX_SINK_MAX_BYTES is defined but not enforced in the parser (by design, WP-002 file I/O); ensure WP-002 tests cover the oversize case.",
+          "loc": "mcp-server/src/schema/ax-feedback.ts"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:23:26Z",
+      "completed_at": "2026-12-17T08:23:40Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Audited 2 source files (pure parser, schema additions) across all 14 areas. No I/O, no dependency changes, no interpreters; per-field bounds enforced, no ReDoS, no prototype pollution (only named keys read). Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/ax-sink-parser.ts",
+          "mcp-server/src/schema/ax-feedback.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:23:40Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified. One hardening observation recorded (enforce size cap and sink path guards in WP-002)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:23:46Z",
+      "completed_at": "2026-12-17T08:24:03Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed the parser and the schema additions. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. The parser is pure and lenient, and it enforces the input bounds itself. Grouping keeps first-appearance order and chunks correctly. Identity keys are collision-safe."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/utils/ax-sink-parser.ts",
+          "mcp-server/src/schema/ax-feedback.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:24:03Z",
+          "note": "[documentation-forward] The MCP server api-surface/file-tree manifests should list the new ax-sink-parser.ts exports (parseAxSinkText, groupImportItems, identity-key functions, AX_SKIP_TEXT_MAX) and the new schema items (duplicate_of, AX_SINK_MAX_BYTES)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:24:08Z",
+      "completed_at": "2026-12-17T08:24:28Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Addressed the reviewer documentation-forward item: the MCP server file-tree manifest now lists ax-sink-parser.ts, its test and the schema additions (duplicate_of, AX_SINK_MAX_BYTES); api-surface gained a section covering the parser exports, identity keys and the cap (enforcement left to the importer)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:24:28Z",
+          "note": "docs/references/ax-feedback-sink-reference.md should describe the importer size cap, symlink guard and duplicate_of semantics once WP-002 lands."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T08:24:28Z",
+  "last_updated": "2026-12-17T08:24:28Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-17T08:23:40Z",
+      "notes": [
+        "Parser is pure. WP-002 must enforce AX_SINK_MAX_BYTES before reading and guard the sink path against symlinks."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-17T08:24:03Z",
+      "notes": [
+        "Docs: update MCP server api-surface/file-tree for the new parser module and schema additions. WP-002 must enforce AX_SINK_MAX_BYTES and guard the sink path against symlinks."
+      ]
+    }
+  ]
+}

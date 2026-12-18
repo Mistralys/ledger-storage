@@ -1,0 +1,164 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Store: duplicate retirement, pointer cleanup and total_reports",
+  "description": "**Plan Context:** This milestone adds the Ledger AX Curator persona and the one server tool it needs, `ledger_import_ax_feedback`, so that standalone agents' transient AX sink is imported idempotently into the ledger's AX store and duplicates are retired, with lifecycle-tool ownership enforced by the build.\n\n**Description:** Teach the store to retire duplicates via `duplicate_of` with a one-hop invariant, clear dangling pointers on delete, and return `total_reports` from `appendAxReport`.\n\n**Scope:**\n- `mcp-server/src/storage/ax-feedback-store.ts` (`updateAxEntryStatus`, `deleteAxEntries`, `appendAxReport`)\n- `mcp-server/tests/storage/ax-feedback-store.test.ts`\n\n**Deliverables:**\n- `updateAxEntryStatus` accepting `duplicate_of` with validation and re-pointing; returns `pointersRepointed`.\n- `deleteAxEntries` clearing pointers; returns `pointersCleared`.\n- `appendAxReport` returning the report and `total_reports`.\n- Store tests for all three.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Retirement keeps recurrence information that MS03's remediation planning and MS05's GUI need, with one optional field and one validation rule. Validating the survivor before mutating follows the insight against throwing inside a locked updater when a write must commit.\n\n**Rejected Approaches:** Deleting redundant entries was rejected: it loses recurrence and is irreversible. Editing the survivor's text with an occurrence counter was rejected: it needs the deferred content-edit parameters and rewrites reporter text. Free-text resolution only was rejected: it cannot be counted or grouped without parsing prose. Refusing to retire an entry other entries point at was rejected: it forces a reopen-and-re-retire sequence. Validating at retire time only was rejected: it lets A to B to C chains form after the check.\n\n**Notes:** Shares `mcp-server/src/storage/ax-feedback-store.ts` and its test file with WP-003 (different functions); the Sequencer should order the two. Depends on WP-001 (schema field). `appendAxReport` returning `total_reports` is consumed by WP-005.\n\n**Code Observations:** `[brief]` `updateAxEntryStatus` (L175-L205) is one loop over all reports inside `mutate()` with no cross-entry validation, so the survivor rule and re-pointing are new logic in the callback. `[brief]` `deleteAxEntries` (L222-L230) removes only reports it emptied; stored zero-entry reports survive. `[brief]` `mutate()` runs `AxFeedbackFileSchema.parse`, so unlisted fields are stripped.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "With status `dismissed`, `duplicate_of` validates inside the locked function, before any mutation, that the survivor exists, is not among the ids being updated and has no `duplicate_of` itself; otherwise it throws and nothing is written. One survivor may serve several ids.",
+      "met": true
+    },
+    {
+      "criterion": "After setting the pointers, every stored entry whose `duplicate_of` names a just-retired id is re-pointed to the new survivor in the same write, returned as `pointersRepointed`: retiring A onto B then B onto C leaves A and B both pointing at C with `pointersRepointed` = 1, and retiring two survivors in one batch re-points the dependants of both; no stored pointer ever names an entry that itself has a `duplicate_of`.",
+      "met": true
+    },
+    {
+      "criterion": "Status `open` or `resolved` removes an existing `duplicate_of`; a plain `dismissed` update keeps any existing pointer; reopening or resolving a survivor leaves its dependants' pointers unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "`deleteAxEntries` removes `duplicate_of` pointers that reference a deleted id and returns the count as `pointersCleared`; it tolerates an empty `reports` array and duplicate ids in the input list; `updateAxEntryStatus` also tolerates duplicate ids in its id list (each entry updated once, no error).",
+      "met": true
+    },
+    {
+      "criterion": "`appendAxReport` returns the report and the resulting `total_reports`.",
+      "met": true
+    },
+    {
+      "criterion": "Tests cover every case listed in criteria 1 to 5.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:27:45Z",
+      "completed_at": "2026-12-17T08:28:52Z",
+      "duration_ms": 67000,
+      "summary": [
+        "Store now retires duplicates via duplicate_of (validated before mutation, one-hop invariant with re-pointing, pointersRepointed), clears dangling pointers on delete (pointersCleared), and appendAxReport returns {report, total_reports}. Tool caller and existing tests adapted; new store tests added. Full vitest suite and tsc pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/src/tools/ax-feedback.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-17T08:28:52Z",
+          "note": "Survivor validation throws inside the mutate callback before any change, so nothing is written (the failure path, not a must-commit write). duplicate_of with a non-dismissed status is also rejected in the store as defense in depth.",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:28:52Z",
+          "note": "updateAxFeedback does not yet forward duplicate_of to the store nor expose pointersRepointed/pointersCleared in its output; a follow-up WP should wire the tool schema. addAxFeedback now uses total_reports from appendAxReport (drops the extra read).",
+          "loc": "mcp-server/src/tools/ax-feedback.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:29:30Z",
+      "completed_at": "2026-12-17T08:29:55Z",
+      "duration_ms": 25000,
+      "summary": [
+        "tsc clean; full vitest suite passes (205 files, 5279 tests). Code review of updateAxEntryStatus/deleteAxEntries/appendAxReport confirms pre-mutation survivor validation, one-hop re-pointing with pointersRepointed, pointer clearing with pointersCleared, duplicate-id tolerance, and total_reports. Store tests exist for each case."
+      ],
+      "metrics": {
+        "tests_passed": 5279,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:29:55Z",
+          "note": "No test observations beyond adequate coverage. Tool layer (updateAxFeedback) does not yet forward duplicate_of or expose pointer counts; it is untested end-to-end until wired in a later WP.",
+          "loc": "mcp-server/src/tools/ax-feedback.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:30:16Z",
+      "completed_at": "2026-12-17T08:30:27Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed 3 files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Store logic validates the survivor before mutating, maintains the one-hop invariant with re-pointing, clears dangling pointers on delete, and returns total_reports under the same lock. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/ax-feedback-store.ts",
+          "mcp-server/src/tools/ax-feedback.ts",
+          "mcp-server/tests/storage/ax-feedback-store.test.ts"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:30:27Z",
+          "note": "Tool layer updateAxFeedback does not yet forward duplicate_of nor surface pointersRepointed/pointersCleared; ensure the later WP wiring the tool schema covers it."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-17T08:30:30Z",
+          "note": "Validate-then-mutate inside the locked mutate callback, then a single re-pointing pass keyed on the just-matched id set, keeps the one-hop duplicate_of invariant without a separate normalisation step. Reusable for other referential-integrity fields in the store.",
+          "loc": "mcp-server/src/storage/ax-feedback-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-17T08:30:46Z",
+      "completed_at": "2026-12-17T08:31:00Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Updated project manifest storage constraints and data-flow docs for duplicate retirement (duplicate_of, one-hop re-pointing), pointer cleanup on delete, and appendAxReport returning total_reports."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/docs/agents/project-manifest/constraints-storage.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-17T08:31:00Z",
+          "note": "api-surface.md and the ledger_update/delete_ax_feedback tool docs should be refreshed when the tool layer forwards duplicate_of and surfaces pointersRepointed/pointersCleared (follow-up WP).",
+          "loc": "mcp-server/docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-17T08:31:00Z",
+  "last_updated": "2026-12-17T08:31:00Z"
+}
