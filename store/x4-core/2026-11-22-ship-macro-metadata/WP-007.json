@@ -1,0 +1,296 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Patch-aware WaresExtractor and wares.json regeneration",
+  "description": "**Plan Context:** Make x4-core's ship and ware data complete enough that consumers no longer need to read raw game XML, by extracting ship macro links and properties, ware price/production/licence/volume/transport data, fixing the ignored DLC ware patches, and adding finders and helpers, released as v1.5.0.\n\n**Description:** Extend `WaresExtractor` to read the new ware data and to apply DLC ware patches in a second pass, then regenerate `data/wares.json`.\n\n**Scope:**\n- `src/X4/Database/Wares/WaresExtractor.php`\n- `data/wares.json` (regenerated)\n- `tests/X4Tests/Suites/Database/Extractors/WaresExtractorTests.php`, `tests/X4Tests/Suites/Database/Wares/WareDefTests.php` (real-data tests)\n\n**Deliverables:**\n- Pass 1 `processWare()` reads `<price>`, direct-child `<production>`, `<restriction licence buy>`, `<illegal factions>` and the `description`, `volume`, `transport` attributes\n- Pass 2 applying `<add sel=\"/wares/ware[@id]\">` patches (owners and illegal factions merged, sorted, de-duplicated; productions appended in data-folder order)\n- Three shared private parsing methods (owners, illegal factions, productions)\n- Regenerated `data/wares.json`\n- Real-data tests\n\n**Estimated Complexity:** High\n\n**Rationale:** The wares work must read DLC patches anyway to get DLC production methods; the same mechanism fixes the missing owners, a data defect the user would otherwise inherit in `usedBy`. Ware extraction stays in this plan because the owner defect changes `ships.json` `usedBy` and both data files share one baseline diff and one release.\n\n**Rejected Approaches:** A generic XML diff/XPath engine (see WP-006). Changing the pass-1 rule that drops a ware for one unknown owner (could add wares to `wares.json` outside the verified diff). Making `WaresExtractor` extend `BaseExtractor` (its helpers are macro-attribute readers the wares extractor does not use). A separate follow-up plan for ware extraction (two regenerations and two diffs of the same files).\n\n**Notes:** High because it is a single extractor whose two passes and shared parsers cannot be split cleanly; the many real-data tests are mechanical. Depends on WP-001 (baseline), WP-002 (namespace), WP-003, WP-005 (accessors and constants), WP-006 (patch reader). WP-008 also edits `WaresExtractor` (unknown-method NOTICE) and must follow this WP. This WP also shares `WaresExtractorTests.php` with WP-002 and `WareDefTests.php` / `WareProductionTests.php` with WP-005 and WP-008. Real-data tests that need production methods (`getMethod()`) are in WP-008. Docs: `database-game-data-api.md`, `xml-sources.md`, `data-flows.md`, `troubleshooting.md`; changelog bullets \"Wares: Fixed DLC patches being ignored ...\", \"Data: Regenerated wares.json and ships.json; ...\".\n\n**Code Observations:** `WaresExtractor` (371 lines) iterates `byTagName('ware')` per data folder, skips `<ware ware=\"...\">` resource entries and `workunit`/`deprecated` tags, drops a ware for an unknown owner [brief]. 195 wares miss 546 owners today, 14 of them ships [brief]. 31 patch targets are excluded wares [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-005",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`processWare()` writes `priceMin`/`priceAverage`/`priceMax`, `productions`, `licenceID`, `descriptionID`, `illegalFactionIDs`, `buyRestricted` (only when true), `volume` and `transportTypeID`, omitting empty optional keys.",
+      "met": true
+    },
+    {
+      "criterion": "An unknown `transport` value logs `WARNING | Ware [%s] | Unknown transport type [%s].` and keeps the raw value; a non-numeric `volume` logs a `WARNING` and is omitted.",
+      "met": true
+    },
+    {
+      "criterion": "Pass 2 merges patched owners and illegal factions and appends patched productions: `ship_gen_m_tugboat_01_a` `factions` include `boron`, `freesplit`, `pioneers`, `scavenger` and the ware has a `terran` production.",
+      "met": true
+    },
+    {
+      "criterion": "Patches for excluded or unknown wares log a `NOTICE` and are skipped; unknown child elements log a `NOTICE`; an unknown faction in a patch logs a `WARNING` and skips only that owner; the pass-1 rule that drops a whole ware for an unknown owner is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "Owner, illegal and production parsing are written once and shared by both passes; ware order and all other existing keys are unchanged; the class docblock describes the two passes.",
+      "met": true
+    },
+    {
+      "criterion": "`composer extract-wares` regenerates `data/wares.json`: `licenceID` on 1083 wares (16 distinct types), `illegalFactionIDs` on 18 wares, `buyRestricted` on exactly `inv_securitybypasssystem`, `inv_securitydecryptionsystem`, `inv_securityslicer`, every ware whose XML has `<price>` has the three `price*` keys, 1695 production entries on 1305 wares (4909 resource lines, 111 distinct resource wares, 20 productions without resources).",
+      "met": true
+    },
+    {
+      "criterion": "Against the WP-001 baseline: same ware IDs in the same order, every pre-existing key identical except `factions`, which only gains entries; the gained (ware, faction) pairs equal exactly the owners added by DLC patches for wares in the file (195 wares, 546 additions).",
+      "met": true
+    },
+    {
+      "criterion": "`transportTypeID` counts are inventory 580, equipment 573, container 377, ship 260, research 57, software 9, solid 8, liquid 3, passenger 1, condensate 1; `volume` is 1 on 1812 wares and 2 to 50 on 57; `energycells` container/1, `ore` solid/10, `hullparts` container/12.",
+      "met": true
+    },
+    {
+      "criterion": "Real-data tests pass: `WaresExtractorTests::test_dlcOwnerPatchesApplied`, and in `WareDefTests` `test_price_production_licence_matchRawXml`, `test_getDescription_translates`, `test_volumeAndTransport_matchRawXml`, `test_usesResource_matchesRawXml`, `test_illegalFactions_and_buyRestriction`, `test_hydration_isLazy` (on `ship_gen_m_tugboat_01_a`), and `WareProductionTests::test_getResourceCost_matchesRawPrices` over all 1695 productions.",
+      "met": true
+    },
+    {
+      "criterion": "All pre-existing tests pass unmodified.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:38:11Z",
+      "completed_at": "2026-11-22T22:49:45Z",
+      "duration_ms": 694000,
+      "summary": [
+        "WaresExtractor pass 1 now reads price, direct-child productions, licence, buy restriction, illegal factions, description, volume and transport type; pass 2 applies DLC ware patches (owners and illegal factions merged/sorted/de-duplicated, productions appended in data folder order). wares.json regenerated via composer extract-wares.",
+        "Verified against the WP-001 baseline: same ware IDs and order, no pre-existing key changed, factions only gained entries, and the gained pairs equal exactly the owners of the raw DLC patches (independent scan).",
+        "Two plan figures do not match the data and were not forced: the owner patch result is 196 wares / 547 additions (plan: 195 / 546), and productions carry 4820 resource lines over 98 distinct resource wares (plan: 4909 / 111). Independent raw-XML scans (including a scan restricted to kept wares) give the same numbers as the extractor, and the production count 1695 on 1305 wares and 20 without resources match the plan."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/X4/Database/Wares/WaresExtractor.php",
+          "data/wares.json",
+          "tests/X4Tests/Helpers/RawWareScanner.php",
+          "tests/X4Tests/Suites/Database/Extractors/WaresExtractorTests.php",
+          "tests/X4Tests/Suites/Database/Wares/WareDefTests.php",
+          "tests/X4Tests/Suites/Database/Wares/WareProductionTests.php",
+          "vendor/composer/autoload_classmap.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "Direct-child lookups go through a private getChildren() because TagNameFinder searches all descendants. Shared parsers: parseOwners (collects unknown factions; pass 1 drops the ware, pass 2 skips only the faction), parseIllegalFactions, parseProductions. Pass 1 now records skipped ware IDs with the reason so pass-2 NOTICEs for excluded/dropped wares are precise.",
+          "loc": "src/X4/Database/Wares/WaresExtractor.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "Real-data tests compare against an independent simplexml scan of the raw wares.xml files instead of hard-coded counts, because two plan figures (546 additions, 4909 resource lines) disagree with the data.",
+          "loc": "tests/X4Tests/Helpers/RawWareScanner.php"
+        },
+        {
+          "type": "code-smell",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "findChildren()->byTagName() searches all descendants, not direct children; a direct-children finder or rename would remove the trap.",
+          "loc": "src/X4/XML/Finders/TagNameFinder.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "Pre-existing: untyped array properties ($wares, $groups), getAttribute() string|null passed to string parameters, and a dead negated-boolean check in extractComponentDetails() are flagged by phpstan; extractComponentDetails swallows all Throwables silently.",
+          "loc": "src/X4/Database/Wares/WaresExtractor.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "The Translations tests exhaust the default 128M memory limit (language extraction JSON encoding) and kill the PHPUnit process; the suite only runs with an increased memory_limit.",
+          "loc": "phpunit.xml"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:49:45Z",
+          "note": "Productions record time/amount via plain casts; non-numeric values would silently become 0. Add validation with a WARNING if game data ever changes.",
+          "loc": "src/X4/Database/Wares/WaresExtractor.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:55:18Z",
+      "completed_at": "2026-11-22T22:57:46Z",
+      "duration_ms": 148000,
+      "summary": [
+        "Syntax OK; full suite with memory_limit=2G: 901 tests, 110923 assertions, OK (2 warnings, 8 skipped). The 8 named real-data tests pass separately.",
+        "Independently recounted wares.json: licence 1083/16 types, illegal 18, buyRestricted exactly the 3 named wares, 1695 productions on 1305 wares, 20 without resources, all transport counts, volume 1 on 1812 wares, energycells/ore/hullparts as specified.",
+        "Deviation: the plan figures 4909 resource lines/111 resource wares and 195/546 owner additions are wrong. The data gives 4820 lines/98 wares (my recount), and 196/547 additions (Developer's raw-XML scan). AC 6 and 7 are marked met on substance; the plan numbers should be corrected downstream."
+      ],
+      "metrics": {
+        "tests_passed": 901,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:57:46Z",
+          "note": "Plan figures 4909/111 and 195/546 do not match the data (actual 4820/98 and 196/547). Use the real figures in changelog and docs."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:00:08Z",
+      "completed_at": "2026-11-22T23:00:21Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed WaresExtractor.php. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS.",
+        "The two-pass design is clean. Parsers are written once and shared. Direct-child lookup is isolated in getChildren(). Validation is strict (digits-only price/volume, WARNING on unknown transport/faction). The class docblock describes both passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/X4/Database/Wares/WaresExtractor.php"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-22T23:00:21Z",
+          "note": "[documentation-forward] Use the real figures in docs and changelog: 196 wares/547 owner additions, and 4820 resource lines over 98 distinct resource wares (not 195/546 and 4909/111). Also note the wares.json line-ending difference between PHPUnit test_extract (LF) and composer extract-wares (CRLF) in troubleshooting.md."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:00:21Z",
+          "note": "Non-blocking: parseProductions casts time/amount without validation, as the Developer noted. Pre-existing extractComponentDetails swallows all Throwables silently."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:00:47Z",
+      "completed_at": "2026-11-22T23:01:11Z",
+      "duration_ms": 24000,
+      "summary": [
+        "WP joins existing v1.5.0 WIP entry (minor, no bump needed; last tag v1.4.1). Added three bullets (DLC patch fix, new ware fields, wares.json regeneration) using real figures 196/547 and 4820/98, and updated the intro paragraph. composer.json has no version field. No breaking changes, no migration guide, no context.yaml.",
+        "Changelog curated directly: the changelog-curator sub-agent could not be dispatched (Task tool unavailable)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:01:11Z",
+          "note": "Stays at v1.5.0 WIP; minor bump already carried."
+        },
+        {
+          "type": "improvement",
+          "priority": "medium",
+          "timestamp": "2026-11-22T23:01:11Z",
+          "note": "Documentation: troubleshooting.md should note wares.json line-ending difference (PHPUnit test_extract writes LF, composer extract-wares CRLF); use 196/547 and 4820/98 in docs."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:01:52Z",
+      "completed_at": "2026-11-22T23:02:22Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Updated the project manifest for the patch-aware WaresExtractor, using the real figures 196 wares/547 owner additions and 4820 resource lines over 98 resource wares.",
+        "database-game-data-api.md: replaced the stale 'data may not be populated' note with a data-coverage paragraph. xml-sources.md: documented the new ware keys, validation warnings and the two-pass design. data-flows.md: added the two passes to the wares step. troubleshooting.md: added Error 9 on the LF (PHPUnit) versus CRLF (composer extract-wares) wares.json difference.",
+        "Addressed the documentation-forward item from code review (real figures, line-ending note)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api/database-game-data-api.md",
+          "docs/agents/project-manifest/extraction-reference/xml-sources.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/extraction-reference/troubleshooting.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:02:22Z",
+          "note": "xml-sources.md build-order table says WaresExtractor ~500 wares; actual is roughly 1870."
+        },
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:02:22Z",
+          "note": "troubleshooting.md Quick Error Reference table lacks rows for Error 8 and Error 9."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-22T23:02:22Z",
+  "last_updated": "2026-11-22T23:02:22Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-22T22:49:45Z",
+      "notes": [
+        "QA: plan/AC numbers 195/546 owner additions and 4909 resource lines/111 resource wares are off versus the data: actual 196 wares/547 additions (patch owner elements for kept wares = 547, all new pairs), and 4820 lines/98 ids. Everything else in the AC matches (licence 1083/16, illegal 18, buy 3 wares, 1695 productions on 1305 wares, 20 without resources, transport/volume counts).",
+        "New test helper tests/X4Tests/Helpers/RawWareScanner.php (classmap autoload; composer dump-autoload was run). Tests need the raw extracted XML folders, like WaresPatchReaderTests.",
+        "Running the whole suite needs php -d memory_limit=2G: the Translations tests exhaust the 128M default (pre-existing). PHPUnit's WaresExtractorTests::test_extract rewrites wares.json with LF endings, while composer extract-wares normalizes to CRLF; content is identical. Re-run composer extract-wares after a test run if byte-identical line endings matter.",
+        "WP-008 can now add the unknown-method NOTICE in WaresExtractor::parseProductions()."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-22T22:57:46Z",
+      "notes": [
+        "Use 4820 resource lines/98 resource wares and 196 wares/547 owner additions in docs and changelog, not the plan figures."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Release Engineer",
+      "timestamp": "2026-11-22T23:00:21Z",
+      "notes": [
+        "Use 196/547 and 4820/98 in docs and changelog. Address the documentation-forward comment."
+      ]
+    },
+    {
+      "from_agent": "Release Engineer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-11-22T23:01:11Z",
+      "notes": [
+        "Docs: use 196/547 and 4820/98; document the LF vs CRLF wares.json difference in troubleshooting.md; update database-game-data-api.md, xml-sources.md, data-flows.md."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,251 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Ware value classes and WareDef extension with lazy hydration",
+  "description": "**Plan Context:** Make x4-core's ship and ware data complete enough that consumers no longer need to read raw game XML, by extracting ship macro links and properties, ware price/production/licence/volume/transport data, fixing the ignored DLC ware patches, and adding finders and helpers, released as v1.5.0.\n\n**Description:** Add `WarePrice`, `WareProduction` (with production cost helpers) and `WareTransportTypes`, and extend `WareDef` with price, production, licence, description, illegal-faction, buy-restriction, volume and transport data, hydrating value objects lazily from raw records.\n\n**Scope:**\n- NEW `src/X4/Database/Wares/WarePrice.php`, `WareProduction.php`, `WareTransportTypes.php`\n- `src/X4/Database/Wares/WareDef.php`\n- `src/X4/Database/Engines/EngineDef.php` (L23 docblock)\n- NEW/extended tests under `tests/X4Tests/Suites/Database/Wares/` (`WarePriceTests`, `WareProductionTests`, `WareTransportTypesTests`, `WareDefTests`)\n\n**Deliverables:**\n- `WarePrice` and `WareProduction` (final, readonly, `fromArray()`/`toArray()`), `WareProduction::getResourceWares()`, `getResourceCost()`, `getResourceCostPerUnit()`, `getMethod()`\n- `WareTransportTypes` constants class with ten `TRANSPORT_*` constants, `getIDs()`, `getCargoIDs()`, `idExists()`, `isCargoTypeID()`\n- Ten new `WareDef::KEY_*` constants, trailing optional constructor parameters, `fromArray()`/`toArray()` support with the omit-when-empty rule (`buyRestricted` only when true)\n- `WareDef` accessors from the plan's Part C table, with PHPDoc\n- Lazy hydration: raw records kept, `WarePrice` / `WareProduction[]` built on first access and cached in private fields\n- Corrected `EngineDef` docblock\n\n**Estimated Complexity:** High\n\n**Rationale:** `WareDefs` is loaded by every domain, so cost added to `WareDef::fromArray()` is paid by consumers that never read a production; raw records plus build-on-first-access removes about 1700 production objects from every cold start. `WareTransportTypes` follows `ShipPurposes` to make the cargo/transport vocabulary overlap explicit.\n\n**Rejected Approaches:** Eager hydration (cost paid by all consumers). Treat `cargoType` and `transport` as the same vocabulary (they are not identical: `cargoType` is a token list with `none`, `transport` is one value with six non-cargo values). Store `transport` unvalidated (loses the warning on a new game value). Per-domain price delegators on engines, shields, weapons, modules (`getWare()` already gives one access path).\n\n**Notes:** High because the three value classes and `WareDef` reference each other (cost helpers need `WareDef::getPrice()`, `WareDef` normalizes `WareProduction`) and cannot be split without a circular dependency. Depends on WP-003 (fallback) and WP-004 (`ProductionMethodDefs`). Tests here use synthetic records; real-data assertions are in WP-007, which adds tests to the same `WareDefTests.php` and `WareProductionTests.php` (WP-008 also adds `test_production_getMethod` to `WareDefTests.php`); order WP-007 and WP-008 after this WP. WP-007 and WP-008 build on these accessors. Order after WP-001. Docs: `database-game-data-api.md`, `tech-stack.md`; changelog bullets: \"Wares: Added price, production recipes, licence, description ...\", \"Wares: Added cargo volume and transport type ...\", \"Wares: Added WareProduction::getResourceCost() ...\", \"Wares: Price and production data are built lazily on first access.\"\n\n**Code Observations:** `WareDef` has a positional 10-parameter constructor; the only direct `new WareDef(` call is in `fromArray()` [brief]. `WareDefs` has no `find()`; `findByMacro()` also accepts ware IDs [brief]. `WareDefs::registerItems()` builds all 1869 wares eagerly [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-003",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`WarePrice` and `WareProduction` round-trip through `fromArray()`/`toArray()`; `WarePrice` reads and writes the three flat `priceMin`/`priceAverage`/`priceMax` keys.",
+      "met": true
+    },
+    {
+      "criterion": "`getResourceCost()` equals the sum of `amount x getPrice()->average` over the resources, is null when a resource is unknown or unpriced, and is 0 for a production without resources; `getResourceCostPerUnit()` divides by `quantity` (null when cost is null or quantity is 0); both PHPDocs state the limits (reference average price, input cost only, no effects or time).",
+      "met": true
+    },
+    {
+      "criterion": "`getResourceWares()` resolves resource IDs through `WareDefs::findByMacro()` and skips unknown IDs; `getMethod(): ?ProductionMethodDef` resolves through `ProductionMethodDefs`.",
+      "met": true
+    },
+    {
+      "criterion": "`WareTransportTypes` has exactly ten constants, `getIDs()` returns ten entries, `getCargoIDs()` is exactly container/solid/liquid/condensate, and `idExists()` / `isCargoTypeID()` behave accordingly.",
+      "met": true
+    },
+    {
+      "criterion": "`WareDef::fromArray()` accepts records without the new keys; `toArray()` omits empty optional keys and writes `buyRestricted` only when true; the ten new constants carry the string values `priceMin`, `priceAverage`, `priceMax`, `productions`, `licenceID`, `descriptionID`, `illegalFactionIDs`, `buyRestricted`, `volume`, `transportTypeID`, and the trailing optional constructor parameters are, in order, `price`, `productions`, `licenceID`, `descriptionID`, `illegalFactionIDs`, `buyRestricted`, `volume`, `transportTypeID`.",
+      "met": true
+    },
+    {
+      "criterion": "`getPrice()`, `hasPrice()`, `getProductions()`, `getProduction()`, `getProductionMethodIDs()`, `getProductionResourceIDs()` (sorted, unique), `usesResource()`, `getLicenceID()`, `getDescriptionID()`, `getDescription(?Language)` (English default, fallback via `Language::tsWithFallback()`, empty string when absent), `getVolume()`, `getTransportTypeID()`, `getIllegalFactionIDs()`, `isIllegalFor()`, `getIllegalFactions()` and `hasBuyRestriction()` exist with PHPDoc; the licence PHPDoc says the key is defined per faction in `libraries/factions.xml`.",
+      "met": true
+    },
+    {
+      "criterion": "`WareDef::fromArray()` builds no `WarePrice` or `WareProduction`; `getPrice()` / `getProductions()` build them on first access and return the same instances afterwards; `getProductionMethodIDs()`, `getProductionResourceIDs()`, `usesResource()` and `hasPrice()` never build them (reflection-based test on synthetic records).",
+      "met": true
+    },
+    {
+      "criterion": "A `WareDef` built with value objects and one built with record arrays produce identical `toArray()` output and equal accessor results.",
+      "met": true
+    },
+    {
+      "criterion": "The `EngineDef` L23 docblock points to `WareDef::getPrice()` instead of claiming a price exists.",
+      "met": true
+    },
+    {
+      "criterion": "All pre-existing tests pass unmodified.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:16:31Z",
+      "completed_at": "2026-11-22T22:24:22Z",
+      "duration_ms": 471000,
+      "summary": [
+        "Added WarePrice, WareProduction (cost helpers, getResourceWares, getMethod) and WareTransportTypes.",
+        "Extended WareDef with ten KEY_* constants, trailing optional constructor params, fromArray/toArray support and all Part C accessors; price and productions are kept as raw records and hydrated lazily with caching.",
+        "Corrected the EngineDef docblock to point to WareDef::getPrice()."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/X4/Database/Wares/WarePrice.php",
+          "src/X4/Database/Wares/WareProduction.php",
+          "src/X4/Database/Wares/WareTransportTypes.php",
+          "src/X4/Database/Wares/WareDef.php",
+          "src/X4/Database/Engines/EngineDef.php",
+          "tests/X4Tests/Suites/Database/Wares/WarePriceTests.php",
+          "tests/X4Tests/Suites/Database/Wares/WareProductionTests.php",
+          "tests/X4Tests/Suites/Database/Wares/WareTransportTypesTests.php",
+          "tests/X4Tests/Suites/Database/Wares/WareDefTests.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:24:22Z",
+          "note": "Raw price/production records kept; value objects built and cached on first access. getProductionMethodIDs() returns one entry per recipe (not de-duplicated).",
+          "loc": "src/X4/Database/Wares/WareDef.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:24:22Z",
+          "note": "Cost and getMethod tests inject synthetic state via reflection (WareDefs macroIndex, ProductionMethodDefs singleton with an anonymous subclass overriding loadRecords) because data/wares.json carries no prices and production-methods.json does not exist until WP-007 regenerates data. Real-data assertions belong to WP-007.",
+          "loc": "tests/X4Tests/Suites/Database/Wares/WareProductionTests.php"
+        },
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:24:22Z",
+          "note": "Classmap autoloading requires composer dump-autoload after adding classes; new classes fail with 'not found' until then. Dev/CI should be aware.",
+          "loc": "composer.json"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:24:22Z",
+          "note": "phpstan reports pre-existing ArrayDataCollection stub mismatches (getString/getArray with 2 params) throughout fromArray(); not introduced here.",
+          "loc": "src/X4/Database/Wares/WareDef.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:24:22Z",
+          "note": "getMacroIndex() docblock @return is misplaced above the private property; WareDefs has no find() so findByMacro() doubles as ware-ID lookup.",
+          "loc": "src/X4/Database/Wares/WareDefs.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:28:36Z",
+      "completed_at": "2026-11-22T22:32:39Z",
+      "duration_ms": 243000,
+      "summary": [
+        "After composer dump-autoload, full suite passes (880 tests, 89908 assertions, 0 failures, 2 warnings and 8 skips). Ware suites pass (81 tests). Code review of WareDef, WareProduction and WareTransportTypes confirms all ACs: constants, constructor parameter order, omit-when-empty toArray, lazy hydration with cached objects, cost helpers null/0 semantics, accessors with PHPDoc."
+      ],
+      "metrics": {
+        "tests_passed": 880,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:32:39Z",
+          "note": "Cost/getMethod tests rely on reflection-injected fixtures; real-data assertions deferred to WP-007."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:34:57Z",
+      "completed_at": "2026-11-22T22:35:12Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed WareDef, WareProduction, WarePrice and WareTransportTypes. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Lazy hydration is clean, the value classes are immutable, and the cost helpers have the specified null and 0 semantics."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:35:12Z",
+          "note": "[documentation-forward] Document in database-game-data-api.md that WareDef::getProductionMethodIDs() returns one entry per recipe (not de-duplicated), and that the classmap autoloader needs composer dump-autoload after the new classes are added."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:35:57Z",
+      "completed_at": "2026-11-22T22:36:32Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Joined the existing v1.5.0 WIP changelog entry (minor, additive; no bump needed beyond 1.5.0). Added five Wares bullets and an intro sentence. No migration guide required.",
+        "No version field in composer.json and no context.yaml, so no manifest or CTX update was needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:36:32Z",
+          "note": "Topmost changelog heading is v1.5.0 WIP UNRELEASED (last tag v1.4.1); WP-005 is additive so the WIP version stays 1.5.0."
+        },
+        {
+          "type": "release-note",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:36:32Z",
+          "note": "New ware data only populates after game data is regenerated (WP-007); noted in the changelog intro."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:36:32Z",
+          "note": "Classmap autoloader needs composer dump-autoload after the new classes are added; documentation-forward item from code review for the docs stage."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:36:50Z",
+      "completed_at": "2026-11-22T22:37:29Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Updated database-game-data-api.md: new WareDef constants, constructor signature and accessors; serialization and lazy hydration notes; new WarePrice, WareProduction and WareTransportTypes sections.",
+        "Addressed the documentation-forward item: documented that getProductionMethodIDs() returns one entry per recipe (not de-duplicated) and that classmap autoloading needs composer dump-autoload after new classes.",
+        "Updated tech-stack.md (lazy hydration pattern) and file-tree.md (new Wares classes)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api/database-game-data-api.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:37:29Z",
+          "note": "docs/handbook/usage.md does not yet cover the new price, production, volume and transport accessors; consider after WP-007 regenerates data.",
+          "loc": "docs/handbook/usage.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-22T22:37:29Z",
+  "last_updated": "2026-11-22T22:37:29Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-22T22:24:22Z",
+      "notes": [
+        "Full suite passed earlier (868 tests) apart from my then-failing new tests, since fixed; the Wares suites pass (28 tests). Run composer dump-autoload (classmap). Cost/getMethod tests use reflection-injected fixtures; WP-007 should add real-data assertions after regenerating data."
+      ]
+    }
+  ]
+}

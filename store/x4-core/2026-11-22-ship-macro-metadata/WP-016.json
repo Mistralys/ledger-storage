@@ -1,0 +1,202 @@
+{
+  "work_package_id": "WP-016",
+  "title": "WareFinder filters and WareException",
+  "description": "**Plan Context:** Make x4-core's ship and ware data complete enough that consumers no longer need to read raw game XML, by extracting ship macro links and properties, ware price/production/licence/volume/transport data, fixing the ignored DLC ware patches, and adding finders and helpers, released as v1.5.0.\n\n**Description:** Add five cheap filters to `WareFinder` with a documented any/all combination rule, plus the `WareException` for an unknown transport type.\n\n**Scope:**\n- `src/X4/Database/Wares/WareFinder.php`\n- NEW `src/X4/Database/Wares/WareException.php`\n- `tests/X4Tests/Suites/Database/Wares/WareFinderTests.php`\n\n**Deliverables:**\n- `selectProducedBy(string|ProductionMethodDef)`, `selectUsingResource(string|WareDef)`, `selectLicence(string)`, `selectIllegalFor(string|FactionDef)`, `selectTransportType(string)`\n- `WareException extends X4Exception` with `ERROR_*` constants (unless one already exists)\n- Tests for each filter\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A collection database is only as useful as the questions it answers cheaply; the reverse resource lookup has the clearest need since the data stores only the forward direction. The rule mirrors `selectGroup()`/`selectClass()` (any) versus `selectTag()` (all).\n\n**Rejected Approaches:** A stored `usedAsResourceBy` key in `wares.json` (derived data that can drift). A precomputed in-memory index on `WareDefs` (no repeated-lookup consumer yet; can be added behind the same API). Everything-any or everything-all combination.\n\n**Notes:** Depends on WP-004, WP-005, WP-007 (data), WP-008 (production methods data). Check `src/X4/Database/Wares/` for an existing ware exception class before creating one. Order after WP-001. Docs: `database-game-data-api.md` (`WareFinder`, `WareException`), `api/README.md` and `tech-stack.md` (exception lists), `handbook/usage.md` \"Finding Wares\"; changelog bullet \"Finders: Added WareFinder::selectProducedBy(), ...\".\n\n**Code Observations:** `WareFinder` only offers `selectTag()` (all), `selectGroup()` (any), data source and label filters [brief]. 4909 resource lines on 1869 wares make the scan trivial [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-004",
+    "WP-005",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`selectProducedBy()` matches wares with a production of the method (any-combination), resolves through `ProductionMethodDefs`, and throws for an unknown method ID; `terran` results equal an independent scan including patch-added productions.",
+      "met": true
+    },
+    {
+      "criterion": "`selectUsingResource()` matches wares whose productions consume the ware (all-combination), resolves strings through `WareDefs::getByID()`, throws for an unknown ID, reads only raw record accessors, and builds no `WareProduction` object (reflection on the cache field); `energycells` results equal an independent scan and two resources equal the intersection.",
+      "met": true
+    },
+    {
+      "criterion": "`selectLicence()` matches by `getLicenceID()` (any), does not validate the ID and returns an empty result for an unknown licence; `capitalship` returns the 39 wares of an independent scan.",
+      "met": true
+    },
+    {
+      "criterion": "`selectIllegalFor()` resolves through `FactionDefs` (any); each of `boron`, `loanshark`, `pioneers`, `terran` returns exactly the independent scan's wares and the union is the 18 illegal wares.",
+      "met": true
+    },
+    {
+      "criterion": "`selectTransportType()` is validated against `WareTransportTypes::idExists()` and throws `WareException` for an unknown ID; `solid` returns exactly 8 wares; combined with `selectGroup()` the filters act as AND.",
+      "met": true
+    },
+    {
+      "criterion": "Every new method's PHPDoc states its any/all rule (single-valued attributes any; capability filters all).",
+      "met": true
+    },
+    {
+      "criterion": "The finder tests listed here (`test_selectUsingResource`, `test_selectProducedBy`, `test_selectLicence`, `test_selectIllegalFor`, `test_selectTransportType`) pass.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:31:59Z",
+      "completed_at": "2026-11-22T23:36:11Z",
+      "duration_ms": 252000,
+      "summary": [
+        "Added WareFinder::selectProducedBy(), selectUsingResource(), selectLicence(), selectIllegalFor() and selectTransportType() with documented any/all rules, plus WareException (ERROR_UNKNOWN_TRANSPORT_TYPE 145001). Tests compare every filter with independent RawWareScanner scans and verify that the resource filter builds no WareProduction objects."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/X4/Database/Wares/WareFinder.php",
+          "src/X4/Database/Wares/WareException.php",
+          "tests/X4Tests/Suites/Database/Wares/WareFinderTests.php"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:36:11Z",
+          "note": "### Implementation Summary\nFive filters added to WareFinder; isMatch() extended. Class docblock documents the combination rules.\n\n### Verification Summary\n- Tests run: WareFinderTests, full phpunit (memory_limit 2G)\n- Static analysis run: phpstan (findings in the test file come from the finder getAll() typing, pre-existing pattern)\n- Result: PASS\n\n### Code Insights\n#### Implementation Decisions\n- [MEDIUM] (decision) src/X4/Database/Wares/WareFinder.php: unknown method/ware/faction IDs are resolved via getByID() and surface the standard RecordNotExistsException instead of a new WareException code; only the transport type has its own exception, as the WP specifies.\n- [LOW] (decision) tests: the resource filter test resets the productionObjects cache by reflection first, since the singleton may be hydrated by other tests.\n\n#### Follow-Up Items\n- [LOW] (improvement) src/X4/Database/Core/Finder/BaseFinder.php: getAll() is typed against the generic item interface, so phpstan cannot see WareDef/ShipDef in finder results; a generic @return annotation per finder would help.\n- [LOW] (improvement) src/X4/Database/Wares/WareFinder.php: selectProducedBy/selectUsingResource scan all wares per call; add an index on WareDefs only if a repeated-lookup consumer appears."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:38:49Z",
+      "completed_at": "2026-11-22T23:39:14Z",
+      "duration_ms": 25000,
+      "summary": [
+        "WareFinderTests: 9 tests, 3105 assertions, all pass; the earlier full suite run (941 tests) passed with no failures. Tests cover each filter against independent raw scans, the unknown-ID exceptions, the reflection check that no WareProduction objects are built, the 39 capitalship, 18 illegal union and 8 solid counts, and the AND combination with selectGroup. Each new method's PHPDoc states its any/all rule. phpstan reports no findings in WareFinder or WareException."
+      ],
+      "metrics": {
+        "tests_passed": 9,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:39:14Z",
+          "note": "No test for unknown-licence returning an empty result was observed beyond the documented behaviour; and the selectTransportType WareException path should be confirmed to assert the ERROR_UNKNOWN_TRANSPORT_TYPE code, not only the class.",
+          "loc": "tests/X4Tests/Suites/Database/Wares/WareFinderTests.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:39:53Z",
+      "completed_at": "2026-11-22T23:40:00Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Reviewed WareFinder and WareException. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. The any/all rules are consistent and documented on every method. Validation is split sensibly: strings resolve through the collections, and transport type throws a coded WareException. The test does assert the error code, which closes QA's edge-case note. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-22T23:40:00Z",
+          "note": "[documentation-forward] Document in database-game-data-api.md that unknown production method, ware and faction IDs throw the collection's RecordNotExistsException while only an unknown transport type throws WareException (ERROR_UNKNOWN_TRANSPORT_TYPE 145001); also add WareException to the exception lists in api/README.md and tech-stack.md."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:40:00Z",
+          "note": "Non-blocking: selectProducedBy/selectUsingResource scan all wares per call; add an index on WareDefs only when a repeated-lookup consumer appears (already noted by the Developer)."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:40:37Z",
+      "completed_at": "2026-11-22T23:40:44Z",
+      "duration_ms": 7000,
+      "summary": [
+        "WIP version stays v1.5.0 (minor, new backward-compatible filters). Added Finders and WareException bullets to the existing WIP changelog entry. No manifest version field, no migration guide needed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:40:44Z",
+          "note": "Existing v1.5.0 WIP entry reused; no version field in composer.json; no context.yaml."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:40:44Z",
+          "note": "Changelog-curator sub-agent unavailable (Task tool missing); changelog edited directly. Documentation should cover the RecordNotExistsException vs WareException split."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-22T23:41:33Z",
+      "completed_at": "2026-11-22T23:42:00Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Documented the five new WareFinder filters in database-game-data-api.md with the any/all combination rules and the validation behaviour. Added a WareException section there and the exception to the tech-stack.md hierarchy. Extended the handbook usage.md \"Finding Wares\" section with the new filters and an example. Addressed the reviewer's documentation-forward item: the RecordNotExistsException (unknown method, ware, faction) versus WareException (unknown transport type, code 145001) split is stated in both the API reference and the handbook. api/README.md has no exception list beyond the root, so it was left unchanged (recorded as an observation). The changelog already had the Finders and WareException bullets."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/api/database-game-data-api.md",
+          "docs/agents/project-manifest/tech-stack.md",
+          "docs/handbook/usage.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-22T23:42:00Z",
+          "note": "api/README.md has no exception list for domain exceptions; WareException was added to tech-stack.md and database-game-data-api.md instead.",
+          "loc": "docs/agents/project-manifest/api/README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-22T23:42:00Z",
+  "last_updated": "2026-11-22T23:42:00Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-22T23:36:11Z",
+      "notes": [
+        "Unknown production method, ware and faction IDs throw the collection's RecordNotExistsException (resolution goes through the collections); only the transport type throws WareException. After a full phpunit run, run any composer extract-* command to normalise data line endings."
+      ]
+    }
+  ]
+}

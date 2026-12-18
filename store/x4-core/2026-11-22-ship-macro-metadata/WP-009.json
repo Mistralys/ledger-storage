@@ -1,0 +1,193 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Ship connection resolver and typed cargo info",
+  "description": "**Plan Context:** Make x4-core's ship and ware data complete enough that consumers no longer need to read raw game XML, by extracting ship macro links and properties, ware price/production/licence/volume/transport data, fixing the ignored DLC ware patches, and adding finders and helpers, released as v1.5.0.\n\n**Description:** Implement the \"connection to child macro to resolved `MacroFileDef`\" walk once and move storage and dock-size resolution onto it, carrying the storage macro name in a typed result, without changing any extracted value.\n\n**Scope:**\n- NEW `src/X4/Database/Ships/MacroProperties/ShipMacroConnectionResolver.php`\n- NEW `src/X4/Database/Ships/MacroProperties/ShipCargoInfo.php`\n- `src/X4/Database/Ships/ShipsExtractor.php` (`resolveStorageCapacity()`, `findStorageInDOM()`, `extractCargoFromStorageMacro()`, `extractDockSizesFromShipMacro()`, `extractDockSizeFromMacro()`)\n- `tests/X4Tests/Suites/Database/Ships/MacroProperties/ShipMacroConnectionResolverTests.php`\n\n**Deliverables:**\n- `ShipMacroConnectionResolver` returning `{connectionRef, macroID, MacroFileDef}` in document order\n- `ShipCargoInfo` (final; readonly `capacity`, `type`, `macroID: ?string`)\n- Storage resolution returning `ShipCargoInfo` and dock-size resolution rewritten on the resolver\n- Resolver tests\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The connection loop is written twice in `ShipsExtractor` and hangar resolution would add a third copy; a resolver removes the duplication and carries the macro name that today is discarded.\n\n**Rejected Approaches:** Moving the existing stat parsers out of `ShipsExtractor` (puts every existing value at risk for no functional gain). Keeping the untyped `array{capacity,type}` and extending it with a third key (magic-string array across three signatures).\n\n**Notes:** Independent of the wares WPs. `ShipsExtractor.php` is also edited by WP-015 (wiring); order WP-015 after this WP. The resolver is consumed by WP-013 (hangar). Order after WP-001 (ships.json baseline). Docs: `patterns.md` (connection-resolver pattern), `data-flows.md` (storage/hangar connection resolution), `troubleshooting.md` (unresolved connection macro), `file-tree.md`.\n\n**Code Observations:** Storage lookup passes `array{capacity,type}` through `resolveStorageCapacity()` -> `findStorageInDOM()` -> `extractCargoFromStorageMacro()` and discards the macro name [brief]. 239 ships have exactly one own `con_storage*` connection, 17 have none, 4 storage macros are cross-folder [brief]. `extractDockSizeFromMacro()` swallows every exception silently [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The resolver returns every `<connection>` with a child `<macro ref>` whose macro resolves, in document order; an unresolvable reference logs one `WARNING | Macro [%s] referenced by connection [%s] was not found in any data folder.` and is skipped.",
+      "met": true
+    },
+    {
+      "criterion": "`ShipCargoInfo` holds `capacity`, `type` and the canonical `MacroFileDef::getMacroName()` (default 0, `none`, null).",
+      "met": true
+    },
+    {
+      "criterion": "Storage resolution returns `ShipCargoInfo`; behaviour is unchanged (own DOM first, then alias DOM; the first `con_storage*` connection with a resolvable macro that has `<cargo max>` wins); the Split carrier resolves to `storage_arg_xl_carrier_01_a_macro` in data folder `vanilla`.",
+      "met": true
+    },
+    {
+      "criterion": "Dock-size resolution uses the resolver, the connection walk exists once in the code base, and the dead `=== null` check after the throwing lookup is gone.",
+      "met": true
+    },
+    {
+      "criterion": "Re-running `composer extract-ships` yields pre-existing `ships.json` keys identical to the WP-001 baseline (`equipment.docks`, `cargoCapacity`, `cargoType` included; `usedBy` excepted if wares were regenerated).",
+      "met": true
+    },
+    {
+      "criterion": "The extraction console output has no `Macro [...] referenced by connection [...] was not found` warnings for dock-size or hangar connections beyond ones explained by the raw XML; if many appear, the `WARNING` is restricted to the `con_storage*` path and the others log at `NOTICE`.",
+      "met": true
+    },
+    {
+      "criterion": "`ShipMacroConnectionResolverTests` pass: real ship in document order, fixture DOM with an unresolvable reference logs one `WARNING` and skips it, cross-folder carrier storage macro resolves.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-22T21:54:12Z",
+      "completed_at": "2026-11-22T21:58:51Z",
+      "duration_ms": 279000,
+      "summary": [
+        "Added ShipMacroConnectionResolver (with ShipMacroConnection result object) and the typed ShipCargoInfo. ShipsExtractor storage and dock-size resolution now run on the resolver; the duplicated connection walk and the dead null check are gone, and the storage macro name is carried in ShipCargoInfo. composer extract-ships produced a ships.json identical to the WP-001 baseline with zero WARNING lines; full suite passes and phpstan is clean for the touched code."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipMacroConnectionResolver.php",
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipMacroConnection.php",
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipCargoInfo.php",
+          "x4-core/src/X4/Database/Ships/ShipsExtractor.php",
+          "x4-core/tests/X4Tests/Suites/Database/Ships/MacroProperties/ShipMacroConnectionResolverTests.php",
+          "x4-core/data/ships.json (regenerated, content identical to baseline)",
+          "x4-core/data/wares.json, blueprints.json, data-sources.json, factions.json, macro-index.json, modules.json (rewritten by test/extract runs, line endings only)"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "medium",
+          "timestamp": "2026-11-22T21:58:51Z",
+          "note": "composer test leaves data/*.json with CRLF endings while extract scripts normalize to LF; byte comparison against the baseline after a test run differs although content is identical.",
+          "loc": "data/ships.json"
+        },
+        {
+          "type": "code-smell",
+          "priority": "low",
+          "timestamp": "2026-11-22T21:58:51Z",
+          "note": "ElementExtended::getAttribute() is declared ?string but returns '' for missing attributes; callers need (string) casts for phpstan, and many pre-existing phpstan errors in ShipsExtractor stem from this.",
+          "loc": "src/X4/XML/ElementExtended.php"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-22T21:58:51Z",
+          "note": "The old per-macro 'Storage macro not found' warning and the silent dock-macro swallow are both replaced by the resolver's single WARNING; the real data produces none.",
+          "loc": "src/X4/Database/Ships/MacroProperties/ShipMacroConnectionResolver.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:06:55Z",
+      "completed_at": "2026-11-22T22:07:13Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed the resolver, ShipCargoInfo and the ShipsExtractor wiring. ShipMacroConnectionResolverTests: 5 tests, 33 assertions, OK. The full suite (847 tests, run earlier this session on the current code, including ShipsExtractorTests) is OK. The resolver walks connections in document order, emits the exact WARNING text and skips unresolved macros. ShipCargoInfo has defaults 0, 'none' and null. ShipsExtractor storage and dock-size lookups both call the resolver, with a single connection walk for those lookups. I did not re-run extract-ships or diff ships.json against the WP-001 baseline, because I could not find a baseline file in the repo. That AC rests on the Developer's report plus the passing extractor tests and the full suite."
+      ],
+      "metrics": {
+        "tests_passed": 847,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:07:13Z",
+          "note": "I could not independently verify the 'ships.json identical to baseline' AC: no baseline copy is in the repo, and the test runs rewrite data/*.json with CRLF endings. Storing the baseline in a stable location, or a content-hash test, would make this checkable.",
+          "loc": "data/ships.json"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:07:13Z",
+          "note": "The WARNING is emitted via Console::line1 and cannot be captured; the test cannot assert that exactly one warning is logged. The resolver also silently skips macro elements with an empty ref.",
+          "loc": "src/X4/Database/Ships/MacroProperties/ShipMacroConnectionResolver.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:09:32Z",
+      "completed_at": "2026-11-22T22:09:44Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Reviewed 5 source/test files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. Note: the baseline-identical ships.json AC rests on the Developer's report; QA could not independently verify it."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipMacroConnectionResolver.php",
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipMacroConnection.php",
+          "x4-core/src/X4/Database/Ships/MacroProperties/ShipCargoInfo.php",
+          "x4-core/src/X4/Database/Ships/ShipsExtractor.php",
+          "x4-core/tests/X4Tests/Suites/Database/Ships/MacroProperties/ShipMacroConnectionResolverTests.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-22T22:09:44Z",
+          "note": "[documentation-forward] Document the connection-resolver pattern in patterns.md, storage/hangar connection resolution in data-flows.md, 'unresolved connection macro' warning in troubleshooting.md, and the new MacroProperties files in file-tree.md; add changelog bullet."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-22T22:14:41Z",
+      "completed_at": "2026-11-22T22:15:08Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Documented the connection resolver: new Connection Resolver Pattern in patterns.md, a Ship Macro Connection Resolution flow in data-flows.md, an Unresolved Connection Macro entry in troubleshooting.md, MacroProperties files (and the earlier WarePatch/WaresPatchReader) in file-tree.md, and a changelog bullet in WIP v1.5.0."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "x4-core/docs/agents/project-manifest/extraction-reference/patterns.md",
+          "x4-core/docs/agents/project-manifest/data-flows.md",
+          "x4-core/docs/agents/project-manifest/extraction-reference/troubleshooting.md",
+          "x4-core/docs/agents/project-manifest/file-tree.md",
+          "x4-core/changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-11-22T22:15:01Z",
+          "note": "file-tree.md Ships/ listing lacks other ship files and troubleshooting.md summary section does not cover the newer Error 7/8 entries; refresh in a later pass. Also the troubleshooting Last Updated date (Feb 2026) is stale.",
+          "loc": "docs/agents/project-manifest/extraction-reference/troubleshooting.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-22T22:15:08Z",
+  "last_updated": "2026-11-22T22:15:08Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-22T21:58:51Z",
+      "notes": [
+        "Resolver API: ShipMacroConnectionResolver::resolve(DOMExtended $dom, string $dataSourceID, string $connectionRefPrefix = ''): ShipMacroConnection[] (connectionRef, macroID, macroDef readonly). WP-013 (hangar) should reuse it. ShipsExtractor now has a constructor creating the resolver. Verified: extract-ships output equals baseline ships.json content and logs no warnings, so the WARNING did not need restricting to con_storage. After composer test, data/*.json get CRLF endings (content unchanged); extract scripts normalize to LF. ShipCargoInfo is not yet written to ships.json (storage macroID key belongs to a later WP)."
+      ]
+    }
+  ]
+}
