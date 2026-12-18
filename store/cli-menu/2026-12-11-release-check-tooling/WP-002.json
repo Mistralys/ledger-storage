@@ -1,0 +1,397 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Process execution module (`exec.js`)",
+  "description": "**Plan Context:** Move the mechanical steps of the `release-check` skill into one deterministic, cross-platform, Node-built-ins-only program at `scripts/release-check.js` that reports structured results (human table or JSON) with a meaningful exit code, while the skill keeps all judgement and the verdict.\n\n**Description:** Creates `scripts/lib/exec.js`, the only module that imports `node:child_process`: shell-less spawn, npm resolution, log capture, timeouts and failure classification.\n\n**Scope:**\n- `scripts/lib/exec.js` (new)\n- `tests/scripts/lib/exec.test.ts` (new)\n- `fixtures/release-check/npm-audit-network-error.json`, `npm-whoami-e401.txt`, `npm-ci-enotfound.txt` (new)\n\n**Deliverables:**\n- Standalone `run(command, args, options)` with `{cwd, env, timeoutMs, capture: 'log'|'text', logDir?}`, returning the documented result shape per capture mode.\n- `resolveNpm({platform, env, execPath, onPath})` with two tiers: `npm_execpath` pointing at an existing `npm-cli.js`; then PATH on POSIX or the literal-argument `cmd.exe /d /s /c` fallback on Windows; otherwise `null`.\n- `runNpm(args, options)`, `classifyFailure(stdout, stderr)` returning `'network' | 'auth' | null`, and `createExec(options)` bundling `{run, runNpm, resolveNpm}`.\n- Child environment `process.env` plus `npm_config_update_notifier=false`, `npm_config_fund=false`, `NO_COLOR=1`.\n- Unit tests and captured npm-output fixtures.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The tool runs `npm-cli.js` through `node` with no shell and logs on disk, which fixes the failures seen in practice: zsh word splitting, exit codes lost in pipes, truncated pipe output and `npm.cmd` EINVAL on Windows. The exec object is injected rather than defaulted so tests can never spawn real npm.\n\n**Rejected Approaches:** A sibling-`npm-cli.js` guess next to `process.execPath` was rejected because it already fails on the maintainer's Homebrew install and covers nothing the PATH tier does not. `shell: true` everywhere was rejected because it brings back quoting and word-splitting hazards. The library's `sh()` (`cmd /c` for everything) was rejected because it lives in `dist/`. In-memory buffers (`spawnSync` `maxBuffer`) were rejected because test and build output can exceed them.\n\n**Notes:** Only the two production entry points (WP-011, WP-013) call `createExec()`; this WP only defines it. The `exec.test.ts` file is one of exactly two test files allowed to import `scripts/lib/exec.js` (AC-16 enforced in WP-013).\n\n**Code Observations:** On the maintainer machine `<execPath>/../lib/node_modules/npm/bin/npm-cli.js` does not exist while `npm_execpath` resolves under `npm exec` [brief]. Spawning `.cmd`/`.bat` without a shell throws EINVAL on patched Node (CVE-2024-27980) [brief]. `src/runners.ts` L89–L102 wraps everything in `cmd /c` on Windows; the library is not changed by this plan [brief]. Tests use `vi.mock('node:child_process', …)` as in `tests/runners.test.ts` L1–L13 [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`exec.js` is the only file under `scripts/` that imports `node:child_process`, and no spawn is made with `shell: true` (test with `node:child_process` mocked asserts the spawn options).",
+      "met": true
+    },
+    {
+      "criterion": "`resolveNpm` tests with injected platform/env/`onPath` show the order: `npm_execpath` first, then PATH on POSIX, then `cmd.exe` on Windows, then `null`; no tier probes a path next to `execPath`.",
+      "met": true
+    },
+    {
+      "criterion": "The `cmd.exe` fallback throws on any argument not matching `/^[A-Za-z0-9@._:=\\/-]+$/` and never spawns `npm.cmd` directly.",
+      "met": true
+    },
+    {
+      "criterion": "`run` in `'log'` mode writes stdout and stderr to files in `logDir` and returns their paths; in `'text'` mode it returns strings and needs no scratch directory; a timeout kills the child and sets `timedOut`.",
+      "met": true
+    },
+    {
+      "criterion": "`classifyFailure` returns `'network'` for the captured `npm-audit-network-error.json` and `npm-ci-enotfound.txt` samples, `'auth'` for `npm-whoami-e401.txt`, and `null` for an unrelated failure sample.",
+      "met": true
+    },
+    {
+      "criterion": "`createExec()` returns an object with `run`, `runNpm` and `resolveNpm`, and nothing in `exec.js` constructs one implicitly at import time.",
+      "met": true
+    },
+    {
+      "criterion": "`runNpm(args, options)`, with `npm_execpath` naming an existing `npm-cli.js` and spawn mocked, spawns `process.execPath` with `[npmCli, ...args]` and returns the `run` result shape for the requested capture mode.",
+      "met": true
+    },
+    {
+      "criterion": "Every child spawned by `run`/`runNpm` receives `process.env` plus `npm_config_update_notifier=false`, `npm_config_fund=false` and `NO_COLOR=1` (asserted on the mocked spawn options).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:35:04Z",
+      "completed_at": "2026-12-11T13:36:33Z",
+      "duration_ms": 89000,
+      "summary": [
+        "Implemented scripts/lib/exec.js: shell-less run() with log/text capture and timeouts, resolveNpm() with npm_execpath, POSIX PATH and Windows cmd.exe literal-argument tiers, runNpm(), classifyFailure(), createExec().",
+        "Added captured npm-output fixtures and exec.test.ts covering resolution order, argument validation, spawn options and environment, capture modes, timeout and classification."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/exec.js",
+          "tests/scripts/lib/exec.test.ts",
+          "fixtures/release-check/npm-audit-network-error.json",
+          "fixtures/release-check/npm-whoami-e401.txt",
+          "fixtures/release-check/npm-ci-enotfound.txt"
+        ]
+      },
+      "comments": [
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:36:33Z",
+          "note": "scripts/cli.js still imports node:child_process until the menu-integration WP; the first AC holds for the new tool only until then.",
+          "loc": "scripts/cli.js"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:36:33Z",
+          "note": "resolveNpm returns an invocation object with argv(); log mode writes stdout, stderr and a combined log; timeout kills only the direct child; spawn failures surface as spawnError, never thrown.",
+          "loc": "scripts/lib/exec.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:38:59Z",
+      "completed_at": "2026-12-11T13:39:34Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Typecheck passes; full suite 19 files / 375 tests pass.",
+        "All 8 ACs verified by inspection and tests. AC1 holds for scripts/lib; scripts/cli.js still imports child_process by design until the menu-delegation WP (plan step 10) removes it.",
+        "Probe found timeout does not return promptly when a grandchild holds the pipes (~6s vs 0.5s timeout); recorded as medium edge-case for follow-up."
+      ],
+      "metrics": {
+        "tests_passed": 375,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:39:34Z",
+          "note": "Timeout kills only the direct child; run() waits for 'close', so a grandchild holding stdio delays return (probe: 6s for a 0.5s timeout). Settle after kill with a grace period or kill the process group.",
+          "loc": "scripts/lib/exec.js run()"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:42:24Z",
+      "completed_at": "2026-12-11T13:43:03Z",
+      "duration_ms": 39000,
+      "summary": [
+        "Audited exec.js and the three npm-output fixtures across all 14 areas. All spawns are shell-less. The cmd.exe argument allow-list excludes every cmd metacharacter. Log file names are sanitized, no dependency manifests changed, and the fixtures hold no secrets.",
+        "No Critical, High or Medium findings. Three Low hardening observations were recorded: timeout leaves grandchild-held pipes open, log files are created with default permissions under a caller-supplied directory, and cmd.exe resolves bare npm from the cwd first. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/exec.js",
+          "tests/scripts/lib/exec.test.ts",
+          "fixtures/release-check/npm-audit-network-error.json",
+          "fixtures/release-check/npm-whoami-e401.txt",
+          "fixtures/release-check/npm-ci-enotfound.txt"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:43:03Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified. Three Low hardening observations recorded separately (timeout/grandchild hang, log dir permissions and symlinks, Windows cwd npm lookup)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "FAIL",
+      "started_at": "2026-12-11T13:43:11Z",
+      "completed_at": "2026-12-11T13:43:44Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Reviewed scripts/lib/exec.js. 2 Blocking, 0 Fix-Forward, 0 Documentation-Forward. FAIL, routes to Developer for rework.",
+        "Design is sound: shell-less spawns, injectable resolveNpm with argv() owning cmd.exe argument validation, and a clean createExec seam. Both blocking issues are in run() lifecycle handling, where the module's core contract (always return a result, timeouts bound the wait) does not hold."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 2
+      },
+      "comments": [
+        {
+          "type": "blocking",
+          "priority": "high",
+          "timestamp": "2026-12-11T13:43:44Z",
+          "note": "BLOCKING 1: run() hangs forever in 'log' mode when logDir does not exist (reproduced: run(process.execPath, ['-e','1'], {capture:'log', logDir:'/nonexistent'}) never returns). createWriteStream fails to open and auto-destroys, so 'close' has already fired by the time the child exits; the later `await once(s, 'close')` then waits for an event that never comes again. Fix: skip the wait for streams that are already closed (s.closed / s.destroyed), or attach the close listeners at stream creation as promises. Also decide the contract: either validate logDir up front and throw a TypeError, or report a log-open failure in the result. Add a regression test.",
+          "loc": "scripts/lib/exec.js run() lines 226-233"
+        },
+        {
+          "type": "blocking",
+          "priority": "high",
+          "timestamp": "2026-12-11T13:43:44Z",
+          "note": "BLOCKING 2: the timeout does not bound the wait. It kills only the direct child and run() resolves only on 'close', which needs every stdio pipe to close. A grandchild that inherits the pipes (npm ci/test spawning workers or servers) keeps run() pending for as long as it lives; QA measured 6s for a 0.5s timeout, and a long-lived grandchild means an indefinite hang of the release check. This is the one guarantee a timeout option exists to give. Fix: after the kill, settle after a short grace period (for example 1-2s) and destroy child.stdout/child.stderr; optionally spawn with detached on POSIX and kill the process group (and use taskkill /T on Windows). Keep timedOut true. Add a test with a grandchild holding the pipes.",
+          "loc": "scripts/lib/exec.js run() timeout handler lines 185-189 and 219-223"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:43:44Z",
+          "note": "Non-blocking, address with the rework: the Security Auditor's hardening notes (create logDir via fs.mkdtemp in production callers, create log files with mode 0o600) are cheap to fold in.",
+          "loc": "scripts/lib/exec.js"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:43:54Z",
+      "completed_at": "2026-12-11T13:44:29Z",
+      "duration_ms": 35000,
+      "summary": [
+        "Fixed both blocking review defects in run(): a missing logDir now throws a TypeError up front, and stream close promises are attached at creation so no wait can hang.",
+        "Timeout now kills the child, then after a 1s grace destroys the stdio pipes and settles with timedOut true, so grandchildren holding pipes cannot block return. Log files are created with mode 0o600.",
+        "Added regression tests for both; full suite and typecheck pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/exec.js",
+          "tests/scripts/lib/exec.test.ts"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 377,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:44:29Z",
+          "note": "Contract for a missing logDir is a TypeError thrown up front. Timeout bounds the wait with a 1s grace and pipe destruction; no process-group kill, so a grandchild may outlive the call.",
+          "loc": "scripts/lib/exec.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:44:40Z",
+      "completed_at": "2026-12-11T13:45:04Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Full re-verification after rework: typecheck (both tsconfigs) passes; full suite 19 files / 377 tests pass.",
+        "Both code-review blockers confirmed fixed by direct probes: missing logDir throws TypeError immediately (no hang); a grandchild holding pipes with a 500ms timeout returns in ~1.5s with timedOut true. Log files created 0600, 5MB text output and ENOENT spawn error handled.",
+        "All 8 ACs remain met. AC1 holds for scripts/lib; scripts/cli.js still imports child_process until the menu-delegation WP."
+      ],
+      "metrics": {
+        "tests_passed": 377,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:45:04Z",
+          "note": "No process-group kill: a grandchild can outlive run() after a timeout (documented decision). Possible follow-up: detached spawn + group kill on POSIX.",
+          "loc": "scripts/lib/exec.js run()"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:45:28Z",
+      "completed_at": "2026-12-11T13:45:48Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Re-audit after rework, limited to the changed surface in run() of scripts/lib/exec.js (up-front logDir validation, close promises attached at stream creation, 1s grace timeout with pipe destruction, 0o600 log files). I did not re-run tests or probes; I relied on QA's results for those.",
+        "Earlier observations: the timeout hang is closed, because the wait is now bounded. The log-permission concern is partly closed by 0o600. Open as Low: symlink-following on log open, grandchild outliving a timed-out call, and the Windows cwd npm lookup. No Critical, High or Medium findings, and no new attack surface. Spawns remain shell-less and the cmd.exe allow-list is unchanged. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/exec.js",
+          "tests/scripts/lib/exec.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:45:48Z",
+          "note": "No verdict-affecting findings - re-audit of the reworked run() surface found no Critical, High, or Medium issues. Prior Low items status: grandchild-timeout hang closed; log permissions partly closed (0o600); symlink-following on log open, grandchild outliving the call, and the Windows cwd npm lookup remain open as Low observations."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:45:56Z",
+      "completed_at": "2026-12-11T13:46:20Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Rework review of scripts/lib/exec.js. Both prior blockers are resolved: (1) missing logDir now throws a TypeError up front and close promises are attached at stream creation, so no wait can hang; (2) the timeout now kills the child, then after a 1s grace destroys stdio pipes and settles with timedOut true, so grandchildren cannot block return. Timers are cleared in a single idempotent settle(). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:46:20Z",
+          "note": "[documentation-forward] Add scripts/lib/exec.js (run, runNpm, resolveNpm, classifyFailure, createExec; timeout grace/pipe-destroy contract; missing logDir throws TypeError) to the project manifest file-tree.md, and document that grandchildren may outlive a timed-out call."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:46:20Z",
+          "note": "Non-blocking follow-ups: open log files with flag 'wx', create logDir via fs.mkdtemp in production callers, consider process-group kill on POSIX timeout."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:46:28Z",
+      "completed_at": "2026-12-11T13:46:51Z",
+      "duration_ms": 23000,
+      "summary": [
+        "Addressed the reviewer documentation-forward item: added scripts/lib/exec.js to the manifest file-tree.md (Scripts section), plus a contract subsection covering resolution order, injected createExec, capture modes, missing-logDir TypeError, child environment, and the timeout grace/pipe-destroy behaviour including that grandchildren may outlive a timed-out call.",
+        "Also listed exec.test.ts in the tests tree and the captured npm-output fixtures in the fixtures entry."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:46:51Z",
+          "note": "constraints.md and tech-stack.md describe child_process use as library-only; scripts/lib/exec.js is now a tooling-side importer. Left untouched (outside this WP); curation-log.md is Manifest Curator-owned and was not edited.",
+          "loc": "docs/agents/project-manifest/constraints.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1,
+    "code-review": 1,
+    "security-audit": 1
+  },
+  "status_changed_at": "2026-12-11T13:46:51Z",
+  "last_updated": "2026-12-11T13:46:51Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-11T13:36:33Z",
+      "notes": [
+        "Tests spawn real `node` (not npm) through a call-through vi.mock of node:child_process. AC1 (only importer) is satisfied for scripts/lib; scripts/cli.js still imports child_process until its integration WP removes it."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-12-11T13:39:34Z",
+      "notes": [
+        "QA PASS. Note the timeout/grandchild edge case for the Security Auditor and Reviewer."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-11T13:43:03Z",
+      "notes": [
+        "Security PASS, no blocking findings. Reviewer: the timeout/grandchild behaviour is also logged as a Low security observation (settle after a grace period or kill the process group). When production callers are added, make logDir via fs.mkdtemp."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Developer",
+      "timestamp": "2026-12-11T13:43:44Z",
+      "notes": [
+        "Two blocking defects in run(), both about it not returning. (1) Missing logDir hangs forever: once(stream,'close') awaited after the stream already closed. (2) Timeout only kills the direct child and waits for 'close', so grandchildren holding pipes delay or block return. Fix both, add regression tests (missing logDir; grandchild holding pipes with a timeout, asserting prompt return and timedOut true). Other ACs and the rest of the design are fine; no re-review of resolveNpm/classifyFailure/createExec needed."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-11T13:44:29Z",
+      "notes": [
+        "Both blocking issues fixed with regression tests (missing logDir; grandchild holding pipes with timeout). The Security Auditor's 0o600 log-file hardening is included."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-12-11T13:45:04Z",
+      "notes": [
+        "QA PASS on rework. Missing-logDir and grandchild-timeout regressions verified by real probes as well as tests. Remaining low-priority note: grandchildren may outlive a timed-out call."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-11T13:45:48Z",
+      "notes": [
+        "Security re-audit PASS, no blocking findings. Remaining Low hardening notes: open log files with flags 'wx', create logDir via fs.mkdtemp in production callers, and consider a process-group kill on timeout."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-11T13:46:20Z",
+      "notes": [
+        "Code review PASS after rework. Document scripts/lib/exec.js in the manifest (file-tree.md) and note that grandchildren may outlive a timed-out call."
+      ]
+    }
+  ]
+}

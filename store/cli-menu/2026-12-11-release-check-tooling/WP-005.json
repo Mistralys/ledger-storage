@@ -1,0 +1,239 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Run context: constants, mode detection, fetch, scratch directory",
+  "description": "**Plan Context:** Move the mechanical steps of the `release-check` skill into one deterministic, cross-platform, Node-built-ins-only program at `scripts/release-check.js` that reports structured results (human table or JSON) with a meaningful exit code, while the skill keeps all judgement and the verdict.\n\n**Description:** Creates `context.js`, which builds the run context (`ctx.git`, constants, mode, fetch outcome, tool versions, scratch directory).\n\n**Scope:**\n- `scripts/lib/release-check/context.js` (new)\n- `tests/scripts/release-check/context.test.ts` (new)\n\n**Deliverables:**\n- Plain exports `BASE_REF`, `RELEASE_BRANCH`, `FORBIDDEN_PACK_PREFIXES`, `WIP_MARKER`, `TIMEOUTS` (npm ci/test/build 15 min; pack and audit 5 min; git 1 min; fetch 60 s).\n- Context construction: `ctx.git = createGit({run: ctx.exec.run, repo: ctx.repo, timeoutMs: TIMEOUTS.git})`.\n- `detectMode()` (`main` → `release`, non-empty other → `pre-merge`, empty → `null`) with the `--mode` override recording `modeSource: 'flag'`.\n- `fetchBase()` running `git fetch origin` with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and a 60 s timeout, recording `context.fetch = {status: 'ok'|'failed'|'skipped', detail}`.\n- Tool versions (`context.npm = {via, version}`, `context.git.version`), scratch directory creation (`fs.mkdtemp(os.tmpdir()/cli-menu-release-check-)`) and the realpath outside-repository check.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Repo constants are read where the run context is built, so they live in `context.js` as plain exports and reach checks through `ctx`, which avoids a constants module and any configuration file.\n\n**Rejected Approaches:** Test-runner detection (NOT_RUN `unsafe` when `VITEST` is set) was rejected; safety comes from the required injected `exec` and from `--repo` confinement instead.\n\n**Notes:** Depends on WP-004 (`createGit`, helper) and WP-002 (`createExec` shape). Plan constants that are mode-specific (`origin`, `main`) are plain constants, not flags.\n\n**Code Observations:** The plan's detached-HEAD behaviour exists because CI pull-request checkouts are detached [brief, via plan].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Temp-repository tests show `main` → `release`, a feature branch → `pre-merge`, a detached HEAD → `null`, and the `--mode` override wins with `modeSource: 'flag'`.",
+      "met": true
+    },
+    {
+      "criterion": "`fetchBase()` against a reachable local origin records `fetch.status: 'ok'`; against an unreachable origin path records `'failed'`; with `--no-fetch` records `'skipped'`.",
+      "met": true
+    },
+    {
+      "criterion": "A scratch directory that resolves (realpath) inside the repository is rejected as a harness error; the default scratch directory is created under `os.tmpdir()` and kept.",
+      "met": true
+    },
+    {
+      "criterion": "`TIMEOUTS` and `FORBIDDEN_PACK_PREFIXES` (`src/`, `tests/`, `fixtures/`, `scripts/`) are exported with the documented values, asserted by a test.",
+      "met": true
+    },
+    {
+      "criterion": "`ctx.git` is built once per context from the injected `ctx.exec.run`.",
+      "met": true
+    },
+    {
+      "criterion": "A test shows the helper guard: `gitOnlyExec().run('npm', …)` throws, `runNpm` throws and `resolveNpm()` returns `null`.",
+      "met": true
+    },
+    {
+      "criterion": "Tool versions are recorded: against a temp repository `context.git.version` is a non-empty version string, and with a fake `exec` `context.npm` is `{via, version}` carrying the resolution tier and the version the fake returns.",
+      "met": true
+    },
+    {
+      "criterion": "`fetchBase()` runs `git fetch origin` with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and a 60 000 ms timeout (asserted on a recording fake `run`).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:52:11Z",
+      "completed_at": "2026-12-11T13:54:00Z",
+      "duration_ms": 109000,
+      "summary": [
+        "Added scripts/lib/release-check/context.js: constants (BASE_REF, RELEASE_BRANCH, FORBIDDEN_PACK_PREFIXES, WIP_MARKER, TIMEOUTS), detectMode(), fetchBase(), createScratch() with realpath outside-repository check, createContext() and HarnessError.",
+        "Extended GitClient.fetchOrigin() and git() in scripts/lib/git.js to accept per-call env and timeout so fetch settings pass through ctx.git.",
+        "Added tests/scripts/release-check/context.test.ts; full vitest suite and scripts typecheck pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/release-check/context.js",
+          "scripts/lib/git.js",
+          "tests/scripts/release-check/context.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:54:00Z",
+          "note": "fetchOrigin()/git() accept per-call env and timeout so fetch settings go through ctx.git; versions live on ctx.npm and ctx.gitVersion because ctx.git is the client.",
+          "loc": "scripts/lib/git.js"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:54:00Z",
+          "note": "WIP_MARKER re-exports changelog.js WIP_MARKER_TEXT; two names for one constant, consider consolidating.",
+          "loc": "scripts/lib/release-check/context.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:54:07Z",
+      "completed_at": "2026-12-11T13:54:38Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Full vitest suite passes (21 files, 477 tests); npm run typecheck (src and scripts) is clean.",
+        "All 8 ACs verified against context.js and context.test.ts: mode detection, fetch outcomes and env/timeout, scratch checks including symlink, constants, helper guard, tool versions, ctx.git built once.",
+        "Two low-priority edge cases found by probing: scratch dir leaks on a non-git repo, and an empty --scratch resolves to cwd. Neither breaks an AC."
+      ],
+      "metrics": {
+        "tests_passed": 477,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:54:38Z",
+          "note": "Scratch dir leaks when --repo is not a git repository (scratch is created before git checks).",
+          "loc": "scripts/lib/release-check/context.js"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:54:38Z",
+          "note": "Empty-string --scratch resolves to cwd.",
+          "loc": "scripts/lib/release-check/context.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:54:47Z",
+      "completed_at": "2026-12-11T13:55:25Z",
+      "duration_ms": 38000,
+      "summary": [
+        "Audited context.js and git.js across all 14 areas. No Critical, High or Medium findings. Security sign-off: PASS.",
+        "Audited: argument-array process spawning with no shell, the git subcommand allowlist and forbidden options, ref and path validation, fixed env keys that callers cannot override, mkdtemp scratch (0700) with a realpath outside-repository check, mode validation, and fetch timeout and env handling.",
+        "Four Low/Info observations recorded: credential redaction in fetch.detail, empty --scratch, hostile .git/config on untrusted checkouts, and positive controls to preserve. The package has zero production dependencies and this WP changes no manifest, so A06 had nothing to audit."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/release-check/context.js",
+          "scripts/lib/git.js",
+          "tests/scripts/release-check/context.test.ts"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:55:25Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:55:32Z",
+      "completed_at": "2026-12-11T13:55:52Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed context.js and the git.js env/timeout extension. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS.",
+        "Design is sound: injected exec is required, constants are plain frozen exports, fixed git env keys cannot be overridden by callers, scratch confinement uses a realpath check that also handles not-yet-created paths.",
+        "Low items (scratch leak on non-git repo, empty --scratch, URL userinfo in fetch.detail, duplicate WIP_MARKER name) are non-blocking and recorded as observations."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_failed": 0,
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:55:52Z",
+          "note": "[documentation-forward] api-surface.md and file-tree.md do not yet list scripts/lib/release-check/context.js exports (BASE_REF, RELEASE_BRANCH, FORBIDDEN_PACK_PREFIXES, WIP_MARKER, TIMEOUTS, SCRATCH_PREFIX, MODES, HarnessError, detectMode, fetchBase, createScratch, createContext) or the new per-call env/timeoutMs options on GitClient.fetchOrigin()."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:55:52Z",
+          "note": "[documentation-forward] Document that the git version is exposed as ctx.gitVersion (not ctx.git.version) and that the report builder maps it to context.git.version in JSON."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:56:00Z",
+      "completed_at": "2026-12-11T13:56:27Z",
+      "duration_ms": 27000,
+      "summary": [
+        "Updated file-tree.md: listed context.js and context.test.ts, added a context.js contract section (constants, createContext, mode, fetch, tool versions, scratch), and documented the per-call env/timeoutMs options of GitClient.",
+        "Both reviewer documentation-forward items addressed: context.js exports and fetchOrigin options are documented, and ctx.gitVersion (mapped to context.git.version in JSON) is called out.",
+        "api-surface.md left unchanged: it covers only the public package API, and the release-check scripts are internal tooling documented in the manifest file tree."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:56:27Z",
+          "note": "api-surface.md has no pointer to the internal release-check tooling contracts, which live only in file-tree.md.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-11T13:56:27Z",
+  "last_updated": "2026-12-11T13:56:27Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-11T13:54:00Z",
+      "notes": [
+        "Git version is exposed as ctx.gitVersion (string), not ctx.git.version, since ctx.git is the GitClient; the report builder maps it to context.git.version in JSON. createContext() runs fetchBase() itself; pass noFetch to skip. Manifest docs (file-tree/api-surface) not touched by this WP."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-12-11T13:54:38Z",
+      "notes": [
+        "Git version is ctx.gitVersion, not ctx.git.version (ctx.git is the client); AC is satisfied via the version recorded on the context. Low-priority edge cases are recorded as QA observations (scratch leak on non-git repo; empty --scratch)."
+      ]
+    },
+    {
+      "from_agent": "Security Auditor",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-11T13:55:25Z",
+      "notes": [
+        "Security PASS, no blocking findings. Low observations for the Reviewer or a later WP: redact URL userinfo in fetch.detail, and reject an empty --scratch."
+      ]
+    }
+  ]
+}

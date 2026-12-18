@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Read-only git client and temp-repository test helper",
+  "description": "**Plan Context:** Move the mechanical steps of the `release-check` skill into one deterministic, cross-platform, Node-built-ins-only program at `scripts/release-check.js` that reports structured results (human table or JSON) with a meaningful exit code, while the skill keeps all judgement and the verdict.\n\n**Description:** Creates `scripts/lib/git.js` (allowlisted read-only `GitClient` factory spawning through an injected `run`) and the shared test helper that builds temp git repositories and the git-only `exec`.\n\n**Scope:**\n- `scripts/lib/git.js` (new)\n- `tests/scripts/lib/git.test.ts` (new)\n- `tests/scripts/helpers/temp-git-repo.ts` (new)\n\n**Deliverables:**\n- `createGit({run, repo, timeoutMs})` and `assertRef(ref)`; the low-level `git(args, options)` with the subcommand allowlist (`branch --show-current`, `fetch origin`, `rev-parse`, `rev-list`, `merge-tree`, `diff`, `show`, `status`, `ls-files`, `tag --list`, `log`, `version`), `GIT_OPTIONAL_LOCKS=0`, `assertRef()` on every ref, literal `--` before paths, and `capture: 'text'`.\n- Methods `currentBranch()`, `fetchOrigin()`, `revParse(ref)`, `aheadBehind(base)`, `mergeTreeConflicts(base)`, `changedFiles(base)`, `showFile(ref, path)`, `tags({merged})`, `logSince(tag)`, `readWorkingTreeStatus()`, `trackedFiles(path)`, `version()`.\n- A JSDoc `@typedef` for `GitClient`.\n- `temp-git-repo.ts` helper: temp repo creation (`git init -b main`, `-c user.name/-c user.email/-c core.autocrlf=false`, bare origin plus clone), `afterEach` cleanup, `runCli(repo, args)` and `gitOnlyExec()`.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A factory fed with the injected `exec.run` keeps one spawn point and one injection seam, so a fake `exec` can intercept git as well. Centralising ref validation and the literal `--` follows the stored git-wrapper insight.\n\n**Rejected Approaches:** Having `git.js` import the standalone `run` from `exec.js` was rejected because a direct import bypasses the injected `exec`. Having `git.js` import `node:child_process` itself was rejected because the \"one spawn point\" scan would then need an exception. Module-level helpers taking `(exec, repo)` on every call were rejected because they repeat the same two arguments through a dozen helpers.\n\n**Notes:** `gitOnlyExec()` imports the standalone `run` from `scripts/lib/exec.js` (WP-002), so this WP builds on WP-002. `runCli` targets `scripts/release-check.js`, which is created by WP-011; the helper only spawns it and does not need it to exist to be written. The helper is created here because the first git-dependent tests (WP-005 onward) all consume it.\n\n**Code Observations:** `tests/scripts/` does not exist yet; `fixtures/` holds only `changelogs/` and `manifests/` [brief]. Git on the maintainer machine is 2.56.1 [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`git.js` imports neither `node:child_process` nor `exec.js`, and every git process is spawned through the injected `run`.",
+      "met": true
+    },
+    {
+      "criterion": "With a recording fake `run`, the allowlist accepts the read commands and rejects `commit`, `push`, `add`, `stash`, `checkout`, `reset`, `merge`, `tag v9.9.9` and `branch -D x` by throwing before `run` is called.",
+      "met": true
+    },
+    {
+      "criterion": "`assertRef` rejects a leading `-`, whitespace and control characters; every path argument is preceded by a literal `--`; every call passes `cwd: repo`, `capture: 'text'` and `GIT_OPTIONAL_LOCKS=0`.",
+      "met": true
+    },
+    {
+      "criterion": "A non-zero git exit from the fake becomes a structured error, never empty output; `readWorkingTreeStatus()` parses `-z` porcelain output into `{status, path}` entries (including a rename/untracked sample).",
+      "met": true
+    },
+    {
+      "criterion": "`gitOnlyExec()` forwards `'git'` to the real standalone `run`, throws for any other command, its `runNpm` throws and its `resolveNpm` returns `null`; a test demonstrates each.",
+      "met": true
+    },
+    {
+      "criterion": "`runCli(repo, args)` always appends `--repo <repo>` and throws when `repo` is not under `os.tmpdir()`; a test demonstrates the refusal.",
+      "met": true
+    },
+    {
+      "criterion": "The temp-repo helper creates a repository with a local bare origin so `git fetch origin` works offline, and removes it after the test.",
+      "met": true
+    },
+    {
+      "criterion": "Each of the twelve `GitClient` methods exists on the object returned by `createGit` and, with the recording fake `run`, issues only an allowlisted subcommand and returns its documented parsed shape (e.g. `aheadBehind(base)` yields `{behind, ahead}`, `changedFiles(base)` parses `-z --name-status` output, `tags({merged})` yields a tag list); the `GitClient` `@typedef` is declared and `npm run typecheck` passes with it.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:47:00Z",
+      "completed_at": "2026-12-11T13:49:39Z",
+      "duration_ms": 159000,
+      "summary": [
+        "Added scripts/lib/git.js: createGit/assertRef/GitError, allowlisted read-only GitClient spawning only through the injected run, with all twelve methods and the GitClient typedef.",
+        "Added tests/scripts/helpers/temp-git-repo.ts (temp repo with local bare origin, auto cleanup, gitOnlyExec, runCli) and tests/scripts/lib/git.test.ts (fake-run and real-temp-repo coverage)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/git.js",
+          "tests/scripts/lib/git.test.ts",
+          "tests/scripts/helpers/temp-git-repo.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-11T13:49:39Z",
+          "note": "Spawner types declared structurally in git.js rather than imported from exec.js; showFile uses a single ref:path argument (cannot take --), validated instead; allowlist also rejects --output/--ext-diff/--textconv.",
+          "loc": "scripts/lib/git.js"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:49:39Z",
+          "note": "runCli additionally throws when args already contain --repo, and when the repo does not exist; setup git calls use GIT_CONFIG_GLOBAL=/dev/null so user config cannot leak into temp repos. Real-repo test compares only refs/heads and refs/tags since fetch legitimately writes remote-tracking refs (incl. origin/HEAD).",
+          "loc": "tests/scripts/helpers/temp-git-repo.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:49:39Z",
+          "note": "runCli and the helper's git setup calls use node:child_process directly in tests; the planned static scan of tests/scripts should allow child_process in temp-git-repo.ts (it only forbids exec.js imports and spawning release-check.js outside runCli). Also, git.js's mergeTreeConflicts needs git >= 2.38 and surfaces older versions as GitError (exit 129); M1 must map that to NOT_RUN unavailable.",
+          "loc": "scripts/lib/git.js"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:49:47Z",
+      "completed_at": "2026-12-11T13:50:03Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Full suite passes (20 files, 455 tests); npm run typecheck (root and scripts tsconfig) passes.",
+        "git.js has no node:child_process or exec.js import. An ad-hoc probe confirmed the allowlist rejects commit, push, tag v9.9.9, branch -D, config, -c, fetch with non-origin remotes or extra args, and --output/--ext-diff. It accepts tag --list and status --porcelain. assertRef rejects a leading dash, whitespace, control characters, NUL and empty strings. All 12 GitClient methods exist."
+      ],
+      "metrics": {
+        "tests_passed": 455,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:50:03Z",
+          "note": "Temp-repo helper uses node:child_process directly; the planned static scan of tests/scripts must exempt temp-git-repo.ts (per developer note).",
+          "loc": "tests/scripts/helpers/temp-git-repo.ts"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:50:03Z",
+          "note": "mergeTreeConflicts requires git >= 2.38 and throws GitError on older versions; the caller must map this to NOT_RUN.",
+          "loc": "scripts/lib/git.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:50:11Z",
+      "completed_at": "2026-12-11T13:50:48Z",
+      "duration_ms": 37000,
+      "summary": [
+        "Audited 3 files across all 14 areas. No Critical, High or Medium findings. Two Low hardening observations (repo-config program execution against untrusted repos; broad null-rule allowlist entries) and one Info recorded. npm audit reports 0 vulnerabilities. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/git.js",
+          "tests/scripts/lib/git.test.ts",
+          "tests/scripts/helpers/temp-git-repo.ts",
+          "scripts/lib/exec.js"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:50:48Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:50:56Z",
+      "completed_at": "2026-12-11T13:51:24Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Reviewed 3 files (git.js, temp-git-repo.ts, git.test.ts outline). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Clean injected-spawner design, centralised validation, safe test helper. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:51:24Z",
+          "note": "[documentation-forward] Manifest file-tree.md/api-surface.md should list scripts/lib/git.js (createGit, assertRef, GitError, parseStatusZ, parseNameStatusZ) and the tests/scripts/helpers/temp-git-repo.ts helper; note mergeTreeConflicts requires git >= 2.38."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-11T13:51:34Z",
+      "completed_at": "2026-12-11T13:52:02Z",
+      "duration_ms": 28000,
+      "summary": [
+        "Updated the project manifest file-tree.md: added scripts/lib/git.js to the scripts tree, a new git.js contract section (injected spawner, read-only allowlist and its two by-design writes, argument safety, GitError behaviour, method return shapes, git >= 2.38 requirement for mergeTreeConflicts), and the tests/scripts/helpers/temp-git-repo.ts and git.test.ts entries in the tests tree.",
+        "Addressed the Reviewer documentation-forward item (list git.js exports and the temp-repo helper, note the git 2.38 requirement). api-surface.md was left unchanged because it documents only public src/ exports."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-11T13:51:57Z",
+          "note": "api-surface.md covers only the public src/ exports; the scripts/lib tooling (exec.js, git.js) is documented as contracts in file-tree.md. Consider a short pointer in api-surface.md or tech-stack.md stating where tooling-internal APIs are documented, so agents do not look for them there.",
+          "loc": "docs/agents/project-manifest/api-surface.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-11T13:52:02Z",
+  "last_updated": "2026-12-11T13:52:02Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-11T13:49:39Z",
+      "notes": [
+        "git.js exports createGit, assertRef, GitError, parseStatusZ, parseNameStatusZ. Errors are thrown as GitError (exitCode, stderr, timedOut, spawnError). revParse returns null when unresolved; showFile returns null when absent; readWorkingTreeStatus returns {entries:[{status:'XY', path, origPath?}]}; changedFiles diffs base...HEAD. Test helper exports createTempGitRepo, gitOnlyExec, runCli. Full suite (455 tests) and npm run typecheck pass."
+      ]
+    }
+  ]
+}

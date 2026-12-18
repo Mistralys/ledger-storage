@@ -1,0 +1,214 @@
+{
+  "work_package_id": "WP-001",
+  "title": "Narrow package contents and introduce the S4 pack policy",
+  "description": "**Plan Context:** This rework addresses the actionable items of the `release-check-tooling` synthesis plus one release blocker: the unreleased v1.2.0 would publish everything under `docs/` (agent plans, history, research), so the package will ship only the user guides and the project manifest, enforced by the packed-contents check (S4).\n\n**Description:** Narrows `package.json` `files` to the user guides and the project manifest, and replaces the S4 deny list with a `PACK_POLICY` (`forbidden`, `allowed`, `required`) consumed by `comparePack()`. Migrates the existing S4 and `comparePack` tests and their fixture to the policy.\n\n**Scope:**\n- `package.json` (`files`)\n- `scripts/lib/release-check/context.js` (`FORBIDDEN_PACK_PREFIXES` -> `PACK_POLICY`)\n- `scripts/lib/release-check/pack.js` (`comparePack`, `PackPolicy` typedef)\n- `scripts/lib/release-check/checks/shared.js` (S4 only)\n- `fixtures/release-check/npm-pack-dry-run.json`\n- `tests/scripts/release-check/pack.test.ts`, `checks-shared.test.ts`, `context.test.ts` (PACK_POLICY assertion)\n\n**Deliverables:**\n- `\"files\": [\"dist\", \"docs/*.md\", \"docs/agents/project-manifest\"]` in `package.json`\n- Exported, deep-frozen `PACK_POLICY` in `context.js`: `forbidden: ['src/', 'tests/', 'fixtures/', 'scripts/', 'docs/agents/']`, `allowed: ['docs/agents/project-manifest/']`, `required: ['docs/agents/project-manifest/README.md']`; `FORBIDDEN_PACK_PREFIXES` removed\n- JSDoc typedef `PackPolicy` declared in `pack.js` and imported into `context.js` as a type\n- `comparePack(paths, pkg, policy)`: `forbidden` = packed paths with a forbidden prefix and no allowed prefix; `missing` = required entry files plus absent `policy.required` paths, in that order, deduplicated; `emptyFilesEntries` and `unexpectedTopLevel` unchanged\n- S4 passes `PACK_POLICY`, keeps its statuses and pass-detail wording, and adds a `policy` key to its evidence\n- Migrated fixture (gains `docs/agents/project-manifest/README.md`, `entryCount` raised), `PKG.files` updated, local `POLICY` in `pack.test.ts` (`COMPLETE` gains the manifest README, `it.each` driven by `POLICY.forbidden`, \"flags an empty files entry\" expects `['docs/*.md', 'docs/agents/project-manifest']`, glob case uses a policy with empty `required`), and the `files` entry test built from `[...PKG.files, 'extra']`\n- New tests: `comparePack` flags `docs/agents/plans/x.md`, allows `docs/agents/project-manifest/api-surface.md`, reports an absent `required` path after the entry files and deduplicated, keeps flagging `src/`; S4 FAIL naming a `docs/agents/research/` path, S4 FAIL when the manifest README is missing, S4 PASS for a listing with the manifest and guides, evidence carries `policy`; `context.test.ts` asserts the `PACK_POLICY` value and deep freeze\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `files` decides what ships and S4 is the safety net; each guards a different mistake (an over-broad `files` entry, and a new folder under `docs/agents/` shipping unnoticed). A single frozen policy object keeps `comparePack()` at three parameters and gives later rules one home, and `required` has a current consumer in the manifest README.\n\n**Rejected Approaches:** Keeping `docs` with an `.npmignore` or negated `files` entries (`!docs/agents/plans`): these are deny lists that leak every new folder. Adding the three history folders to `FORBIDDEN_PACK_PREFIXES`: per-folder denial misses the next folder under `docs/agents/`. Forbidding `docs/agents/` with no exception: it would forbid the manifest the user wants shipped. Shipping the manifest minus `curation-log.md` via a narrower glob: the manifest README links to it, leaving a broken link, and it costs a few kB.\n\n**Notes:** Overlaps with WP-002 on `context.js`, `checks/shared.js`, `context.test.ts` and `checks-shared.test.ts`; plan sequences context work (WP-002 follows WP-001) to avoid conflicts. The unconfirmed `changes.test.ts` policy-list scan (L172) does not collide with `PACK_POLICY` per the brief (unverified there). `pack.test.ts` uses its own local `FORBIDDEN`, so a grep for `FORBIDDEN_PACK_PREFIXES` does not find it; migrate it explicitly. Step 1 (narrowing `files`) must precede S4 verification.\n\n**Code Observations:** `[brief]` `FORBIDDEN_PACK_PREFIXES` at `context.js` L27-L28; `comparePack` at `pack.js` L80-L116, `filesEntryMatcher` L65-L77 handles `docs/*.md` unchanged; S4 at `shared.js` L367-L412 is the only caller. `[brief]` The fixture is read only by the S4 tests in `checks-shared.test.ts`; `pack.test.ts` L7 declares local `FORBIDDEN`, L8-L25 `pkg.files`, L27-L38 `COMPLETE`, L62-L98 the call sites. `[brief]` `context.test.ts` L8 and L46 import and assert `FORBIDDEN_PACK_PREFIXES`. `[brief]` `npm pack --dry-run` today packs 45 files including `docs/agents/` history.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`npm pack --dry-run` lists `dist/` output, the three `docs/*.md` guides and all seven files of `docs/agents/project-manifest/`, and no other path under `docs/agents/`.",
+      "met": true
+    },
+    {
+      "criterion": "`PACK_POLICY` is exported from `context.js` as a deep-frozen object with the three lists above, `PackPolicy` is declared in `pack.js`, and `FORBIDDEN_PACK_PREFIXES` no longer exists anywhere in `scripts/` or `tests/`.",
+      "met": true
+    },
+    {
+      "criterion": "`comparePack()` with the policy flags a path under `docs/agents/` outside the manifest, allows manifest paths, reports an absent `policy.required` path under `missing` after the entry files and deduplicated, and still flags `src/`, `tests/`, `fixtures/` and `scripts/` paths.",
+      "met": true
+    },
+    {
+      "criterion": "S4 fails naming the offending path when the pack holds a path under `docs/agents/` outside `docs/agents/project-manifest/`, fails and reports `missing` when `docs/agents/project-manifest/README.md` is absent, passes on a good pack, and its evidence carries a `policy` key.",
+      "met": true
+    },
+    {
+      "criterion": "The migrated S4 and `comparePack` tests pass with the assertion changes described in the deliverables (existing S4 cases keep their current assertions), and `PACK_POLICY` value and deep freeze are asserted in `context.test.ts`.",
+      "met": true
+    },
+    {
+      "criterion": "`node scripts/release-check.js --only S4 --no-fetch` reports S4 PASS on the repository.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:48:24Z",
+      "completed_at": "2026-12-15T15:49:19Z",
+      "duration_ms": 55000,
+      "summary": [
+        "Narrowed package.json files to dist, docs/*.md and the project manifest; replaced FORBIDDEN_PACK_PREFIXES with a deep-frozen PACK_POLICY consumed by comparePack(paths, pkg, policy); S4 passes the policy and records it in evidence; migrated fixture and tests, added new policy tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "package.json",
+          "scripts/lib/release-check/context.js",
+          "scripts/lib/release-check/pack.js",
+          "scripts/lib/release-check/checks/shared.js",
+          "fixtures/release-check/npm-pack-dry-run.json",
+          "tests/scripts/release-check/pack.test.ts",
+          "tests/scripts/release-check/checks-shared.test.ts",
+          "tests/scripts/release-check/context.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:49:19Z",
+          "note": "PACK_POLICY deep-frozen; comparePack dedupes policy.required against entry files, entry files first.",
+          "loc": "scripts/lib/release-check/pack.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:49:19Z",
+          "note": "docs/releasing.md and file-tree.md may mention the old forbidden-prefix list or full docs shipping; worth a doc pass (documentation stage).",
+          "loc": "docs/releasing.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:49:51Z",
+      "completed_at": "2026-12-15T15:50:20Z",
+      "duration_ms": 29000,
+      "summary": [
+        "Typechecks clean; full vitest suite 666/666 pass.",
+        "npm pack --dry-run: 27 files, 14 dist, 3 docs guides, 7 manifest files, nothing else under docs/agents/.",
+        "PACK_POLICY deep-frozen with specified lists; FORBIDDEN_PACK_PREFIXES absent from scripts/ and tests/.",
+        "comparePack probe: flags plans/, sibling-prefix and src/scripts paths; allows manifest; missing README reported.",
+        "release-check --only S4 --no-fetch: PASS."
+      ],
+      "metrics": {
+        "tests_passed": 666,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:50:20Z",
+          "note": "No test covers the sibling-prefix case (docs/agents/project-manifest-evil/); behaviour is correct, test would lock it in.",
+          "loc": "tests/scripts/release-check/pack.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:50:44Z",
+      "completed_at": "2026-12-15T15:50:55Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Reviewed package.json, context.js, pack.js and shared.js (S4). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Policy object is deep-frozen, comparePack stays pure with three parameters, required entries are deduplicated with entry files first, S4 evidence carries the policy, FORBIDDEN_PACK_PREFIXES is gone from scripts/ and tests/."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-15T15:50:55Z",
+          "note": "[documentation-forward] docs/releasing.md and any file-tree/manifest docs may still describe the old forbidden-prefix list or full docs/ shipping; update to describe the PACK_POLICY (forbidden/allowed/required) and the narrowed files field."
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:50:55Z",
+          "note": "Prefix matching uses startsWith on trailing-slash prefixes, so sibling-prefix paths are handled correctly; QA's suggested sibling-prefix regression test (docs/agents/project-manifest-evil/) is worth adding later."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:51:01Z",
+      "completed_at": "2026-12-15T15:51:37Z",
+      "duration_ms": 36000,
+      "summary": [
+        "WIP version is v1.2.0 (last tag v1.1.0; the unreleased v1.2.0 entry already carried the minor bump, so no raise). Its heading lacked the WIP marker; it now reads `v1.2.0 - **WIP; UNRELEASED**` with this WP's changes merged in (narrowed package contents, pack policy check).",
+        "package.json and package-lock.json version set to 1.2.0 (were 1.1.0). No migration guide needed (no breaking change). No context.yaml, so no CTX step. S4 passes live (27 files)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "CHANGELOG.md",
+          "package.json",
+          "package-lock.json"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-12-15T15:51:37Z",
+          "note": "The v1.2.0 entry was unreleased but unmarked (last tag v1.1.0, whose changelog tops out at v1.1.0), so it was treated as the WIP entry and the marker added. package.json had still read 1.1.0; now 1.2.0. The title text 'Checkbox Prompt & Bundled Documentation' was replaced by the marker per the WIP heading convention."
+        },
+        {
+          "type": "release-note",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:51:37Z",
+          "note": "Existing 'bundled all documentation' wording corrected: package now ships only user guides and the project manifest. The changelog-curator returned a draft without writing it; the Release Engineer applied it to CHANGELOG.md."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:51:37Z",
+          "note": "Release needs user actions: finalize the changelog entry (remove WIP marker), npm version/publish and tagging. Docs stage should update docs/releasing.md for the PACK_POLICY and narrowed files field."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:51:42Z",
+      "completed_at": "2026-12-15T15:52:01Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Updated the project manifest file-tree (context.js contract and S4 derived-lists: PACK_POLICY replaces FORBIDDEN_PACK_PREFIXES, comparePack takes a policy, narrowed files field), the release-check skill's S4 section, and docs/releasing.md (pack policy description). Reviewer's documentation-forward item addressed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md",
+          ".claude/skills/release-check/SKILL.md",
+          "docs/releasing.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:52:01Z",
+          "note": "Historical plan docs in implementation-history still mention FORBIDDEN_PACK_PREFIXES; left as point-in-time records."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-15T15:52:01Z",
+  "last_updated": "2026-12-15T15:52:01Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-15T15:49:19Z",
+      "notes": [
+        "Full vitest suite (666 tests) and both typechecks pass. S4 passes live; npm pack lists 27 files with manifest and guides only. package.json version untouched (WP scope)."
+      ]
+    }
+  ]
+}

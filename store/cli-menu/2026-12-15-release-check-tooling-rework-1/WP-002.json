@@ -1,0 +1,203 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Harden the release-check run context",
+  "description": "**Plan Context:** This rework addresses the actionable items of the `release-check-tooling` synthesis plus one release blocker (shipping agent history in the package); it also folds in low-priority hardening items in files the plan already touches.\n\n**Description:** Removes the duplicate `WIP_MARKER` name, adds a dedicated typecheck timeout, rejects blank `--scratch` values in `createScratch()`, cleans up exactly the directories the tool created when context creation fails, and redacts URL userinfo in the fetch failure detail.\n\n**Scope:**\n- `scripts/lib/release-check/context.js` (`WIP_MARKER`, `TIMEOUTS`, `createScratch()`, `createContext()`, `fetchBase()`)\n- `scripts/lib/release-check/checks/shared.js` (S1 only)\n- `tests/scripts/release-check/context.test.ts`, `checks-shared.test.ts` (S1 case), `cli.test.ts`\n\n**Deliverables:**\n- `WIP_MARKER` re-export removed; the value assertion in `context.test.ts` moved to `WIP_MARKER_TEXT` imported from `changelog.js`\n- `TIMEOUTS.typecheck` (15 minutes) used by S1\n- `createScratch()` throws `HarnessError` naming `--scratch` for a requested value empty after trimming, before path resolution; `args.js` unchanged\n- `createScratch()` returns `{ path, createdRoot }` (JSDoc typedef `ScratchDirectory`): `path` is the realpath; `createdRoot` is the return value of `mkdirSync(resolved, { recursive: true })` (or `null` when `undefined`) on the requested-path branch, and the `mkdtempSync` path on the default branch\n- `createContext()` wraps every step after `createScratch()` in `try`/`catch` and, on a throw with non-null `createdRoot`, removes it with `rmSync(..., { recursive: true, force: true })` and rethrows the original error\n- `fetchBase()` redacts URL userinfo (`scheme://user:secret@host` -> `scheme://***@host`) in the failure detail stored on `ctx.fetch`\n- Tests in `context.test.ts`, `checks-shared.test.ts` and `cli.test.ts` as listed in the acceptance criteria\n\n**Estimated Complexity:** Medium\n\n**Rationale:** `createScratch()` is the one chokepoint that sees both CLI and direct `createContext()` callers, so the blank check lives there and `args.js` stays untouched. The recursive `mkdirSync` return value names exactly the first directory it created, so removing it cleans new parents without guessing at user directories.\n\n**Rejected Approaches:** Rejecting empty `--scratch` in `parseCliArgs()` only: covers only the CLI and already rejects the exactly-empty case. Leaving the choice to the implementer: risks two checks for one rule. Removing the leaf only on failure: leaves new parents behind. Pre-creation existence check then removing the requested path: cannot tell which parents were new.\n\n**Notes:** Follows WP-001 (both edit `context.js`, `checks/shared.js`, `context.test.ts`, `checks-shared.test.ts`); the Sequencer should order WP-001 first. `createScratch()` has one caller (`createContext()`) and no test imports it, so its return shape can change. The `args.js` exactly-empty check (L84-L88) is out of this WP's scope and stays.\n\n**Code Observations:** `[brief]` `WIP_MARKER` re-export at `context.js` L19, L30-L31, used only by `context.test.ts` (L13, L49). `[brief]` `TIMEOUTS` at L35-L44; S1 uses `TIMEOUTS.npmBuild` at `shared.js` L280 (S3 also at L323 and keeps it); `context.test.ts` L38 asserts `npmBuild`. `[brief]` `fetchBase` L156-L172; `createScratch` L185-L203; `createContext` L209-L268, steps that can throw: `git.version()`, `detectMode()`, `revParse('HEAD')`, `detectNpm()`, `fetchBase()`. `[brief]` `args.js` L84-L88 already rejects an exactly-empty value.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`WIP_MARKER` no longer exists in `scripts/` or `tests/`, and `context.test.ts` asserts the marker value via `WIP_MARKER_TEXT`.",
+      "met": true
+    },
+    {
+      "criterion": "`TIMEOUTS.typecheck` exists with a test of its value, and a test shows S1 passes `TIMEOUTS.typecheck` to the npm step.",
+      "met": true
+    },
+    {
+      "criterion": "`createContext({ scratch: '' })` and `createContext({ scratch: '   ' })` throw `HarnessError` naming `--scratch` and create no directory; the CLI exits 2 with a message naming `--scratch` for both `--scratch \"\"` and `--scratch \"   \"` (`cli.test.ts`); `scripts/lib/release-check/args.js` is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A run against a non-git `repo` throws `HarnessError` (exit 2) and leaves behind no directory the tool created: the `mkdtemp` default is removed, and for a requested path such as `<tmp>/a/b` with missing parents both `a` and `b` are removed while `<tmp>` survives.",
+      "met": true
+    },
+    {
+      "criterion": "A pre-existing `--scratch` directory (with its contents) and a pre-existing parent of a new requested directory survive a failed context creation; a successful `createContext()` keeps the scratch directory.",
+      "met": true
+    },
+    {
+      "criterion": "A failed fetch whose message contains `scheme://user:secret@host` records `scheme://***@host` in `fetch.detail`.",
+      "met": true
+    },
+    {
+      "criterion": "`createScratch()` returns `{ path, createdRoot }` documented by the `ScratchDirectory` typedef in `context.js`: `path` is the realpath, and `createdRoot` is the first directory actually created (the `mkdtemp` path on the default branch, `null` when a requested directory and all its parents already existed). A test of the cleanup behaviour or a code inspection confirms it.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:52:06Z",
+      "completed_at": "2026-12-15T15:53:05Z",
+      "duration_ms": 59000,
+      "summary": [
+        "Removed WIP_MARKER re-export; added TIMEOUTS.typecheck used by S1; createScratch() rejects blank --scratch and returns { path, createdRoot } (ScratchDirectory typedef); createContext() cleans up only the directories it created on failure via a private buildContext(); fetchBase() redacts URL userinfo in the failure detail."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/release-check/context.js",
+          "scripts/lib/release-check/checks/shared.js",
+          "tests/scripts/release-check/context.test.ts",
+          "tests/scripts/release-check/checks-shared.test.ts",
+          "tests/scripts/release-check/cli.test.ts",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:53:05Z",
+          "note": "createContext() delegates post-scratch steps to private buildContext() so a single try/catch removes only createdRoot; redaction applies to the fetch error message only.",
+          "loc": "scripts/lib/release-check/context.js"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:53:05Z",
+          "note": "file-tree.md updated to drop the WIP_MARKER mention and list TIMEOUTS.typecheck. Verified: vitest tests/scripts/release-check and npm run typecheck pass.",
+          "loc": "docs/agents/project-manifest/file-tree.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:53:46Z",
+      "completed_at": "2026-12-15T15:54:15Z",
+      "duration_ms": 29000,
+      "summary": [
+        "Typecheck clean; vitest tests/scripts/release-check: 13 files, 287 tests pass. WIP_MARKER gone from scripts/tests; TIMEOUTS.typecheck (15 min) used by S1; blank --scratch rejected (CLI verified manually); createScratch returns ScratchDirectory with createdRoot; createContext cleans only createdRoot on failure; args.js unmodified per git; fetch userinfo redaction works for the standard case. One low-priority edge case: unencoded '@' in a password leaks the tail."
+      ],
+      "metrics": {
+        "tests_passed": 287,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:54:09Z",
+          "note": "redactUserinfo regex stops at the first '@', so an unencoded '@' in a password (https://user:p@ss@host) redacts to https://***@ss@host and leaks the tail. Invalid URL per RFC 3986 but seen in the wild; matching up to the last '@' before the next '/' would cover it. Add a test case.",
+          "loc": "scripts/lib/release-check/context.js"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:54:30Z",
+      "completed_at": "2026-12-15T15:54:49Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Audited context.js (createScratch, createContext cleanup, fetchBase/redactUserinfo, TIMEOUTS) and the S1 change in checks/shared.js across all 14 areas. The cleanup deletes only the directory returned by mkdirSync/mkdtempSync, after the repo-containment check and realpath resolution, so a pre-existing user directory cannot be removed. Blank --scratch is rejected before path resolution. No new dependencies (A06 clear). No verdict-affecting findings. Two Low observations recorded: redactUserinfo leaks the tail after an unencoded '@' or '/' in a password, and redaction is applied only to the fetch detail. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "scripts/lib/release-check/context.js",
+          "scripts/lib/release-check/checks/shared.js"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:54:49Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:54:55Z",
+      "completed_at": "2026-12-15T15:55:09Z",
+      "duration_ms": 14000,
+      "summary": [
+        "Reviewed context.js and the S1 change in checks/shared.js. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Cleanup is correctly scoped to createdRoot, blank --scratch is rejected before path resolution, and WIP_MARKER is gone. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:55:09Z",
+          "note": "redactUserinfo leaks the tail after an unencoded '@' in a password; non-blocking, defer (also noted by QA and security)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-15T15:55:37Z",
+      "completed_at": "2026-12-15T15:55:52Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Updated the context.js contract in file-tree.md: the scratch directory section now covers the ScratchDirectory return shape, blank --scratch rejection and cleanup of only the directories the tool created. Also updated the createContext failure behaviour, fetch userinfo redaction, and the stale timeouts line (S1 now uses TIMEOUTS.typecheck). The developer had already removed the WIP_MARKER mention. data-flows.md and api-surface.md needed no change."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-15T15:55:52Z",
+          "note": "Archived 2026-12-11 plan and synthesis still mention WIP_MARKER and the shared npmBuild timeout; historical, left unchanged."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-15T15:55:52Z",
+  "last_updated": "2026-12-15T15:55:52Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-15T15:53:05Z",
+      "notes": [
+        "args.js untouched. Tests added in context.test.ts (describe 'scratch cleanup and validation'), checks-shared.test.ts (S1 timeout), cli.test.ts (blank --scratch)."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-12-15T15:54:15Z",
+      "notes": [
+        "Low-priority edge case: redactUserinfo leaks the tail after an unencoded '@' in a password. Not a blocker."
+      ]
+    }
+  ]
+}
