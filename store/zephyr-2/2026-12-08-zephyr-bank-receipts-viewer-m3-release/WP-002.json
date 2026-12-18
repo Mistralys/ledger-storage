@@ -1,0 +1,192 @@
+{
+  "work_package_id": "WP-002",
+  "title": "Headless self-check mode (SelfCheckRunner and Program.Main guard)",
+  "description": "**Plan Context:** M3 turns the finished Zephyr WPF app into a distributable product (headless self-check, portable publish, GitHub release workflow) and closes the carried-over hardening items of M1 and M2, finishing with the README and documentation consolidation.\n\n**Description:** Add `Zephyr.exe --self-check <folder> --output <file> --bank <id>`, which verifies resources, initializes storage and forwards to the shared `InspectRunner` without opening a window.\n\n**Scope:**\n- `src/Zephyr.App/Shell/SelfCheckRunner.cs` (new)\n- `src/Zephyr.App/Program.cs` (guard as first statement of `Main`)\n- `tests/Zephyr.App.Tests/Shell/SelfCheckTests.cs` (new)\n\n**Deliverables:**\n- `internal static SelfCheckRunner` with `IsSelfCheck(string[])` and `RunAsync(baseDirectory, args, stdout, stderr, IResourceSource? resourceSource, CancellationToken)` returning `Task<int>`, WPF-free, with the stage order resources, storage, inspect\n- `Program.Main` returning `SelfCheckRunner.RunAsync(AppPaths.Default.BaseDirectory, args, Console.Out, Console.Error, null, CancellationToken.None).GetAwaiter().GetResult()` when the flag is present, before crash hooks, storage and `Application`\n- `SelfCheckTests`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** Branching first in `Main` limits the self-check's side effects to those the verifier asserts; forwarding to the shared runner keeps the published build and `cli inspect` from drifting; the summary goes to a file because a `WinExe` hides stdout.\n\n**Rejected Approaches:** A second console executable in the ZIP (would not exercise the app's startup path); a self-check-private option parser (would drift from `InspectArguments`); a branch after the crash hooks (would create crash-log or storage side effects before the checks); storage first (a resource failure would then leave `data/`).\n\n**Notes:** Touches `Program.cs` only for the guard; WP-008 does not edit `Program.cs` (the `CrashUnexpectedErrorLog` registration goes in `AppServices`). Constraint from the brief: the App has no implicit `System.IO` using, so new files import it explicitly.\n\n**Code Observations:** `Program.Main` is synchronous `[STAThread] internal static int Main(string[] args)` [brief]. `AppBootstrap.InitializeStorage(string)` and `VerifyResources(IResourceSource? = null)` are `internal static`, WPF-free [brief]. `InspectRunner.RunAsync(string[], TextWriter, TextWriter, CancellationToken)` parses itself and returns `InspectExit` 0/1/2 [brief]. `tests/Zephyr.App.Tests/Shell/` already holds `AppBootstrapTests.cs`, whose fake-source pattern applies [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`IsSelfCheck` is true only when the `--self-check` flag is present, and `Main` evaluates it as its first statement; normal startup without the flag is unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "With a temp base directory, a `TempAccountFolder` fixture copy and `--self-check <folder> --output <file> --bank societe-generale`, the runner returns `0`, writes the one-line summary file, and creates `data/` and `data/zephyr.db` only under the supplied base directory.",
+      "met": true
+    },
+    {
+      "criterion": "The output file content equals the result of `InspectRunner` for the same folder and options, and the runner parses and defaults no inspect option itself (it forwards a `string[]`).",
+      "met": true
+    },
+    {
+      "criterion": "Omitting `--bank`, a missing folder and a `--self-check` with no value each return `2`.",
+      "met": true
+    },
+    {
+      "criterion": "A failing `VerifyResources` (fake `IResourceSource`) returns `1`, writes exactly the `ToDiagnosticLines()` text to the stderr writer, writes no `--output` file, creates no `data/` folder and runs no storage or inspect logic.",
+      "met": true
+    },
+    {
+      "criterion": "A failing storage initialization returns `1` with one diagnostic line on stderr; a failing storage initialization combined with a missing folder returns `1`, not `2`.",
+      "met": true
+    },
+    {
+      "criterion": "An unexpected exception anywhere in the runner returns `1` with a stderr line.",
+      "met": true
+    },
+    {
+      "criterion": "One test case against the real production resource source passes, and no WPF `Application` is created in any test.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-08T17:54:39Z",
+      "completed_at": "2026-12-08T18:01:03Z",
+      "duration_ms": 384000,
+      "summary": [
+        "Added SelfCheckRunner (resources, storage, shared InspectRunner) and a first-statement guard in Program.Main; added SelfCheckTests. Build has zero warnings, App tests pass, dotnet format clean."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Shell/SelfCheckRunner.cs",
+          "src/Zephyr.App/Program.cs",
+          "tests/Zephyr.App.Tests/Shell/SelfCheckTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-08T18:01:03Z",
+          "note": "The flag token is dropped (or its =value form unwrapped) and the rest forwarded as string[] to InspectRunner, so the flag value is the positional folder and no inspect option is parsed here.",
+          "loc": "src/Zephyr.App/Shell/SelfCheckRunner.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:01:03Z",
+          "note": "Unexpected-failure path is covered only via a pre-cancelled token; a seam for injecting a throwing stage would make that test less indirect.",
+          "loc": "src/Zephyr.App/Shell/SelfCheckRunner.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:43:16Z",
+      "completed_at": "2026-12-08T18:43:41Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Build Debug: 0 warnings, 0 errors. Full suite green: App 247, Core 503, 0 failures. Reviewed SelfCheckRunner.cs and Program.cs: guard is the first statement in Main, stage order resources, storage, inspect; flag filtering forwards string[] without parsing inspect options. SelfCheckTests cover every AC (flag detection, success with data/ under base only, output equals InspectRunner, exit 2 cases, resource failure, storage failure vs missing folder, unexpected exception, production resources). A direct run of Zephyr.exe was not possible (no exe in the Debug output) so the CLI-level path relies on the tests."
+      ],
+      "metrics": {
+        "tests_passed": 750,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:43:41Z",
+          "note": "No test launches the real Zephyr.exe with --self-check (Program.Main guard only verified by reading); the release workflow verifier is the first end-to-end exercise. Unexpected-exception path is covered only via a pre-cancelled token.",
+          "loc": "src/Zephyr.App/Program.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:45:38Z",
+      "completed_at": "2026-12-08T18:45:50Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Audited SelfCheckRunner.cs and Program.cs across all 14 areas. The runner takes only local CLI arguments, adds no dependencies, no network access and no secrets. It forwards to the existing read-only InspectRunner and keeps exception detail on stderr, one line each. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Shell/SelfCheckRunner.cs",
+          "src/Zephyr.App/Program.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:45:50Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:46:08Z",
+      "completed_at": "2026-12-08T18:46:26Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed 3 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Guard is the first statement in Main; stage order resources, storage, inspect; shared InspectRunner receives a raw string[]; tests cover every AC with side-effect assertions."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-08T18:46:26Z",
+          "note": "[documentation-forward] docs/tooling.md or docs/architecture.md should describe the --self-check mode (flag value is the account folder, requires --output and --bank, exit codes 0/1/2, summary goes to the file because WinExe hides stdout, stage order resources/storage/inspect). AGENTS.md extension notes also mention M3 adds --self-check."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:46:26Z",
+          "note": "ToInspectArguments is a dense index-correlated LINQ one-liner; a foreach would read better. Not blocking."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:46:45Z",
+      "completed_at": "2026-12-08T18:47:01Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Addressed the reviewer documentation-forward item: docs/architecture.md now describes --self-check (flag value is the account folder, requires --output and --bank via the shared InspectRunner, stage order resources/storage/inspect, exit codes 0/1/2, summary goes to the file because WinExe hides stdout, Main guard placement). Updated the Inspect contract wording and the AGENTS.md extension note."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/architecture.md",
+          "AGENTS.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:46:58Z",
+          "note": "docs/tooling.md covers the CLI inspect command but does not cross-reference the app's --self-check mode; consider a pointer once the release/publish docs land.",
+          "loc": "docs/tooling.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-08T18:47:01Z",
+  "last_updated": "2026-12-08T18:47:01Z"
+}

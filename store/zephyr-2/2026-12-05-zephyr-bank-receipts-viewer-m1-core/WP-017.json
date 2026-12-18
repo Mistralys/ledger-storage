@@ -1,0 +1,234 @@
+{
+  "work_package_id": "WP-017",
+  "title": "AccountDataLoader and OrphanRelinker",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement the loader that parses all receipt CSVs into an `AccountSnapshot` with progress and cancellation, and the optional orphan re-linking by content key.\n\n**Scope:**\n- `src/Zephyr.Core/Library/` (`AccountDataLoader`, `AccountSnapshot`, `LoadProgress`, `OrphanRelinker`, `RelinkOutcome`)\n- tests `Library/AccountDataLoaderTests`, `Library/OrphanRelinkerTests`\n\n**Deliverables:**\n- `AccountDataLoader.LoadAsync(…, IProgress<LoadProgress>?, CancellationToken)`: deterministic file order, duplicate identity dropped (first kept) with a problem, incremental single-file reload, search index folding each description twice (joined with spaces and without separators), progress per file, cancellation disposing what was started.\n- `public sealed record LoadProgress(int FilesDone, int FilesTotal, string CurrentRelativePath)`, `public sealed record RelinkOutcome(int MovedCount, int AmbiguousCount)`, immutable `AccountSnapshot`.\n- `OrphanRelinker` as optional collaborator: moves an orphaned `operations.json` entry to the single current un-annotated operation with the same `contentKey`, leaves ambiguous entries orphaned with an informational problem, never overwrites an annotated target, writes all moves in one `UpdateAsync`; runs after every full or incremental load when supplied; with none supplied no store is touched.\n\n**Estimated Complexity:** High\n\n**Rationale:** The identity includes the line number and C1 exports are newest-first, so replacing a partial month export orphans annotations; `contentKey` re-linking protects them without changing the user's identity definition.\n\n**Rejected Approaches:** Content-only identity (collides for identical same-day operations and contradicts the user's definition); warn-only (still loses the tags).\n\n**Notes:** High complexity justified: loader and relinker share the same snapshot/identity data flow and the relinker is only meaningful after a load. Appends codes to the problem-code enum owned by WP-006 (append-only overlap). Depends on WP-008, WP-009, WP-010/-011 (parsers), WP-014 (`OperationDataStore`), WP-016 (library). Load-time re-linking writes `operations.json` and can dirty a git tree; documented in WP-027.\n\n**Code Observations:** `contentKey` = SHA-256 of account ID, `0x00`, raw record line bytes without terminators joined by `0x0A`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-008",
+    "WP-009",
+    "WP-010",
+    "WP-011",
+    "WP-014",
+    "WP-016"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "A duplicate identity keeps the first operation in deterministic order and records a problem; two loads of the same folder yield identical snapshots.",
+      "met": true
+    },
+    {
+      "criterion": "`LoadAsync` reports `LoadProgress` for every file and cancellation throws `OperationCanceledException` with nothing left open.",
+      "met": true
+    },
+    {
+      "criterion": "Incremental single-file reload updates only that file's operations.",
+      "met": true
+    },
+    {
+      "criterion": "Replacing a C1 file with one that has extra newer rows prepended keeps tags and notes on the shifted operations after the relinker runs.",
+      "met": true
+    },
+    {
+      "criterion": "Two identical same-day operations leave the entry orphaned with an informational problem; an already annotated target is never overwritten; all moves happen in a single store write.",
+      "met": true
+    },
+    {
+      "criterion": "With no relinker supplied the loader touches no store and writes nothing under the account folder.",
+      "met": true
+    },
+    {
+      "criterion": "The mid-word wrap of a legacy description is findable by a keyword search term matching across the wrap through the double-folded search index.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:51:42Z",
+      "completed_at": "2026-12-06T20:55:08Z",
+      "duration_ms": 206000,
+      "summary": [
+        "Implemented AccountDataLoader (full load, per-file progress, cancellation, incremental single-file reload, duplicate identity handling, double-folded search text), immutable AccountSnapshot, LoadProgress, RelinkOutcome and OrphanRelinker (one UpdateAsync, ambiguity and annotated-target safeguards), plus two appended ProblemCode members. Full Core test suite and solution build pass with no warnings."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Problems/ProblemCode.cs",
+          "src/Zephyr.Core/Library/AccountDataLoader.cs",
+          "src/Zephyr.Core/Library/AccountSnapshot.cs",
+          "src/Zephyr.Core/Library/LoadProgress.cs",
+          "src/Zephyr.Core/Library/LoadedFile.cs",
+          "src/Zephyr.Core/Library/OrphanRelinker.cs",
+          "src/Zephyr.Core/Library/RelinkOutcome.cs",
+          "src/Zephyr.Core/Library/SnapshotLoadResult.cs",
+          "src/Zephyr.Core/Library/SnapshotOperation.cs",
+          "tests/Zephyr.Core.Tests/Library/AccountDataLoaderTests.cs",
+          "tests/Zephyr.Core.Tests/Library/OrphanRelinkerTests.cs",
+          "tests/Zephyr.Core.Tests/Library/LibraryTestKit.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T20:55:08Z",
+          "note": "Operation carries no identity, so the loader re-reads each file's raw lines and hashes Source.FirstLine..LastLine via OperationIdentity (blank lines inside a legacy record's range are part of its identity). Added public types beyond the WP list: SnapshotOperation, LoadedFile, SnapshotLoadResult, RelinkResult. Loader is built with an IBankProfile; LoadAsync/ReloadFileAsync take Account and ReceiptLibrary.",
+          "loc": "src/Zephyr.Core/Library/AccountDataLoader.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:55:08Z",
+          "note": "StatementParser.ParseFile reads the file and the loader reads it again for raw lines; an overload returning the RawFile would avoid the double read.",
+          "loc": "src/Zephyr.Core/Banks/StatementParser.cs"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:55:08Z",
+          "note": "ZephyrJsonStore has no write counter, so the single-write test compares FileSystemWatcher event counts with a single-write baseline. Also nothing yet fills OperationEntry.ContentKey when a tag or note is saved; the tagging service must set it or relinking never fires.",
+          "loc": "tests/Zephyr.Core.Tests/Library/OrphanRelinkerTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:55:22Z",
+      "completed_at": "2026-12-06T20:55:44Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Build succeeded; full Zephyr.Core.Tests suite passes (344/344). Each of the 7 ACs maps to a passing test in AccountDataLoaderTests/OrphanRelinkerTests (duplicates, progress, cancellation, incremental reload, prepend relink, ambiguous/annotated/single-write, no-relinker, mid-word wrap search)."
+      ],
+      "metrics": {
+        "tests_passed": 344,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "medium",
+          "timestamp": "2026-12-06T20:55:44Z",
+          "note": "Nothing populates OperationEntry.ContentKey when a tag/note is saved (per developer); relinking never fires in real use until the tagging service sets it. Needs a downstream WP/test.",
+          "loc": "src/Zephyr.Core/Library/OrphanRelinker.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:55:44Z",
+          "note": "Single-write test relies on FileSystemWatcher event counts (potentially timing-sensitive); a write counter on the store would be more deterministic.",
+          "loc": "tests/Zephyr.Core.Tests/Library/OrphanRelinkerTests.cs"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:55:44Z",
+          "note": "No test for empty account folder or concurrent reload; cancellation runs the parse via Task.Run with CancellationToken.None, relying on in-loop checks only.",
+          "loc": "src/Zephyr.Core/Library/AccountDataLoader.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:55:54Z",
+      "completed_at": "2026-12-06T20:56:09Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Audited AccountDataLoader and OrphanRelinker across all 14 areas. No new dependencies, no network/crypto-sensitive surface beyond SHA-256 content keys, no path construction from external input, and relinker never overwrites annotated targets. No Critical/High/Medium findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Library/AccountDataLoader.cs",
+          "src/Zephyr.Core/Library/OrphanRelinker.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:56:09Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:56:21Z",
+      "completed_at": "2026-12-06T20:56:33Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Reviewed AccountDataLoader and OrphanRelinker. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Clean separation of parse, merge and relink. The relink plan is pure and the commit is a single UpdateAsync that re-checks against the fresh document."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-06T20:56:33Z",
+          "note": "[documentation-forward] Document that relinking only fires when OperationEntry.ContentKey is populated on tag/note save (not yet done by any service), and that load-time relinking writes operations.json. Also note the extra public types SnapshotOperation, LoadedFile, SnapshotLoadResult and RelinkResult."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:56:33Z",
+          "note": "Follow-up: StatementParser.ParseFile plus the loader's re-read double-reads each file; a RawFile-returning overload would remove it. Single-write test uses FileSystemWatcher counts, which may be timing-sensitive."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:56:46Z",
+      "completed_at": "2026-12-06T20:57:18Z",
+      "duration_ms": 32000,
+      "summary": [
+        "Added a README subsection \"Account data loader and orphan relinker\" covering loader behaviour, identity and content key, double-folded search text, incremental reload, relinker rules, the extra public types, load-time writes to operations.json, and the ContentKey-population limitation (all documentation-forward items from the Reviewer addressed)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "medium",
+          "timestamp": "2026-12-06T20:57:12Z",
+          "note": "README documents relinking as inert until a tagging service populates OperationEntry.ContentKey on save; revisit this limitation note once that service WP lands. The README ProblemCode paragraph still lists only Unknown and EventHandlerFailed.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T20:57:18Z",
+  "last_updated": "2026-12-06T20:57:18Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T20:55:08Z",
+      "notes": [
+        "Ledger_add_observation failed during the run (needed project_path), so observations are in the completion comments only. Relinker treats an orphan as ambiguous when several current ops or several orphans share a contentKey; an annotated sole target leaves the orphan untouched with no problem."
+      ]
+    }
+  ]
+}

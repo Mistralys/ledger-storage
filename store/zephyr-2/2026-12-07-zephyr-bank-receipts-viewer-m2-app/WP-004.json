@@ -1,0 +1,195 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Entry point, AppBootstrap.InitializeStorage and CrashLogWriter",
+  "description": "**Plan Context:** Build the Zephyr WPF application (C#, .NET 10) on top of the shipped Zephyr.Core library: account selector, five tabs, shared controls, add-receipt widget, live updates and EN/DE/FR localization, with all logic in view models tested through internal seams.\n\n**Description:** Provide the custom synchronous `Program.Main`, the WPF-free storage bootstrap that M3's self-check will reuse, and the testable crash-log writer.\n\n**Scope:**\n- `src/Zephyr.App/Program.cs`, `src/Zephyr.App/App.xaml(.cs)` (built as `Page`)\n- `src/Zephyr.App/Shell/AppBootstrap.cs` (`InitializeStorage` only), `Shell/AppStorage.cs`, `Shell/CrashLogWriter.cs`\n- `tests/Zephyr.App.Tests/Shell/StartupTests.cs`, `Shell/CrashLogWriterTests.cs`\n\n**Deliverables:**\n- `[STAThread] internal static int Main(string[] args)`, synchronous; the GUI branch runs `new App().Run()` and returns its exit code; `Main` only installs the crash hooks (`AppDomain.UnhandledException`, `TaskScheduler.UnobservedTaskException`, dispatcher unhandled-exception event), for GUI mode only.\n- `AppBootstrap.InitializeStorage(string baseDirectory)` building `AppPaths`, calling `EnsureDataDirectory()`, constructing `AccountRegistryRepository`, `SettingsRepository` (its `Load()` triggers the lazy SQLite migration), `BankRegistry([AssemblyMarker.Assembly])` and `AccountService`, returning the `AppStorage` record (paths, registry repo, settings repo, loaded `Settings`, `BankRegistry`, `AccountService`); touches no WPF type.\n- `CrashLogWriter(logDirectory, TimeProvider)` with `Write(Exception, string origin)` appending a timestamped entry to a dated log file under `data/logs/`, never throwing.\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A custom `Main` and `AppBootstrap` let M3's `--self-check` initialize storage before any WPF object exists, making M3 an additive branch; `Main` stays synchronous because WPF needs a single STA thread and async `Main` can resume elsewhere. `CrashLogWriter` exists so the logic is testable outside untestable `Main`.\n\n**Rejected Approaches:** Keeping the WPF-generated `Main` and having M3 retrofit a branch; a second console exe for self-check (doubles shipped surface); `async Task<int> Main` with `[STAThread]` (may resume on another thread after an await).\n\n**Notes:** `AppBootstrap.cs` is also extended by WP-007 (`VerifyResources`); WP-007 must follow. `Program.cs` GUI branch needs the composition root from WP-005, which will wire `App` startup; keep the GUI branch minimal here. Seam owned by M2 and consumed by M3 (shape pinned in the plan).\n\n**Code Observations:** `AppPaths(baseDirectory)`, `EnsureDataDirectory()`, `DataDirectory`; SQLite migrations run lazily on first `SqliteDatabase.Open()` [brief]. `SettingsRepository.Load()/Save()` are synchronous and persist `window` [brief]. `AccountRegistryRepository` has `GetLastUsed/SetLastUsed` [brief]. `AssemblyMarker.Assembly` is public [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`StartupTests`: `InitializeStorage` over a temp base directory creates `data/` lazily with no WPF `Application` present.",
+      "met": true
+    },
+    {
+      "criterion": "`StartupTests`: on a second call, the account registry, settings (including `Window`) and the last-used account are restored.",
+      "met": true
+    },
+    {
+      "criterion": "`CrashLogWriterTests`: `Write` creates `data/logs/` lazily, appends an entry with timestamp (`FakeTimeProvider`), exception type, message and origin.",
+      "met": true
+    },
+    {
+      "criterion": "`CrashLogWriterTests`: `Write` does not throw when the log directory is unwritable.",
+      "met": true
+    },
+    {
+      "criterion": "`Main` is declared `[STAThread] internal static int Main(string[] args)` (synchronous), the WPF-generated `Main` is suppressed, and `cli.cmd build` stays at zero warnings.",
+      "met": true
+    },
+    {
+      "criterion": "`Main` installs the three crash hooks (`AppDomain.UnhandledException`, `TaskScheduler.UnobservedTaskException`, dispatcher unhandled-exception) in the GUI branch only, each delegating to `CrashLogWriter.Write`, and contains no other logic (verified by code inspection in review; hook installation itself is untestable without WPF).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-07T07:56:45Z",
+      "completed_at": "2026-12-07T07:58:11Z",
+      "duration_ms": 86000,
+      "summary": [
+        "Added custom synchronous Program.Main with three crash hooks, WPF-free AppBootstrap.InitializeStorage returning AppStorage, CrashLogWriter, App.xaml built as Page, plus StartupTests and CrashLogWriterTests. Build has zero warnings; test and format are green."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Program.cs",
+          "src/Zephyr.App/App.xaml.cs",
+          "src/Zephyr.App/Zephyr.App.csproj",
+          "src/Zephyr.App/Shell/AppBootstrap.cs",
+          "src/Zephyr.App/Shell/AppStorage.cs",
+          "src/Zephyr.App/Shell/CrashLogWriter.cs",
+          "tests/Zephyr.App.Tests/Shell/StartupTests.cs",
+          "tests/Zephyr.App.Tests/Shell/CrashLogWriterTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-07T07:58:11Z",
+          "note": "ApplicationDefinition Remove plus Page Include for App.xaml suppresses the generated Main; App ctor calls InitializeComponent explicitly.",
+          "loc": "src/Zephyr.App/Zephyr.App.csproj"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-07T07:58:11Z",
+          "note": "One file per UTC day (crash-yyyy-MM-dd.log); Write swallows all exceptions and locks around the append.",
+          "loc": "src/Zephyr.App/Shell/CrashLogWriter.cs"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-07T07:58:11Z",
+          "note": "The WPF project has no implicit usings, so System.IO and System.Threading.Tasks are imported explicitly; consider enabling ImplicitUsings in Zephyr.App.csproj for consistency with Core.",
+          "loc": "src/Zephyr.App/Program.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-07T07:58:11Z",
+          "note": "Main always runs the GUI branch for now; M3 should add the --self-check branch before the hooks and App creation.",
+          "loc": "src/Zephyr.App/Program.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-07T07:58:39Z",
+      "completed_at": "2026-12-07T07:59:56Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Build has zero warnings; format is verified OK; 5 App tests and 492 Core tests pass over repeated runs. Code inspection confirms Main is [STAThread] internal static int, synchronous, with the generated Main suppressed via ApplicationDefinition Remove plus Page Include. The three crash hooks delegate to CrashLogWriter.Write. One earlier cli.cmd test run failed once and was not reproducible."
+      ],
+      "metrics": {
+        "tests_passed": 497,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "regression",
+          "priority": "medium",
+          "timestamp": "2026-12-07T07:59:48Z",
+          "note": "First cli.cmd test run right after build exited with code 1; three later runs and a direct dotnet test --no-build were all green (5 App + 492 Core). Possible transient flake (file lock or build/test race); not reproduced, watch for recurrence.",
+          "loc": "cli.cmd test"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-07T07:59:48Z",
+          "note": "Untested: CrashLogWriter with concurrent Write calls, a null/empty origin, and an exception whose Message throws. The Write path swallows all exceptions so these are safe by design, but no test pins it. Also the unwritable-dir test relies on a file blocking a directory, which is fine on Windows.",
+          "loc": "tests/Zephyr.App.Tests/Shell/CrashLogWriterTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:00:04Z",
+      "completed_at": "2026-12-07T08:00:21Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed 8 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Main is synchronous [STAThread], installs three hooks that only delegate to CrashLogWriter; InitializeStorage is WPF-free; CrashLogWriter never throws."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:00:21Z",
+          "note": "[documentation-forward] Document in docs/architecture.md the custom Main entry (App.xaml built as Page), AppBootstrap.InitializeStorage seam, and crash logs at data/logs/crash-yyyy-MM-dd.log."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:00:35Z",
+      "completed_at": "2026-12-07T08:00:52Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Addressed the reviewer documentation-forward item: added an \"App entry point and startup\" section to docs/architecture.md covering the custom synchronous Main (App.xaml built as Page), the AppBootstrap.InitializeStorage seam and AppStorage, and crash logs at data/logs/crash-yyyy-MM-dd.log. Verified against Program.cs and AppBootstrap.cs."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/architecture.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:00:56Z",
+          "note": "architecture.md title reads \"Architecture (Core, M1)\" but the file now also covers Zephyr.App startup; retitle. AGENTS.md Layout table also lacks src/Zephyr.App and tests/Zephyr.App.Tests.",
+          "loc": "docs/architecture.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-07T08:00:52Z",
+  "last_updated": "2026-12-07T08:00:56Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-07T07:58:11Z",
+      "notes": [
+        "Crash log directory is data/logs under AppPaths.Default. AppStorage is internal; WP-007 extends AppBootstrap with VerifyResources."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-12-07T07:59:56Z",
+      "notes": [
+        "Possible one-off flake in the first cli.cmd test run (not reproduced). Hooks are installed unconditionally in Main; M3 must add the --self-check branch before them."
+      ]
+    }
+  ]
+}

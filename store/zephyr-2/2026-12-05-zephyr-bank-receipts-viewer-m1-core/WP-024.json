@@ -1,0 +1,216 @@
+{
+  "work_package_id": "WP-024",
+  "title": "Receipt import service",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement the two-phase `ReceiptImportService` with month detection, safe file naming, collision handling and re-link result.\n\n**Scope:**\n- `src/Zephyr.Core/Import/` (`ReceiptImportService(AccountSession)`, `ReceiptFileName`, `ImportPlan`, `ImportResult`, `ImportKind`, `ImportOutcome`, `CollisionChoice`, `CollisionInfo`)\n- tests `Import/ReceiptFileNameTests`, `Import/ReceiptImportServiceTests`\n\n**Deliverables:**\n- `Plan(source, year?, month?, name?)` pure and side-effect free returning `ImportPlan` (detected or suggested month, `NeedsMonth`, `TargetPath`, `CollisionInfo` with annotated-operation count); `ExecuteAsync(plan, CollisionChoice, overwriteConfirmed, cancellationToken)` returning `ImportResult` with `RelinkOutcome` for a replaced CSV (awaits `AccountSession.ReloadAsync`).\n- Records and enums exactly as pinned in the plan.\n- `.csv` and `.pdf` only; CSV month detection by dry-run parse with the account's bank (one month detected, several suggest most frequent, zero/unsupported ask); PDFs always ask.\n- `ReceiptFileName` builder (`{MM} - {name}.{ext}` or `{MM}.{ext}`, lowercase extension, padded month); name sanitization (separators, invalid chars, reserved device names, trailing dots/spaces, whitespace collapse, 100-char cap, reject empty path components such as `..`); containment check against the account root; overwrite only with an explicit flag; copy via temp file then move; source never modified; year folder created on demand.\n\n**Estimated Complexity:** High\n\n**Rationale:** The two-phase shape pins the seam M2's dialog needs: `Plan` is pure and `ExecuteAsync` awaits the reload and re-link so the UI gets the outcome rather than waiting for the watcher.\n\n**Rejected Approaches:** Prose-level import surface settled during implementation (makes M2 loop back into M1).\n\n**Notes:** High complexity justified: the plan/execute split, sanitization, containment and relink result are one coherent surface with shared tests. Depends on WP-009, WP-015, WP-017, WP-019. Rationale: asking for the PDF month is acceptable to the user, so no PDF month detection is built (PDF text extraction is out of scope).\n\n**Code Observations:** Insights `b2806461-…`, `66444c92-…`, `527dbb7a-…`: validate every path branch, guard at the path-construction boundary, pair slug allowlists with a length bound. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-009",
+    "WP-015",
+    "WP-017",
+    "WP-019"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`Plan` has no side effects and reports detection and collision info including how many operations of the existing CSV carry tags or notes.",
+      "met": true
+    },
+    {
+      "criterion": "CSV month detection works for single-month, multi-month (most-frequent suggestion) and unsupported files; PDFs always set `NeedsMonth` when year/month are not supplied.",
+      "met": true
+    },
+    {
+      "criterion": "Target names are `{MM} - {name}.{ext}` or `{MM}.{ext}`; names with separators, `..`, reserved names or over 100 characters are sanitized or rejected and can never escape the account folder.",
+      "met": true
+    },
+    {
+      "criterion": "An existing target yields a collision outcome (`Cancel`, `Rename`, `Overwrite`); overwrite requires the explicit flag; the source file is never modified; the year folder is created on demand.",
+      "met": true
+    },
+    {
+      "criterion": "`ExecuteAsync` of a replaced CSV returns an `ImportResult` whose `RelinkOutcome` carries moved and ambiguous counts.",
+      "met": true
+    },
+    {
+      "criterion": "The service accepts `.csv` and `.pdf` only and rejects other extensions with a typed error.",
+      "met": true
+    },
+    {
+      "criterion": "The file is copied via a temp file then moved: a failed copy leaves no partial file at the target path.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:14:04Z",
+      "completed_at": "2026-12-06T21:16:44Z",
+      "duration_ms": 160000,
+      "summary": [
+        "Implemented the two-phase ReceiptImportService (pure Plan, ExecuteAsync with reload and RelinkOutcome), ReceiptFileName builder/sanitizer/containment check, the pinned records and enums, and typed ImportException hierarchy; added tests. Full Core suite passes with zero warnings."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Import/ImportKind.cs",
+          "src/Zephyr.Core/Import/ImportOutcome.cs",
+          "src/Zephyr.Core/Import/CollisionChoice.cs",
+          "src/Zephyr.Core/Import/CollisionInfo.cs",
+          "src/Zephyr.Core/Import/ImportPlan.cs",
+          "src/Zephyr.Core/Import/ImportResult.cs",
+          "src/Zephyr.Core/Import/ImportExceptions.cs",
+          "src/Zephyr.Core/Import/ReceiptFileName.cs",
+          "src/Zephyr.Core/Import/ReceiptImportService.cs",
+          "src/Zephyr.Core/Library/AccountSession.cs",
+          "tests/Zephyr.Core.Tests/Import/ReceiptFileNameTests.cs",
+          "tests/Zephyr.Core.Tests/Import/ReceiptImportServiceTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-12-06T21:16:44Z",
+          "note": "ExecuteAsync never trusts plan.TargetPath: it recomputes the target from year, month, name and kind through ReceiptFileName.ResolveTarget (containment check), re-checks collision at execution time, and refuses year folders that are reparse points. Plan with ambiguous or no month leaves TargetPath null; ExecuteAsync throws ImportMonthRequiredException.",
+          "loc": "src/Zephyr.Core/Import/ReceiptImportService.cs"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T21:16:44Z",
+          "note": "Added an internal Profile property (bank profile resolved at open) so the import service can dry-run parse with the account's bank without a second registry; public pinned members unchanged.",
+          "loc": "src/Zephyr.Core/Library/AccountSession.cs"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T21:16:44Z",
+          "note": "Reserved device names and relative components (.., .) in the name are rejected with InvalidImportNameException rather than silently altered; separators and invalid characters are stripped. Rename collision uses '{stem} (N).ext'. Reload runs after every write, but Relink is reported only for a replaced CSV.",
+          "loc": "src/Zephyr.Core/Import/ReceiptFileName.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:16:44Z",
+          "note": "Tests for the failed-move path rely on Windows exclusive file locking; a cross-platform fault injection seam (file-system abstraction) would be needed if Core ever runs elsewhere.",
+          "loc": "src/Zephyr.Core/Import/ReceiptImportService.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:17:23Z",
+      "completed_at": "2026-12-06T21:17:42Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Build OK; full Core suite 490/490 pass. Reviewed ReceiptImportService and ReceiptFileName against all 7 ACs; each has dedicated tests (pure Plan, detection single/multi/unsupported/PDF, name sanitization and containment, collision choices with overwrite flag, relink outcome, typed extension errors, failed move leaves no partial file)."
+      ],
+      "metrics": {
+        "tests_passed": 490,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:17:42Z",
+          "note": "Untested: source file located inside the account folder and equal to the target (self-copy with Overwrite), and reserved device names with extension-like suffixes e.g. 'NUL.txt' (code handles via stem split, only partially covered by Sanitize_RejectsUnusableNames).",
+          "loc": "src/Zephyr.Core/Import/ReceiptImportService.cs"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:17:42Z",
+          "note": "EnsureNotLink (reparse-point year folder -> ImportPathEscapeException) has no test; needs symlink/junction creation which may need privileges.",
+          "loc": "src/Zephyr.Core/Import/ReceiptImportService.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:19:26Z",
+      "completed_at": "2026-12-06T21:19:45Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Audited ReceiptImportService and ReceiptFileName across all 14 areas. The path-construction guard is sound. Sanitize strips separators and invalid characters (including ':' so no alternate data streams), rejects '.' and '..' components and reserved device names, and caps the name at 100 characters. ResolveTarget re-verifies containment, and ExecuteAsync recomputes the target instead of trusting plan.TargetPath. Only .csv and .pdf are accepted, overwrite needs an explicit flag, and the source is opened read-only. The copy goes through a temp file then a move. No Critical, High or Medium findings; 2 Low hardening observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Import/ReceiptImportService.cs",
+          "src/Zephyr.Core/Import/ReceiptFileName.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:19:45Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:20:26Z",
+      "completed_at": "2026-12-06T21:20:47Z",
+      "duration_ms": 21000,
+      "summary": [
+        "Reviewed ReceiptImportService and ReceiptFileName. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The plan/execute split, the single path guard and the temp-then-move copy are cleanly structured and maintainable. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:20:47Z",
+          "note": "Benign TOCTOU in Rename path and untested self-copy with Overwrite; both deferrable."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:21:15Z",
+      "completed_at": "2026-12-06T21:21:45Z",
+      "duration_ms": 30000,
+      "summary": [
+        "Added a \"Receipt import\" section to README.md covering the two-phase Plan/ExecuteAsync API, month detection, collision choices, reload/re-link result, copy safety, file name sanitization, typed errors and known test gaps. No documentation-forward items from code review."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:21:45Z",
+          "note": "The README Account session section does not cross-reference the new Receipt import section even though ExecuteAsync drives ReloadAsync; also README is growing large and could be split into per-module docs.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T21:21:45Z",
+  "last_updated": "2026-12-06T21:21:45Z"
+}

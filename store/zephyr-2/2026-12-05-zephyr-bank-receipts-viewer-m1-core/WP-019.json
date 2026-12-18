@@ -1,0 +1,176 @@
+{
+  "work_package_id": "WP-019",
+  "title": "AccountSession and the pinned session contract",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement `AccountSession` exactly as pinned in the plan: async factory, members, events with threading rule, `ReloadAsync` ordering guarantee and the three public EventArgs types.\n\n**Scope:**\n- `src/Zephyr.Core/Library/AccountSession`, `SnapshotChangedEventArgs`, `StoreChangedEventArgs`, `ProblemsChangedEventArgs`, `StoreKind`\n- test `Library/AccountSessionTests`\n\n**Deliverables:**\n- `AccountSession.OpenAsync(Account, IProgress<LoadProgress>?, CancellationToken)` (the only creation path); members `Account`, `Snapshot`, `Library`, `Problems`, stores `Metadata`, `Tags`, `OperationData`, `FilterPresets`, events `SnapshotChanged`, `StoreChanged`, `ProblemsChanged`, `Task<RelinkOutcome> ReloadAsync(CancellationToken = default)`, `ValueTask DisposeAsync()`.\n- Three `public sealed` EventArgs classes deriving `EventArgs` with public constructors `SnapshotChangedEventArgs(AccountSnapshot)`, `StoreChangedEventArgs(StoreKind, bool isExternal)`, `ProblemsChangedEventArgs(IReadOnlyList<ImportProblem>)`; public enum `StoreKind { Metadata, Tags, OperationData, FilterPresets }`.\n- Threading rule: events raised on a background thread, after the new snapshot is atomically published, no captured `SynchronizationContext`.\n- `ReloadAsync` ordering: completes only after every event is raised and every handler returned; order `SnapshotChanged` (always), `StoreChanged` per changed store (today `OperationData` from the re-link, `IsExternal = false`), `ProblemsChanged` only when the problems list changed; a throwing handler neither stops later handlers nor fails the reload and is recorded as an `EventHandlerFailed` warning problem added before the `ProblemsChanged` comparison (a throwing `ProblemsChanged` handler is recorded after the comparison).\n- Wires `FolderWatcher` (WP-018), `AccountDataLoader` and `OrphanRelinker` (WP-017) so watcher-triggered reloads follow the same order.\n\n**Estimated Complexity:** High\n\n**Rationale:** The surface is frozen at the Core gate and M2/M3 consume it unchanged; deferring signatures would make M2 discover gaps and loop back into M1.\n\n**Rejected Approaches:** Prose-level surface settled during implementation; an `IAccountSessionApi` facade (adds a layer when M2 already tests against real sessions over temp folders).\n\n**Notes:** High complexity justified: the session contract is a single frozen public surface whose members are interlinked through the reload ordering. Depends on WP-014, WP-016, WP-017, WP-018. Importers and services (WP-023, WP-024) take the session as constructor input.\n\n**Code Observations:** M2's `SessionChangeRelayTests` construct the EventArgs from `Zephyr.App.Tests` without `InternalsVisibleTo`, hence public constructors. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-014",
+    "WP-016",
+    "WP-017",
+    "WP-018"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Every pinned member exists with the pinned signature and is called in `AccountSessionTests`; each EventArgs type is constructed with `new` from the test assembly.",
+      "met": true
+    },
+    {
+      "criterion": "`OpenAsync` reports progress for every file; cancellation mid-load throws `OperationCanceledException` and leaves no session open.",
+      "met": true
+    },
+    {
+      "criterion": "Change events arrive on a thread other than the caller's, only after the new snapshot is published (a handler reading `Snapshot` sees the new value).",
+      "met": true
+    },
+    {
+      "criterion": "`ReloadAsync` raises `SnapshotChanged`, then `StoreChanged` (when the re-link wrote), then `ProblemsChanged` (only when problems changed), and no handler is still running when the returned task completes.",
+      "met": true
+    },
+    {
+      "criterion": "A throwing handler does not fail the reload; a throwing `SnapshotChanged` handler yields an `EventHandlerFailed` warning problem delivered by that same reload's `ProblemsChanged`.",
+      "met": true
+    },
+    {
+      "criterion": "`AccountSession.Library.RootPath` equals the normalized account folder form pinned in WP-016.",
+      "met": true
+    },
+    {
+      "criterion": "Files added or changed in an open folder (CSV, PDF, and `.zephyr/*.json` changed externally) are reflected in `Snapshot` and stores within about two seconds without restart.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:57:29Z",
+      "completed_at": "2026-12-06T21:00:15Z",
+      "duration_ms": 166000,
+      "summary": [
+        "Implemented AccountSession with the pinned members, three public sealed EventArgs, StoreKind, ordered ReloadAsync with handler-failure recording, and watcher wiring.",
+        "Added nullable init-only Account.FolderPath (set by AccountService) because the pinned OpenAsync signature carries no folder."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Library/AccountSession.cs",
+          "src/Zephyr.Core/Library/SnapshotChangedEventArgs.cs",
+          "src/Zephyr.Core/Library/StoreChangedEventArgs.cs",
+          "src/Zephyr.Core/Library/ProblemsChangedEventArgs.cs",
+          "src/Zephyr.Core/Library/StoreKind.cs",
+          "src/Zephyr.Core/Accounts/Account.cs",
+          "src/Zephyr.Core/Accounts/AccountService.cs",
+          "tests/Zephyr.Core.Tests/Library/AccountSessionTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "high",
+          "timestamp": "2026-12-06T21:00:15Z",
+          "note": "Account.FolderPath added (init, nullable) since pinned OpenAsync has no folder input; bank profile resolved via lazy BankRegistry over Core assembly.",
+          "loc": "src/Zephyr.Core/Accounts/Account.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:00:15Z",
+          "note": "Watcher reloads are full reloads, not incremental; handler-failure problems have empty RelativePath.",
+          "loc": "src/Zephyr.Core/Library/AccountSession.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:06:31Z",
+      "completed_at": "2026-12-06T21:07:14Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Build clean with -warnaserror (0 warnings), full suite 423/423 pass, AccountSessionTests 13/13 stable over 5 runs. Code review of AccountSession confirms pinned surface, thread-pool event raising after publish, ordered events, handler failure recording, watcher wiring."
+      ],
+      "metrics": {
+        "tests_passed": 423,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:07:14Z",
+          "note": "Throwing ProblemsChanged handler failure is appended post-event, causing a repeat ProblemsChanged on next reload; consider pinning with a test.",
+          "loc": "src/Zephyr.Core/Library/AccountSession.cs"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:10:05Z",
+      "completed_at": "2026-12-06T21:10:25Z",
+      "duration_ms": 20000,
+      "summary": [
+        "Reviewed AccountSession. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Reload serialisation, publish-before-raise, failure-isolated handlers and dispose ordering are sound."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:10:25Z",
+          "note": "[documentation-forward] Core docs should note the new Account.FolderPath (set by AccountService, required by AccountSession.OpenAsync) and that a throwing ProblemsChanged handler's failure surfaces on the next reload's ProblemsChanged."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:10:57Z",
+      "completed_at": "2026-12-06T21:11:28Z",
+      "duration_ms": 31000,
+      "summary": [
+        "Added an 'Account session' section to README.md covering OpenAsync, members, events, threading rule, ReloadAsync ordering and handler-failure recording.",
+        "Documented Account.FolderPath (set by AccountService, required by OpenAsync) in the new section and the Core primitives Account entry.",
+        "Addressed the reviewer documentation-forward: a throwing ProblemsChanged handler's failure surfaces on the next reload's ProblemsChanged."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:11:21Z",
+          "note": "Account service section does not mention that loaded accounts carry FolderPath; Account session section covers it. Also the OrphanRelinker 'known limitation' paragraph should be re-verified once the tagging service sets ContentKey.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T21:11:28Z",
+  "last_updated": "2026-12-06T21:11:28Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T21:00:15Z",
+      "notes": [
+        "Verification: full dotnet test green; AccountSessionTests stable over repeated runs; build 0 warnings. Note Account.FolderPath decision."
+      ]
+    }
+  ]
+}

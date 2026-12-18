@@ -1,0 +1,182 @@
+{
+  "work_package_id": "WP-016",
+  "title": "Receipt folder scanner and ReceiptLibrary",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement discovery of receipt files by the folder rules and the immutable `ReceiptLibrary` index with month availability, `RootPath` and `Contains`.\n\n**Scope:**\n- `src/Zephyr.Core/Library/` (`ReceiptFolderScanner`, `ReceiptLibrary`, `MonthAvailability`)\n- tests `Library/ReceiptFolderScannerTests`, `Library/MonthAvailabilityTests`\n\n**Deliverables:**\n- `ReceiptFolderScanner`: year folders `^\\d{4}$`, month prefix `^(0?[1-9]|1[0-2])(?!\\d)`, extensions `.csv`/`.pdf`/`.ofx` case-insensitive, ignores `.zephyr`, other folders and unrelated files, `.ofx` ignored, text after the month number ignored.\n- `ReceiptLibrary`: year/month/file index, `MonthAvailability` lookup (`HasCsv`, `MissingCsv`, `OutsideArchive`; outside = before the first or after the last month with any CSV or PDF), `string RootPath`, `bool Contains(string fullPath)`.\n- `RootPath` = `Path.GetFullPath(accountFolder)` with trailing separator removed via `Path.TrimEndingDirectorySeparator`, case and platform separator preserved, drive root keeping its single trailing separator, computed once at construction.\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-006. `AccountSession.Library.RootPath` equality is asserted in WP-019. The scanner is the sole source of files that `PdfLocator` (WP-022) and `OpenPdf` (M2) may offer.\n\n**Code Observations:** Fixture folders include `2016/3 - Relevé Mars.csv` (unpadded), `2015/07.csv`, `2016/08 - Relevé  Août.csv` (double space), `2016/04 - Relevé Avril.CSV`/`.PDF`, `2016/02 - Relevé Février.pdf` (no CSV), OFX stubs, `misc/01 - not-a-year-folder.csv`. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Only four-digit year folders are scanned; month prefixes padded or unpadded accepted, month 0 and 13 rejected; extensions case-insensitive; `.ofx`, `.zephyr`, other folders (e.g. `misc/`) and unrelated files (e.g. `2019/notes.txt`) ignored; text after the number ignored (e.g. `07.csv`, double space names).",
+      "met": true
+    },
+    {
+      "criterion": "`MonthAvailability` flags months with only a PDF or no file inside the archive range as `MissingCsv` and months before the first/after the last file as `OutsideArchive`; gap months flagged.",
+      "met": true
+    },
+    {
+      "criterion": "`RootPath` equals the exact normalized form for input with a trailing separator, without one, with `..` segments and with relative input; preserves case; keeps the trailing separator for a drive root such as `C:\\`.",
+      "met": true
+    },
+    {
+      "criterion": "`Contains` is true for every scanner-discovered file and false for ignored files, `.ofx` files, paths under other roots, and paths that differ from a discovered file only by `..` normalization or case-altered segments the scanner did not report.",
+      "met": true
+    },
+    {
+      "criterion": "No path discovered or supplied can resolve outside the account folder.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:36:24Z",
+      "completed_at": "2026-12-06T18:37:47Z",
+      "duration_ms": 83000,
+      "summary": [
+        "Implemented ReceiptFolderScanner, ReceiptLibrary (RootPath, Contains, GetAvailability), MonthAvailability, ReceiptFile/ReceiptFileKind with tests. Scanner skips symlink/junction folders and files. Full Core suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Library/ReceiptFileKind.cs",
+          "src/Zephyr.Core/Library/MonthAvailability.cs",
+          "src/Zephyr.Core/Library/ReceiptFile.cs",
+          "src/Zephyr.Core/Library/ReceiptFolderScanner.cs",
+          "src/Zephyr.Core/Library/ReceiptLibrary.cs",
+          "tests/Zephyr.Core.Tests/Library/ReceiptFolderScannerTests.cs",
+          "tests/Zephyr.Core.Tests/Library/MonthAvailabilityTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T18:37:47Z",
+          "note": "Scanner ignores reparse-point (link) year folders and files so discovered paths cannot leave the account folder; Contains is an exact ordinal match against scanner-reported paths. MonthAvailability is an enum queried via ReceiptLibrary.GetAvailability. Verified with dotnet test of Zephyr.Core.Tests.",
+          "loc": "src/Zephyr.Core/Library/ReceiptFolderScanner.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:39:16Z",
+      "completed_at": "2026-12-06T18:39:31Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Build OK; full suite 169 passed, 0 failed. Scanner theory covers padded/unpadded months, 0/13, case-insensitive extensions, ofx, .zephyr, misc, notes.txt, bad year folders, nested subfolders. Availability, RootPath normalization, drive root, link-skipping and Contains exact-match behaviour reviewed and tested."
+      ],
+      "metrics": {
+        "tests_passed": 169,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:39:31Z",
+          "note": "Link-skipping test (Scan_DoesNotFollowLinkedYearFolders) covers year folders; linked files inside a year folder are not obviously tested, and symlink creation may need privileges on Windows.",
+          "loc": "tests/Zephyr.Core.Tests/Library/ReceiptFolderScannerTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:40:37Z",
+      "completed_at": "2026-12-06T18:40:50Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Audited ReceiptFolderScanner and ReceiptLibrary across all 14 areas. The scanner skips reparse-point year folders and files, so discovered paths stay under the account folder. Names are matched by strict anchored regexes (source-generated, with a negative lookahead, so no ReDoS). IO errors are swallowed safely, and Contains is an exact ordinal allowlist with no normalization bypass. No network or dependencies. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Library/ReceiptFolderScanner.cs",
+          "src/Zephyr.Core/Library/ReceiptLibrary.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:40:50Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:42:32Z",
+      "completed_at": "2026-12-06T18:42:47Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Reviewed ReceiptFolderScanner and ReceiptLibrary. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Immutable index, allowlist Contains, link skipping, deterministic ordering. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:42:47Z",
+          "note": "[documentation-forward] Core docs should state the scanner rules (year folder, month prefix, extensions, ignored items, links skipped), that Contains is an exact ordinal match on scanner-reported paths, and the MonthAvailability semantics (HasCsv, MissingCsv, OutsideArchive)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:44:01Z",
+      "completed_at": "2026-12-06T18:44:12Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Added README \"Receipt folder scanner and library\" section: scanner rules, link skipping, RootPath normalization, exact-ordinal Contains semantics and MonthAvailability meanings (reviewer-forwarded item)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:44:12Z",
+          "note": "No new documentation observations; adjacent README sections consistent.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T18:44:12Z",
+  "last_updated": "2026-12-06T18:44:12Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-06T18:42:47Z",
+      "notes": [
+        "Code review PASS. Docs: scanner rules and Contains semantics."
+      ]
+    }
+  ]
+}

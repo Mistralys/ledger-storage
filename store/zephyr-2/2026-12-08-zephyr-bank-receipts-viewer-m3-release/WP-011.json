@@ -1,0 +1,171 @@
+{
+  "work_package_id": "WP-011",
+  "title": "ShellLauncher hardening",
+  "description": "**Plan Context:** M3 turns the finished Zephyr WPF app into a distributable product (headless self-check, portable publish, GitHub release workflow) and closes the carried-over hardening items of M1 and M2, finishing with the README and documentation consolidation.\n\n**Description:** Harden the PDF launcher against UNC, alternate-separator and reparse-point paths so a file outside the library root is never started.\n\n**Scope:**\n- `src/Zephyr.App/Services/ShellLauncher.cs`\n- `tests/Zephyr.App.Tests/Services/ShellLauncherTests.cs`\n\n**Deliverables:**\n- A late re-check immediately before `StartWithShell` that refuses a file whose path, between the file and the library root, contains a reparse point (`FileAttributes.ReparsePoint`), returning the existing `ShellLaunchResult.OutsideRoot`\n- Test cases for UNC, `/` and mixed separators, and a junction\n\n**Estimated Complexity:** Low\n\n**Rationale:** The launcher is the product's only path from user data to `ShellExecute`; the reparse-point policy mirrors the existing `ReceiptFolderScanner.IsLink`.\n\n**Code Observations:** `IsUnderRoot` (L63) does a full-path prefix compare; `Validate` (L83-L96) checks extension, `library.Contains(path)` and `IsUnderRoot`, with no reparse check [brief]. `ReceiptFolderScanner.IsLink` (L69-L83) is `File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)`, true on IOException/UnauthorizedAccess [brief, unverified by the Planner]. `ReceiptImportService` L200 checks `ReparsePoint` on the year folder [brief, unverified].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`IsUnderRoot` is covered by tests with UNC roots, `/` separators and mixed separators.",
+      "met": true
+    },
+    {
+      "criterion": "A PDF reached through a directory junction inside the library root is refused with `OutsideRoot` and nothing is started.",
+      "met": true
+    },
+    {
+      "criterion": "The re-check differs from the first `Validate` call (it adds the reparse-point check) and runs immediately before `StartWithShell`.",
+      "met": true
+    },
+    {
+      "criterion": "No new `ShellLaunchResult` member and no new localization key is added.",
+      "met": true
+    },
+    {
+      "criterion": "The junction test creates its junction in a temp folder and skips with a clear message where junction creation is unavailable.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:41:24Z",
+      "completed_at": "2026-12-08T18:42:48Z",
+      "duration_ms": 84000,
+      "summary": [
+        "ShellLauncher now runs a final reparse-point check (HasReparsePointBelowRoot, walking from the file up to the root, unreadable attribute counts as a link) after the existence check and immediately before the start, returning the existing OutsideRoot. Added UNC, slash and mixed-separator IsUnderRoot tests and a junction test using a self-skipping JunctionFact attribute. Build, test and format green."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Services/ShellLauncher.cs",
+          "tests/Zephyr.App.Tests/Services/ShellLauncherTests.cs",
+          "tests/Zephyr.App.Tests/Services/JunctionFactAttribute.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-08T18:42:48Z",
+          "note": "The reparse check runs after File.Exists so a deleted file still reports Missing; xunit 2.9.3 has no dynamic skip, so JunctionFactAttribute probes junction creation in its constructor and sets Skip with a message.",
+          "loc": "src/Zephyr.App/Services/ShellLauncher.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:42:48Z",
+          "note": "ReceiptFolderScanner.IsLink and ShellLauncher.HasReparsePointBelowRoot encode the same unreadable-means-link policy separately; a shared Core helper could hold it.",
+          "loc": "src/Zephyr.Core/Library/ReceiptFolderScanner.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:45:16Z",
+      "completed_at": "2026-12-08T18:45:31Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Full suite green (App 247, Core 503), build 0 warnings, format clean. ShellLauncherTests: 27 pass including the junction test, which actually ran (not skipped) on this machine and refused with OutsideRoot. Code review: HasReparsePointBelowRoot walks file to root (root excluded), unreadable counts as link, runs right before _start; returns the existing OutsideRoot; no new enum member or localization key. UNC/slash/mixed-separator IsUnderRoot cases exist; junction fact self-skips with a message when creation fails."
+      ],
+      "metrics": {
+        "tests_passed": 750,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:45:31Z",
+          "note": "A file-level symlink and a junction as the root-adjacent directory are covered only by the shared walk, not individually tested; the pre-existing second Validate call remains redundant with the first (no state between them).",
+          "loc": "src/Zephyr.App/Services/ShellLauncher.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:51:07Z",
+      "completed_at": "2026-12-08T18:51:14Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Audited ShellLauncher across all 14 areas. Library membership, prefix containment and the new fail-closed reparse-point walk (file to root) run before ShellExecute; extension is restricted to .pdf. Only a minor TOCTOU residual noted. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Services/ShellLauncher.cs",
+          "tests/Zephyr.App.Tests/Services/ShellLauncherTests.cs",
+          "tests/Zephyr.App.Tests/Services/JunctionFactAttribute.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:51:14Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:51:54Z",
+      "completed_at": "2026-12-08T18:52:01Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Reviewed ShellLauncher. 0 blocking, 0 fix-forward. Fail-closed reparse walk runs immediately before the start; reuses OutsideRoot, no new enum or key; junction test self-skips. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:52:01Z",
+          "note": "The two consecutive Validate calls in OpenPdf are redundant (stateless, nothing between them); drop the second and fix the class summary wording in a later cleanup. The unreadable-means-link policy is duplicated with ReceiptFolderScanner.IsLink; a shared Core helper would hold it once."
+        },
+        {
+          "type": "gold-nugget",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:52:01Z",
+          "note": "JunctionFactAttribute probes capability in its constructor and sets Skip with a message, working around xunit 2.9.3 lacking dynamic skip."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:52:57Z",
+      "completed_at": "2026-12-08T18:53:05Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Updated the \"Guarded PDF launcher\" bullet in docs/architecture.md to describe the new fail-closed reparse-point walk in the final re-check (OutsideRoot, unreadable counts as a link, Missing unaffected). Reviewer raised no documentation-forward items; its cleanup notes are code-level only."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/architecture.md"
+        ]
+      }
+    }
+  ],
+  "status_changed_at": "2026-12-08T18:53:05Z",
+  "last_updated": "2026-12-08T18:53:05Z"
+}

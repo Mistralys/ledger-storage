@@ -1,0 +1,179 @@
+{
+  "work_package_id": "WP-005",
+  "title": "Session infrastructure: relay, holder, scope factory, composition root",
+  "description": "**Plan Context:** Build the Zephyr WPF application (C#, .NET 10) on top of the shipped Zephyr.Core library: account selector, five tabs, shared controls, add-receipt widget, live updates and EN/DE/FR localization, with all logic in view models tested through internal seams.\n\n**Description:** Build the single thread boundary for Core change events and the per-session async DI scope that owns the open `AccountSession`.\n\n**Scope:**\n- `src/Zephyr.App/Shell/ISessionChangeSource.cs`, `Shell/SessionChangeRelay.cs` (with `SessionChangeKinds`), `Shell/SessionHolder.cs`, `Shell/SessionScopeFactory.cs`\n- Composition root (`Microsoft.Extensions.DependencyInjection`, `ValidateScopes` and `ValidateOnBuild`) and app-level singleton registrations\n- `tests/Zephyr.App.Tests/Shell/SessionChangeRelayTests.cs`, `Shell/SessionScopeTests.cs`\n\n**Deliverables:**\n- `ISessionChangeSource` (internal seam exposing the three typed events) with the production adapter over `AccountSession`.\n- `SessionChangeRelay` taking the UI `SynchronizationContext` as a constructor parameter, subscribing through the source, raising `Changed` with `SessionChangeKinds` flags (`Snapshot`, `Stores`, `Problems`); marshals with `Post` only; handlers never throw and are no-ops after disposal; unsubscribes before the scope disposes the session.\n- `SessionHolder` (scoped, `IAsyncDisposable`, sole owner of the session) and `SessionScopeFactory.CreateAsync(Account, IProgress<LoadProgress>?, CancellationToken)`: awaits `OpenAsync` first, then creates the `AsyncServiceScope`; `AccountSession` registered scoped as `sp => sp.GetRequiredService<SessionHolder>().Session`.\n- Composition root registering `BankRegistry`, `AccountService`, settings, `TimeProvider.System` and the UI context as singletons; rule that singletons never hold session-scoped services and session-bound view models are never singletons.\n\n**Estimated Complexity:** High\n\n**Rationale:** Core events come from a watcher thread and touching `PropertyChanged` or an `ObservableCollection` there throws, so one relay is the single tested boundary and Core stays free of UI-context parameters. A scope per session makes disposal on account switch structural; `OpenAsync` is async-only so the session cannot come from a plain DI factory. `ISessionChangeSource` exists so tests can raise one event in isolation.\n\n**Rejected Approaches:** Each view model marshalling itself, or Core raising on a context supplied at session creation (not one tested boundary; UI-context concepts in Core); a hand-written `ShellComposition` plus `ScreenFactory` (viable but loses the idiomatic scope convention); all-singleton registration (a singleton could capture a replaced session); a XAML markup extension is not relevant here.\n\n**Notes:** Justification for High and no split: relay, holder, factory and container are mutually tested (scope tests and relay disposal order). Must follow WP-003 and WP-004. The relay's `SynchronizationContext` is supplied by the composition root from the context captured at startup; never read `SynchronizationContext.Current` in the relay. Constraint [brief]: Core is frozen; events raised on a pool thread. `Program.cs` and `App.xaml.cs` startup wiring touched by WP-004 and WP-006; state overlap.\n\n**Code Observations:** `AccountSession.OpenAsync(Account, IProgress<LoadProgress>?, CancellationToken)`, `ReloadAsync` completes only after all events and handlers [brief]. Event args types are `public sealed` with public constructors `(AccountSnapshot)`, `(StoreKind, bool isExternal)`, `(IReadOnlyList<ImportProblem>)` [brief]. A throwing handler is recorded as an `EventHandlerFailed` warning with empty `RelativePath` [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-003",
+    "WP-004"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`SessionChangeRelayTests` over a fake `ISessionChangeSource`, with args built through Core's public constructors: with a synchronous context each event (`SnapshotChanged`, `StoreChanged` with both `IsExternal` values, `ProblemsChanged`) reaches `Changed` with exactly its flag.",
+      "met": true
+    },
+    {
+      "criterion": "`SessionChangeRelayTests`: raised from a background thread, delivery occurs on the supplied context; the relay marshals via `Post` (a recording context that fails on `Send` is never sent to); after `Dispose` a raised event is ignored and disposal unsubscribes.",
+      "met": true
+    },
+    {
+      "criterion": "`SessionChangeRelayTests` over the production adapter and a real session (`ReloadAsync`, `TagService.CreateAsync`, edge-case fixture) assert the expected flag is included in the delivered flags (not exclusive); a throwing `Changed` subscriber does not make the handler throw and `Problems` gains no `EventHandlerFailed` entry from the relay.",
+      "met": true
+    },
+    {
+      "criterion": "`SessionScopeTests`: `CreateAsync` registers the opened session on the scope's `SessionHolder`; the old scope is disposed with `DisposeAsync` and the session is disposed exactly once; a cancelled `OpenAsync` creates no scope.",
+      "met": true
+    },
+    {
+      "criterion": "`SessionScopeTests`: resolving a session-bound view model or service from the root provider (built with `ValidateScopes` and `ValidateOnBuild`) throws `InvalidOperationException`, and no singleton holds a session-bound service; the app-level singletons (`BankRegistry`, `AccountService`, settings, `TimeProvider`, UI context) resolve from the root provider.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:01:10Z",
+      "completed_at": "2026-12-07T08:04:45Z",
+      "duration_ms": 215000,
+      "summary": [
+        "Added the session change relay (Post-only marshalling, disposal-safe, per-subscriber exception isolation), ISessionChangeSource with the AccountSession adapter, SessionHolder, SessionScopeFactory and the AppServices composition root (scoped session/relay, singleton app services, ValidateScopes and ValidateOnBuild), with relay and scope tests."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/Shell/ISessionChangeSource.cs",
+          "src/Zephyr.App/Shell/AccountSessionChangeSource.cs",
+          "src/Zephyr.App/Shell/SessionChangeKinds.cs",
+          "src/Zephyr.App/Shell/SessionChangedEventArgs.cs",
+          "src/Zephyr.App/Shell/SessionChangeRelay.cs",
+          "src/Zephyr.App/Shell/SessionHolder.cs",
+          "src/Zephyr.App/Shell/SessionScopeFactory.cs",
+          "src/Zephyr.App/Shell/AppServices.cs",
+          "tests/Zephyr.App.Tests/Shell/SessionChangeRelayTests.cs",
+          "tests/Zephyr.App.Tests/Shell/SessionScopeTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-07T08:04:45Z",
+          "note": "CreateAsync returns AsyncServiceScope; SessionHolder receives the session via internal Attach after scope creation. Relay is disposed before the session because DI disposes in reverse creation order (relay -> AccountSession -> holder). AppServices is not yet wired into App.xaml.cs/Program.cs; startup wiring belongs to WP-006.",
+          "loc": "src/Zephyr.App/Shell/"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:04:45Z",
+          "note": "AccountSession is sealed with a private ctor, so disposal-exactly-once is verified via ObjectDisposedException on ReloadAsync and idempotent double scope disposal; a Core disposal seam would allow an exact count.",
+          "loc": "tests/Zephyr.App.Tests/Shell/SessionScopeTests.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:04:45Z",
+          "note": "The TagService.CreateAsync relay test asserts the Snapshot flag after an explicit ReloadAsync; an own tag write alone was not asserted to raise a Stores flag. Tighten if WP-006+ needs own-write notifications.",
+          "loc": "tests/Zephyr.App.Tests/Shell/SessionChangeRelayTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:08:20Z",
+      "completed_at": "2026-12-07T08:09:04Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Build has zero warnings, format is verified, and the App tests (45) and Core tests (492) all pass. I read the relay, factory, holder and composition root against all five acceptance criteria and found no defects. The relay uses Post only, is disposal-safe and isolates each subscriber's exceptions. The factory opens the session before creating the scope and cleans up on failure. The root provider is built with ValidateScopes and ValidateOnBuild."
+      ],
+      "metrics": {
+        "tests_passed": 537,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:09:04Z",
+          "note": "Own tag write is not asserted to raise a Stores flag, and disposal-exactly-once is only inferred through ObjectDisposedException because AccountSession is sealed with no disposal seam.",
+          "loc": "tests/Zephyr.App.Tests/Shell"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:09:04Z",
+          "note": "AccountSession is registered through a factory delegate, so DI also disposes it besides SessionHolder. This is safe because disposal is idempotent, but it depends on that Core behaviour.",
+          "loc": "src/Zephyr.App/Shell/AppServices.cs"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:09:52Z",
+      "completed_at": "2026-12-07T08:10:10Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Reviewed relay, source adapter, holder, scope factory and composition root. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Design is sound: Post-only marshalling, disposal-safe, scoped lifetimes with ValidateScopes/ValidateOnBuild, cleanup on factory failure paths. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:10:10Z",
+          "note": "Disposal order relies on DI reverse-creation order; consider a small test asserting relay unsubscribes before session disposal if registrations change."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-07T08:10:38Z",
+      "completed_at": "2026-12-07T08:11:07Z",
+      "duration_ms": 29000,
+      "summary": [
+        "Added a \"Session scope and change relay\" section to docs/architecture.md covering the per-account scope and holder, the composition root and lifetime rules, the relay as the single thread boundary (Post only, flag semantics), and failure and disposal behaviour. No reviewer documentation-forward items were raised."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/architecture.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-07T08:11:00Z",
+          "note": "The title \"Architecture (Core, M1)\" and intro no longer match: the file now also documents Zephyr.App startup and session infrastructure. Retitle when the M2 docs WP (WP-020) runs.",
+          "loc": "docs/architecture.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-07T08:11:07Z",
+  "last_updated": "2026-12-07T08:11:07Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-07T08:04:45Z",
+      "notes": [
+        "Build has zero warnings, full test suite and format are green. Use AppServices.Build(storage, uiContext) in startup (WP-006) and create per-account scopes with SessionScopeFactory.CreateAsync; resolve session-bound view models as scoped, never singleton."
+      ]
+    }
+  ]
+}

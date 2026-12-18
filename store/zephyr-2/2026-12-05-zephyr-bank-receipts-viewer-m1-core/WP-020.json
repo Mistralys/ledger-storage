@@ -1,0 +1,246 @@
+{
+  "work_package_id": "WP-020",
+  "title": "Filtering engine",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement the pure filter model, keyword matcher and filter engine over an immutable snapshot.\n\n**Scope:**\n- `src/Zephyr.Core/Operations/` (`OperationFilter`, `KeywordMatcher`, `OperationFilterEngine`, `DirectionFilter`, validation error type)\n- tests `Operations/OperationFilterTests`, `Operations/KeywordMatcherTests`\n\n**Deliverables:**\n- `OperationFilter` (keywords, tag IDs AND, amount min/max on absolute amount, `DirectionFilter` Any/DebitOnly/CreditOnly, year, month, date from/to) with validation (month requires year, from <= to, min <= max) throwing a typed validation error.\n- `KeywordMatcher` (whitespace-separated terms, all must match; each term matches the folded search index, or if `^\\d+([.,]\\d+)?$` equals the debit or credit amount exactly; no thousands separators).\n- `OperationFilterEngine` and conversion to/from `FilterDefinition` (declared in WP-014).\n\n**Estimated Complexity:** Medium\n\n**Notes:** Depends on WP-006, WP-007 (folding), WP-017 (snapshot and search index), WP-014 (`FilterDefinition`; overlapping type, authored there). Does not depend on `AccountSession`, though the plan lists WP-019's step; the Sequencer decides.\n\n**Code Observations:** Search index folds each description twice (spaces and without separators); the plan's filtering engine is in-memory LINQ rather than SQL pushdown. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-007",
+    "WP-014",
+    "WP-017"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Keywords match case- and accent-insensitively across the description, including mid-word wraps via the double-folded index; multi-term matching is AND.",
+      "met": true
+    },
+    {
+      "criterion": "Numeric terms `12,5` and `12.5` match an amount of 12.5 exactly; thousands separators are not interpreted.",
+      "met": true
+    },
+    {
+      "criterion": "Tags combine with AND; amount range applies to the absolute amount; debit-only and credit-only filters work.",
+      "met": true
+    },
+    {
+      "criterion": "Year, month within year and date range filters combine with AND with all other filters.",
+      "met": true
+    },
+    {
+      "criterion": "Invalid combinations (month without year, from > to, min > max) are rejected with a typed validation error.",
+      "met": true
+    },
+    {
+      "criterion": "Notes are not searched.",
+      "met": true
+    },
+    {
+      "criterion": "An `OperationFilter` converts to a `FilterDefinition` and back without loss.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:00:18Z",
+      "completed_at": "2026-12-06T21:01:35Z",
+      "duration_ms": 77000,
+      "summary": [
+        "Added OperationFilter (validation, lossless FilterDefinition conversion), InvalidFilterException with FilterValidationReason, KeywordMatcher and OperationFilterEngine (pure, in-memory, AND-combined)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Operations/OperationFilter.cs",
+          "src/Zephyr.Core/Operations/InvalidFilterException.cs",
+          "src/Zephyr.Core/Operations/FilterValidationReason.cs",
+          "src/Zephyr.Core/Operations/KeywordMatcher.cs",
+          "src/Zephyr.Core/Operations/OperationFilterEngine.cs",
+          "tests/Zephyr.Core.Tests/Operations/FilterTestKit.cs",
+          "tests/Zephyr.Core.Tests/Operations/KeywordMatcherTests.cs",
+          "tests/Zephyr.Core.Tests/Operations/OperationFilterTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T21:01:35Z",
+          "note": "Engine takes OperationDataDocument? for tag lookup (no AccountSession dependency); amount for range = Debit if >0 else Credit. Month out of 1..12 is also rejected (MonthOutOfRange).",
+          "loc": "src/Zephyr.Core/Operations/OperationFilterEngine.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:01:35Z",
+          "note": "OperationFilter and FilterDefinition duplicate the same fields; a future field must be added to both plus the two converters.",
+          "loc": "src/Zephyr.Core/Operations/OperationFilter.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-12-06T21:07:17Z",
+      "completed_at": "2026-12-06T21:07:40Z",
+      "duration_ms": 23000,
+      "summary": [
+        "All 7 ACs are covered by passing tests (423/423) but an edge-case defect remains: a very long numeric keyword (e.g. 30 digits) throws OverflowException from decimal.Parse in KeywordMatcher.MatchesTerm, crashing filtering on plain user input. Fix: use decimal.TryParse (failure means no amount match) and add a test with a 30-digit term. Nothing else needs rework."
+      ],
+      "metrics": {
+        "tests_passed": 423,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "medium",
+          "timestamp": "2026-12-06T21:07:40Z",
+          "note": "KeywordMatcher.MatchesTerm: numeric term beyond decimal range throws OverflowException; use decimal.TryParse and add a test.",
+          "loc": "src/Zephyr.Core/Operations/KeywordMatcher.cs"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:08:05Z",
+      "completed_at": "2026-12-06T21:08:27Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Rework: KeywordMatcher.MatchesTerm now uses decimal.TryParse; a numeric term beyond decimal range yields no amount match instead of OverflowException. Added regression theory with 30-digit terms."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Operations/KeywordMatcher.cs",
+          "tests/Zephyr.Core.Tests/Operations/KeywordMatcherTests.cs"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 425,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:08:27Z",
+          "note": "No observations — code in the touched files is clean and consistent.",
+          "loc": "src/Zephyr.Core/Operations/KeywordMatcher.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:08:38Z",
+      "completed_at": "2026-12-06T21:08:54Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Focused re-QA: the previously flagged OverflowException is fixed. KeywordMatcher.MatchesTerm now uses decimal.TryParse, so an out-of-range numeric term yields no amount match. Full suite passes 425/425 and the build is clean. All 7 ACs remain met."
+      ],
+      "metrics": {
+        "tests_passed": 425,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:08:54Z",
+          "note": "No test observations — test infrastructure and coverage are adequate for the verified scope.",
+          "loc": "tests/Zephyr.Core.Tests/Operations/KeywordMatcherTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:10:28Z",
+      "completed_at": "2026-12-06T21:10:37Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Reviewed filter engine (OperationFilter, KeywordMatcher, OperationFilterEngine). 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Prior QA overflow bug confirmed fixed via TryParse. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:10:37Z",
+          "note": "OperationFilter/FilterDefinition field duplication (already noted by Developer) is acceptable; clean pure design, terms parsed once per Apply."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T21:11:31Z",
+      "completed_at": "2026-12-06T21:11:50Z",
+      "duration_ms": 19000,
+      "summary": [
+        "Added a 'Filtering engine' section to README.md covering OperationFilter, validation and InvalidFilterException, KeywordMatcher semantics (including numeric terms and the out-of-range case) and OperationFilterEngine.",
+        "Documented the OperationFilter/FilterDefinition field duplication maintenance note. No reviewer documentation-forward items were raised."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-12-06T21:11:44Z",
+          "note": "README FilterPresetStore paragraph says the filter engine must treat definitions as untrusted; now cross-reference the Filtering engine section (OperationFilter.Validate / InvalidFilterException).",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-12-06T21:11:50Z",
+  "last_updated": "2026-12-06T21:11:50Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T21:01:35Z",
+      "notes": [
+        "Full dotnet test green, build 0 warnings."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-12-06T21:07:40Z",
+      "notes": [
+        "Only fix the overflow in KeywordMatcher numeric-term parsing plus a regression test; re-QA will be focused on that."
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T21:08:27Z",
+      "notes": [
+        "Addressed QA bug (OverflowException on 30-digit numeric term). Full dotnet test green. Focused re-QA on KeywordMatcher numeric parsing."
+      ]
+    }
+  ]
+}

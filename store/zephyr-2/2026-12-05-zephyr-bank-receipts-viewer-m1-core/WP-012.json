@@ -1,0 +1,215 @@
+{
+  "work_package_id": "WP-012",
+  "title": "App storage: AppPaths, SQLite, registry and settings",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement the portable app store in `data/zephyr.db` with a migration runner, the account registry with relative paths, and global settings.\n\n**Scope:**\n- `src/Zephyr.Core/Storage/` (`AppPaths`, `SqliteDatabase`, `AccountRegistryRepository`, `SettingsRepository`)\n- `src/Zephyr.Core/Settings/` (`Settings`, `NumberFormatKind`, `UiLanguage`)\n- tests `Storage/SqliteDatabaseTests`, `Storage/AccountRegistryRepositoryTests`\n\n**Deliverables:**\n- `AppPaths(string baseDirectory)` with `BaseDirectory`, `DataDirectory` (`{base}/data`, created lazily), `DatabasePath`, and static `AppPaths.Default` (based on `AppContext.BaseDirectory`, for real hosts only).\n- `SqliteDatabase` (connection factory, `schema_version` table, ordered migrations; migration 1 creates `accounts` and `settings`).\n- `AccountRegistryRepository(AppPaths)` storing a folder path relative to `AppPaths.BaseDirectory` when `Path.GetRelativePath` yields a non-rooted same-volume result and absolute otherwise, resolving it back on read, supporting path update for an existing account.\n- `SettingsRepository`, `NumberFormatKind` (four forms of `1000`), `UiLanguage` (`en`, `de`, `fr`).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** SQLite carries the registry, settings and a migration runner a long-lived portable database needs from version 1; relative paths keep a moved app-plus-archives bundle working.\n\n**Rejected Approaches:** Parse cache or full operations index in SQLite (invalidation bugs for no measurable startup gain); absolute-only paths (break on every move); moving the registry into a JSON file next to the exe (contradicts the user's storage choice); ambient `AppContext.BaseDirectory` inside classes (cannot be redirected by tests or M3).\n\n**Notes:** Depends on WP-004, WP-006. Relocation logic that consumes `UpdatePath` is in WP-015.\n\n**Code Observations:** Greenfield. Seam ownership: M2's `AppBootstrap.InitializeStorage(baseDir)` and M3's self-check pass an explicit directory. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-004",
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`data/` and `zephyr.db` are created lazily under the supplied base directory only when first needed; nothing is created on constructing `AppPaths`.",
+      "met": true
+    },
+    {
+      "criterion": "Migrations run in order, are recorded in `schema_version`, and are not re-applied on a second open.",
+      "met": true
+    },
+    {
+      "criterion": "A same-volume account folder path is stored relative to `AppPaths.BaseDirectory` and resolves back; a path on another volume is stored absolute; after moving the base directory together with the account folder the account remains resolvable.",
+      "met": true
+    },
+    {
+      "criterion": "The registry and settings persist across fresh repository instances over the same base directory.",
+      "met": true
+    },
+    {
+      "criterion": "Every test constructs `AppPaths` over a temp base directory and none reads `AppContext.BaseDirectory`.",
+      "met": true
+    },
+    {
+      "criterion": "`AppPaths.Default` is based on `AppContext.BaseDirectory`; `NumberFormatKind` has four members, one per form of `1000`, and `UiLanguage` has exactly `en`, `de` and `fr`.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:32:39Z",
+      "completed_at": "2026-12-06T18:34:05Z",
+      "duration_ms": 86000,
+      "summary": [
+        "Implemented AppPaths, SqliteDatabase (lazy creation, schema_version migration runner, migration 1), AccountRegistryRepository (relative/absolute path storage, UpdatePath, last-used), SettingsRepository, Settings models, and tests. Core test suite green with warnings-as-errors."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Storage/AppPaths.cs",
+          "src/Zephyr.Core/Storage/SqliteDatabase.cs",
+          "src/Zephyr.Core/Storage/RegisteredAccount.cs",
+          "src/Zephyr.Core/Storage/AccountRegistryRepository.cs",
+          "src/Zephyr.Core/Storage/SettingsRepository.cs",
+          "src/Zephyr.Core/Settings/Settings.cs",
+          "src/Zephyr.Core/Settings/NumberFormatKind.cs",
+          "src/Zephyr.Core/Settings/UiLanguage.cs",
+          "src/Zephyr.Core/Settings/WindowPlacement.cs",
+          "tests/Zephyr.Core.Tests/Storage/SqliteDatabaseTests.cs",
+          "tests/Zephyr.Core.Tests/Storage/AccountRegistryRepositoryTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T18:34:05Z",
+          "note": "Connection pooling disabled so the db file is released on dispose (portable folder stays movable/deletable, tests clean up on Windows). Migrations run once per SqliteDatabase instance under a lock, each in a transaction.",
+          "loc": "src/Zephyr.Core/Storage/SqliteDatabase.cs"
+        },
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:34:05Z",
+          "note": "Settings stored as key/value rows; last-used account lives in the settings table via AccountRegistryRepository. NumberFormatKind members: Plain, CommaGrouped, DotGrouped, SpaceGrouped; defaults SpaceGrouped/En. WindowPlacement added for the window state mentioned in the plan.",
+          "loc": "src/Zephyr.Core/Settings/"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:34:05Z",
+          "note": "Other-volume test is Windows-only (returns early elsewhere); xunit 2.9 has no dynamic skip. Each repository creates its own SqliteDatabase, so migration check repeats per instance; a shared factory could avoid that if it matters.",
+          "loc": "tests/Zephyr.Core.Tests/Storage/AccountRegistryRepositoryTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:38:37Z",
+      "completed_at": "2026-12-06T18:38:52Z",
+      "duration_ms": 15000,
+      "summary": [
+        "Build OK; full suite 169 passed, 0 failed. Storage tests (SqliteDatabaseTests, AccountRegistryRepositoryTests) cover lazy creation, migrations, relative/absolute paths, persistence. Enums verified (4 NumberFormatKind, 3 UiLanguage). Only AppPaths.Default assertion touches AppContext.BaseDirectory in tests, with no side effects."
+      ],
+      "metrics": {
+        "tests_passed": 169,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:38:52Z",
+          "note": "Other-volume absolute-path test is Windows-only and returns early elsewhere, so it silently passes on non-Windows.",
+          "loc": "tests/Zephyr.Core.Tests/Storage/AccountRegistryRepositoryTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:40:00Z",
+      "completed_at": "2026-12-06T18:40:18Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Audited 4 storage files across all 14 areas. All SQL is parameterized, with no string-built queries. Migrations are static and transactional, and a newer schema is rejected. Pooling is off, there are no network or auth surfaces, and dotnet list package --vulnerable reports no vulnerable packages (Microsoft.Data.Sqlite 10.0.0, with a transitive pin noted). No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Storage/AppPaths.cs",
+          "src/Zephyr.Core/Storage/SqliteDatabase.cs",
+          "src/Zephyr.Core/Storage/AccountRegistryRepository.cs",
+          "src/Zephyr.Core/Storage/SettingsRepository.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:40:18Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:41:53Z",
+      "completed_at": "2026-12-06T18:42:10Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed 4 storage files (AppPaths, SqliteDatabase, AccountRegistryRepository, SettingsRepository). 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Well-structured, parameterized, transactional migrations, injected paths. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:42:10Z",
+          "note": "[documentation-forward] Core docs should describe the storage layout (data/zephyr.db, schema_version, settings key/value keys number_format, language, window, last_used_account), the relative-vs-absolute account path rule, and that each repository owns its own SqliteDatabase instance."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:43:26Z",
+      "completed_at": "2026-12-06T18:43:37Z",
+      "duration_ms": 11000,
+      "summary": [
+        "Added README \"App storage\" section covering data/zephyr.db layout, lazy creation, schema_version migrations, settings keys, the relative-vs-absolute account path rule, and per-repository SqliteDatabase ownership (reviewer-forwarded item)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:43:37Z",
+          "note": "No further documentation observations beyond the previously recorded stale OperationId range note.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T18:43:37Z",
+  "last_updated": "2026-12-06T18:43:37Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T18:34:05Z",
+      "notes": [
+        "Settings type is Zephyr.Core.Settings.Settings (referenced as Settings.Settings inside Zephyr.Core.*). UpdatePath(AccountId, folder) returns RegisteredAccount; WP-015 relocation can consume it."
+      ]
+    },
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-06T18:42:10Z",
+      "notes": [
+        "Code review PASS. Docs: storage layout and path rule (see documentation-forward comment)."
+      ]
+    }
+  ]
+}

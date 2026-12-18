@@ -1,0 +1,203 @@
+{
+  "work_package_id": "WP-010",
+  "title": "Unexpected-error log plumbing through view models and OperationDetail catch-all",
+  "description": "**Plan Context:** M3 turns the finished Zephyr WPF app into a distributable product (headless self-check, portable publish, GitHub release workflow) and closes the carried-over hardening items of M1 and M2, finishing with the README and documentation consolidation.\n\n**Description:** Thread `IUnexpectedErrorLog` through `MainViewModel` into the view models that own the remaining raw-message sites, and make the `OperationDetailViewModel.RunAsync` catch-all record and show the generic text.\n\n**Scope:**\n- `src/Zephyr.App/ViewModels/MainViewModel.cs` (session-scope setup: L549 `AddReceiptViewModel`, `TagManagementViewModel`, L581 `NavigateViewModel`, L599 `SearchViewModel`)\n- `src/Zephyr.App/ViewModels/TagManagementViewModel.cs` (L236)\n- `src/Zephyr.App/ViewModels/NavigateViewModel.cs` (L76), `SearchViewModel.cs` (L41)\n- `src/Zephyr.App/ViewModels/OperationDetailViewModel.cs` (L270, private `RunAsync`)\n- Tests: `TagManagementViewModelTests`, `OperationDetailViewModelTests`, `NavigateViewModelTests`, `SearchViewModelTests`\n\n**Deliverables:**\n- `MainViewModel` resolving `IUnexpectedErrorLog` from `scope.ServiceProvider` and passing it to `AddReceiptViewModel`, `TagManagementViewModel`, `NavigateViewModel` and `SearchViewModel`\n- `NavigateViewModel` and `SearchViewModel` taking the log as a trailing optional parameter and forwarding it to the `OperationDetailViewModel` they build as `Detail`\n- `TagManagementViewModel` dialog text `_localizer[\"error.unexpected\"]` plus `Record` through the log\n- `OperationDetailViewModel.RunAsync` catch-all setting `Feedback = _localizer[\"error.unexpected\"]` and calling `IUnexpectedErrorLog.Record(origin, ex)`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** The four operation-detail methods already run through the private `RunAsync` whose catch-all is total; its defect is the raw message, so the fix belongs inside it. `MainViewModel` never constructs `OperationDetailViewModel`, so the log is forwarded through `NavigateViewModel` and `SearchViewModel`.\n\n**Notes:** Depends on WP-008 (`IUnexpectedErrorLog`, `error.unexpected`). Shares `MainViewModel.cs` with WP-009 and WP-012 (different members). `Controls/*.xaml.cs` are not edited. The `TagEditor` Add and Remove handlers call `OperationDetailViewModel`, not `TagManagementViewModel`.\n\n**Code Observations:** `OperationDetailViewModel.AddTagAsync` (L149), `RemoveTagAsync` (L161), `ApplyTagChoicesAsync` (L170), `CommitNoteAsync` (L186) all route through private `RunAsync` (L223) whose last catch sets `Feedback = ex.Message` (L270) [brief]. `MainViewModel` L549 constructs `AddReceiptViewModel` with `new` [brief]. `NavigateViewModel` (L76) and `SearchViewModel` (L41) each build their own `Detail` per the plan.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-008",
+    "WP-009"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "An arbitrary exception from the service fake during `ApplyTagChoicesAsync`, `CommitNoteAsync`, `AddTagAsync` and `RemoveTagAsync` does not escape, is recorded through a fake log, and sets `Feedback` to the generic localized text, never the exception message.",
+      "met": true
+    },
+    {
+      "criterion": "`RunAsync` is not wrapped a second time; the single fix inside it covers the four methods.",
+      "met": true
+    },
+    {
+      "criterion": "An unexpected store failure in `TagManagementViewModel` shows the generic dialog text through a fake `IDialogService` and is recorded through the fake log.",
+      "met": true
+    },
+    {
+      "criterion": "A fake log passed to `NavigateViewModel` and to `SearchViewModel` reaches its `Detail` (an arbitrary service-fake exception in a `Detail` action is recorded through that log).",
+      "met": true
+    },
+    {
+      "criterion": "The constructors of `TagManagementViewModel`, `NavigateViewModel`, `SearchViewModel` and `OperationDetailViewModel` without the log argument still compile and run in existing tests (no-op default).",
+      "met": true
+    },
+    {
+      "criterion": "`MainViewModel`'s session-scope setup passes the resolved log to the four view-model constructors named above.",
+      "met": true
+    },
+    {
+      "criterion": "The view-model methods behind the six `async void` handlers (`ImportFilesAsync`, `ApplyTagChoicesAsync`, `CommitNoteAsync`, `AddTagAsync`, `RemoveTagAsync`) let no non-cancellation exception escape, and code-behind remains a one-line forward.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:59:17Z",
+      "completed_at": "2026-12-08T19:02:09Z",
+      "duration_ms": 172000,
+      "summary": [
+        "Threaded IUnexpectedErrorLog (trailing optional param, no-op default) through OperationDetailViewModel, TagManagementViewModel, NavigateViewModel and SearchViewModel; MainViewModel resolves it from the scope provider for all four (and AddReceiptViewModel). The RunAsync catch-all in OperationDetailViewModel and the TagManagement dialog now record via the log and show error.unexpected instead of ex.Message."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/ViewModels/OperationDetailViewModel.cs",
+          "src/Zephyr.App/ViewModels/TagManagementViewModel.cs",
+          "src/Zephyr.App/ViewModels/NavigateViewModel.cs",
+          "src/Zephyr.App/ViewModels/SearchViewModel.cs",
+          "src/Zephyr.App/ViewModels/MainViewModel.cs",
+          "tests/Zephyr.App.Tests/ViewModels/OperationDetailViewModelTests.cs",
+          "tests/Zephyr.App.Tests/ViewModels/TagManagementViewModelTests.cs",
+          "tests/Zephyr.App.Tests/ViewModels/NavigateViewModelTests.cs",
+          "tests/Zephyr.App.Tests/ViewModels/SearchViewModelTests.cs",
+          "tests/Zephyr.App.Tests/ViewModels/StoreSabotage.cs"
+        ]
+      },
+      "metrics": {
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-08T19:02:09Z",
+          "note": "Services are built internally from the session so no service fake can be injected; unexpected failures are provoked by swapping the .zephyr folder for a file. Locking the json file instead yields a typed read-only Unreadable state, not an unexpected error.",
+          "loc": "tests/Zephyr.App.Tests/ViewModels/StoreSabotage.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T19:02:09Z",
+          "note": "RunAsync duplicates the typed-catch ladder that TagManagementViewModel.RunAsync also has; a shared mapper of typed store/tag exceptions to localized text could remove it. Log origin is the class name only; could name the action.",
+          "loc": "src/Zephyr.App/ViewModels/OperationDetailViewModel.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-08T19:03:49Z",
+      "completed_at": "2026-12-08T19:04:32Z",
+      "duration_ms": 43000,
+      "summary": [
+        "Build 0 warnings; 503+257 tests pass; format clean. Inspected: catch-alls record via log and show error.unexpected; MainViewModel passes resolved log to AddReceipt, TagManagement, Navigate, Search constructors."
+      ],
+      "metrics": {
+        "tests_passed": 760,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-08T19:04:32Z",
+          "note": "Unexpected failures are provoked only by swapping .zephyr for a file (StoreSabotage) because services are built internally; fragile but adequate.",
+          "loc": "tests/Zephyr.App.Tests/ViewModels/StoreSabotage.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-08T19:11:38Z",
+      "completed_at": "2026-12-08T19:11:47Z",
+      "duration_ms": 9000,
+      "summary": [
+        "Audited the five view-model files and the log sink across all 14 areas. The change removes raw exception message disclosure to the UI (A05/A09 improvement): catch-alls now show a generic localized text and record the exception to the local crash log under AppData. No new inputs, deps, or trust boundaries. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/ViewModels/OperationDetailViewModel.cs",
+          "src/Zephyr.App/ViewModels/TagManagementViewModel.cs",
+          "src/Zephyr.App/ViewModels/NavigateViewModel.cs",
+          "src/Zephyr.App/ViewModels/SearchViewModel.cs",
+          "src/Zephyr.App/ViewModels/MainViewModel.cs",
+          "src/Zephyr.App/Shell/CrashUnexpectedErrorLog.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T19:11:47Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. Non-blocking: crash log may contain exception text with local file paths; it stays in the per-user data directory (info only)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-08T19:12:03Z",
+      "completed_at": "2026-12-08T19:12:13Z",
+      "duration_ms": 10000,
+      "summary": [
+        "Reviewed the five view-model files. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Single fix inside RunAsync, trailing optional log parameter with no-op default, MainViewModel passes resolved log to all constructors. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.App/ViewModels/OperationDetailViewModel.cs",
+          "src/Zephyr.App/ViewModels/TagManagementViewModel.cs",
+          "src/Zephyr.App/ViewModels/NavigateViewModel.cs",
+          "src/Zephyr.App/ViewModels/SearchViewModel.cs",
+          "src/Zephyr.App/ViewModels/MainViewModel.cs"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T19:12:13Z",
+          "note": "Duplicated typed-catch ladder between the two RunAsync methods could share a mapper; non-blocking."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-08T19:13:44Z",
+      "completed_at": "2026-12-08T19:13:56Z",
+      "duration_ms": 12000,
+      "summary": [
+        "Corrected the stale 'raw message' statement in docs/architecture.md (operation detail section): unexpected exceptions are now recorded via IUnexpectedErrorLog and shown as the generic error.unexpected text, with the log plumbing through MainViewModel, TagManagement, Navigate and Search described. No documentation-forward items from review."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/architecture.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-12-08T19:13:56Z",
+          "note": "AGENTS.md names ViewModelGuard.RunAsync while these view models use private RunAsync catch-alls; align wording."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-08T19:13:56Z",
+  "last_updated": "2026-12-08T19:13:56Z"
+}

@@ -1,0 +1,186 @@
+{
+  "work_package_id": "WP-007",
+  "title": "Path-free problem messages (ExceptionText)",
+  "description": "**Plan Context:** M3 turns the finished Zephyr WPF app into a distributable product (headless self-check, portable publish, GitHub release workflow) and closes the carried-over hardening items of M1 and M2, finishing with the README and documentation consolidation.\n\n**Description:** Stop embedding `ex.Message` in Core problem messages by adding an internal helper that describes exceptions with fixed English text by type.\n\n**Scope:**\n- `src/Zephyr.Core/Text/ExceptionText.cs` (new, internal)\n- `src/Zephyr.Core/Banks/StatementParser.cs` (L29, L73)\n- `src/Zephyr.Core/Library/AccountDataLoader.cs` (L130)\n- `tests/Zephyr.Core.Tests/Text/ExceptionTextTests.cs` (new) and existing `StatementParserTests`, `AccountDataLoaderTests`, inspector tests\n\n**Deliverables:**\n- `ExceptionText.Describe(Exception)` returning fixed text for access denied, I/O error, unsupported path (`NotSupportedException`/`ArgumentException`) and otherwise the exception type name, never the message\n- The three call sites using it; `StatementParser` L48 (`FileTooLargeException`, own message) and `ArchiveInspector`'s private `Scrub` unchanged\n\n**Estimated Complexity:** Low\n\n**Rationale:** A regex cannot tell where a path with spaces ends inside a sentence, so the guarantee comes from never embedding the text; one definition of fixed text per exception type holds the privacy rule by construction.\n\n**Rejected Approaches:** A shared scrubber with a heuristic rooted-path regex (under-scrubs or eats adjacent text); a root-only shared scrubber; scrubbing in each host UI (not deterministic at every host); moving `Scrub` out of `ArchiveInspector` (single consumer, no second user).\n\n**Notes:** The documentation of this rule in `docs/architecture.md` is delivered by WP-015. Core problem text is English diagnostic text and not a localization key.\n\n**Code Observations:** `StatementParser.cs` L29, L48, L73 and `AccountDataLoader.cs` L130 embed `ex.Message` [brief]. `ArchiveInspector.Scrub` is a private root-replace used only for `--problems` [brief]. The `Text` folder exists in both Core and Core.Tests per the plan.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [],
+  "acceptance_criteria": [
+    {
+      "criterion": "`ExceptionText.Describe` yields the fixed text for `UnauthorizedAccessException`, `IOException`, `NotSupportedException`/`ArgumentException` and the type name for an arbitrary exception.",
+      "met": true
+    },
+    {
+      "criterion": "An exception whose message holds a drive path or a UNC path with spaces never leaks it into the `Describe` result.",
+      "met": true
+    },
+    {
+      "criterion": "An unreadable file whose exception message embeds an absolute path produces a `StatementParser` problem message without it, at both interpolation sites (L29 and L73).",
+      "met": true
+    },
+    {
+      "criterion": "The same input produces an `AccountDataLoader` problem message (identity re-read, L130) without the path.",
+      "met": true
+    },
+    {
+      "criterion": "`cli inspect --problems` output is unchanged for the existing fixtures (existing inspector tests stay green and `ArchiveInspector` is not modified).",
+      "met": true
+    },
+    {
+      "criterion": "No path-detecting regex or pattern is introduced.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:37:10Z",
+      "completed_at": "2026-12-08T18:39:48Z",
+      "duration_ms": 158000,
+      "summary": [
+        "Added internal ExceptionText.Describe (fixed text by exception type, never the message) and used it at StatementParser (two sites) and AccountDataLoader identity re-read. Tests added for the helper, both parser sites and the loader. Build, test and format are green."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Text/ExceptionText.cs",
+          "src/Zephyr.Core/Banks/StatementParser.cs",
+          "src/Zephyr.Core/Library/AccountDataLoader.cs",
+          "tests/Zephyr.Core.Tests/Text/ExceptionTextTests.cs",
+          "tests/Zephyr.Core.Tests/Banks/BankRegistryTests.cs",
+          "tests/Zephyr.Core.Tests/Banks/FakeBankProfile.cs",
+          "tests/Zephyr.Core.Tests/Library/AccountDataLoaderTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-08T18:39:48Z",
+          "note": "FileTooLargeException (an IOException) at the loader re-read now reads as the generic I/O text rather than its own size message; spec keeps own-message use only at StatementParser L48.",
+          "loc": "src/Zephyr.Core/Library/AccountDataLoader.cs"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:39:48Z",
+          "note": "BankRegistry instantiates every IBankProfile in the test assembly, so test profiles must have a public parameterless constructor (LockingBankProfile uses a settable LockedPath).",
+          "loc": "tests/Zephyr.Core.Tests/Library/AccountDataLoaderTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:44:39Z",
+      "completed_at": "2026-12-08T18:45:01Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Build 0 warnings; full suite green (Core 503, App 247, 0 failures); dotnet format verified clean. ExceptionText.Describe is a pure type switch (no message, no Regex). Call sites: StatementParser L29 and L73 and AccountDataLoader L130 use it; L48 FileTooLargeException keeps own message as specified. ArchiveInspector untouched (mtime Dec 6, no ExceptionText reference). Tests exist for the helper and for parser/loader path-free messages."
+      ],
+      "metrics": {
+        "tests_passed": 750,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:45:01Z",
+          "note": "FileTooLargeException at the loader re-read now reports generic I/O text (known, documented decision). Exception subclasses such as DirectoryNotFoundException/FileNotFoundException collapse into the generic I/O text; DecoderFallbackException or other types fall to the type name only.",
+          "loc": "src/Zephyr.Core/Text/ExceptionText.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:50:46Z",
+      "completed_at": "2026-12-08T18:50:54Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Audited ExceptionText and its three call sites across all 14 areas. Describe is a pure type switch that never uses the message, closing the path leak at the in-scope sites; remaining ex.Message uses are out of WP scope and recorded as a low observation. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Text/ExceptionText.cs",
+          "src/Zephyr.Core/Banks/StatementParser.cs",
+          "src/Zephyr.Core/Library/AccountDataLoader.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:50:54Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:51:39Z",
+      "completed_at": "2026-12-08T18:51:45Z",
+      "duration_ms": 6000,
+      "summary": [
+        "Reviewed ExceptionText and its three call sites. 0 blocking, 0 fix-forward. Pure type switch, no regex, privacy by construction; ArchiveInspector untouched. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "gold-nugget",
+          "priority": "medium",
+          "timestamp": "2026-12-08T18:51:45Z",
+          "note": "Privacy guarantee by never embedding exception text (type switch) rather than scrubbing; reusable rule for other hosts."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:51:45Z",
+          "note": "[documentation-forward] Rule 'problem messages never embed Exception.Message; use ExceptionText.Describe' belongs in docs/architecture.md (planned in WP-015)."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-08T18:52:36Z",
+      "completed_at": "2026-12-08T18:52:42Z",
+      "duration_ms": 6000,
+      "summary": [
+        "No documentation edits made. The one documentation-forward item (the rule that problem messages never embed Exception.Message and use ExceptionText.Describe, belonging in docs/architecture.md) is explicitly scoped to WP-015 by the WP notes, so it is deferred there rather than duplicated now. ExceptionText is internal with no public API or README surface."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-08T18:52:42Z",
+          "note": "docs/architecture.md does not yet state the rule that Core problem messages never embed Exception.Message (use ExceptionText.Describe). Deferred to WP-015 as planned.",
+          "loc": "docs/architecture.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-08T18:52:42Z",
+  "last_updated": "2026-12-08T18:52:42Z"
+}

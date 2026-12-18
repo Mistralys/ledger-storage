@@ -1,0 +1,284 @@
+{
+  "work_package_id": "WP-009",
+  "title": "Bank abstractions, registry and statement parser",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Define the bank profile/format abstractions, the reflection-based registry and the never-throwing `StatementParser` pipeline.\n\n**Scope:**\n- `src/Zephyr.Core/Banks/` (`IBankProfile`, `IBankFormat`, `HeaderProbe`, `ParseContext`, `ParsedStatement`, `BankRegistry`, `StatementParser`)\n- test `Banks/BankRegistryTests` (with a fake profile in the test assembly)\n\n**Deliverables:**\n- `IBankProfile` (id, display name, formats), `IBankFormat` (`Matches(HeaderProbe)`, `Parse(RawFile, ParseContext)`), `ParseContext` (account ID, currency, problem collector), `ParsedStatement` (operations, declared metadata, problems).\n- `BankRegistry` (constructed with assemblies; reflection discovery; lookup by ID; unique-ID validation).\n- `StatementParser` (read bytes, detect encoding, repair, choose format, parse; never throws to callers).\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A hand-maintained list of banks is the structure someone forgets to update; reflection discovery makes a new bank a one-class change.\n\n**Rejected Approaches:** Declarative column-mapping files (cannot express quoted header, multiline wrap, tolerant amounts); runtime plugins (need loading and trust machinery).\n\n**Notes:** Depends on WP-006, WP-007, WP-008. May append codes to the problem-code enum file owned by WP-006 (append-only overlap). The `societe-generale` assertion in `BankRegistryTests` is completed by WP-010, which owns that profile and edits `BankRegistryTests` (overlap stated in both Notes). Sequencer to order WP-010 after this WP.\n\n**Code Observations:** The account's `bank` field stores the profile ID; the profile chooses the format per file. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006",
+    "WP-007",
+    "WP-008"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`BankRegistry` discovers a fake profile declared in the test assembly when that assembly is passed to the registry, with no list to edit; discovery of `societe-generale` over the Core assembly is asserted by WP-010.",
+      "met": true
+    },
+    {
+      "criterion": "Duplicate profile IDs are rejected with a typed error.",
+      "met": true
+    },
+    {
+      "criterion": "`StatementParser` never throws for unreadable, empty or unknown-header input and reports typed located problems instead.",
+      "met": true
+    },
+    {
+      "criterion": "`StatementParser` selects the format per file via header signature so one account can hold files of different eras.",
+      "met": true
+    },
+    {
+      "criterion": "`BankRegistryTests` pass.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:44:29Z",
+      "completed_at": "2026-12-06T18:46:05Z",
+      "duration_ms": 96000,
+      "summary": [
+        "Added Zephyr.Core.Banks abstractions (IBankProfile, IBankFormat, HeaderProbe, ParseContext, ParsedStatement), reflection-based BankRegistry with typed duplicate/invalid-profile errors, and a never-throwing StatementParser selecting format per file by header. Appended FileUnreadable..FormatParseFailed problem codes. Tests added; full Core suite and Release build green."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Banks/IBankProfile.cs",
+          "src/Zephyr.Core/Banks/IBankFormat.cs",
+          "src/Zephyr.Core/Banks/HeaderProbe.cs",
+          "src/Zephyr.Core/Banks/ParseContext.cs",
+          "src/Zephyr.Core/Banks/ParsedStatement.cs",
+          "src/Zephyr.Core/Banks/BankRegistry.cs",
+          "src/Zephyr.Core/Banks/DuplicateBankProfileException.cs",
+          "src/Zephyr.Core/Banks/BankProfileException.cs",
+          "src/Zephyr.Core/Banks/StatementParser.cs",
+          "src/Zephyr.Core/Problems/ProblemCode.cs",
+          "tests/Zephyr.Core.Tests/Banks/BankRegistryTests.cs",
+          "tests/Zephyr.Core.Tests/Banks/FakeBankProfile.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T18:46:05Z",
+          "note": "StatementParser: formats report problems via ParseContext only; parser sets ParsedStatement.Problems from the collector. ParseContext.Decode = detected encoding + mojibake repair.",
+          "loc": "src/Zephyr.Core/Banks/StatementParser.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:46:05Z",
+          "note": "Problem localization keys (problem.file-empty etc.) are new strings with no catalogue yet; align when localization resources land.",
+          "loc": "src/Zephyr.Core/Banks/StatementParser.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "FAIL",
+      "started_at": "2026-12-06T18:51:46Z",
+      "completed_at": "2026-12-06T18:52:30Z",
+      "duration_ms": 44000,
+      "summary": [
+        "Build OK; implementation logic reviewed and correct. However, BankRegistryTests.Parser_RepairsCp1252Encoding_ForProbe is order-dependent: Encoding.GetEncoding(1252) throws NotSupportedException unless Core has already registered the CodePages provider. It failed in my first full run (1 failed/218 passed) and when running BankRegistryTests alone (1 failed/10 passed); later full runs passed 219/219. AC 'BankRegistryTests pass' is not reliably met."
+      ],
+      "metrics": {
+        "tests_passed": 218,
+        "tests_failed": 1
+      },
+      "comments": [
+        {
+          "type": "bug",
+          "priority": "high",
+          "timestamp": "2026-12-06T18:52:30Z",
+          "note": "Fix test: register Encoding.RegisterProvider(CodePagesEncodingProvider.Instance) (or call Core EncodingProviders helper) at the start of Parser_RepairsCp1252Encoding_ForProbe, then verify BankRegistryTests pass in isolation and in the full suite.",
+          "loc": "tests/Zephyr.Core.Tests/Banks/BankRegistryTests.cs:95"
+        }
+      ]
+    },
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:52:57Z",
+      "completed_at": "2026-12-06T18:53:22Z",
+      "duration_ms": 25000,
+      "summary": [
+        "Rework: fixed order-dependent Parser_RepairsCp1252Encoding_ForProbe by building the CP1252 bytes through Core's EncodingProviders.Windows1252 (which registers the code-pages provider), instead of Encoding.GetEncoding(1252). BankRegistryTests pass in isolation and the full Core suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "tests/Zephyr.Core.Tests/Banks/BankRegistryTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:53:22Z",
+          "note": "Used Core's EncodingProviders.Windows1252 in the test rather than registering the provider ad hoc, so the test exercises the same registration path as production.",
+          "loc": "tests/Zephyr.Core.Tests/Banks/BankRegistryTests.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:53:22Z",
+          "note": "No further observations - touched test code is clean."
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:53:34Z",
+      "completed_at": "2026-12-06T18:53:56Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Rework verified. Previously failing Parser_RepairsCp1252Encoding_ForProbe now passes in isolation (1/1), BankRegistryTests alone (11/11) and full Core suite (219/219). Build OK. All ACs met; production logic unchanged since the earlier review."
+      ],
+      "metrics": {
+        "tests_passed": 219,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:53:56Z",
+          "note": "Previously failing order-dependent encoding test fixed via Core EncodingProviders.Windows1252; no further observations. Consider auditing other tests for direct Encoding.GetEncoding(1252) use.",
+          "loc": "tests/Zephyr.Core.Tests"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:55:03Z",
+      "completed_at": "2026-12-06T18:55:21Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Audited the Banks module (registry, parser, context, abstractions) across all 14 areas. Reflection discovery runs only over caller-supplied assemblies, file size is capped, and parsing failures are contained. No Critical, High or Medium findings. Two Low hardening observations recorded. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Banks/BankRegistry.cs",
+          "src/Zephyr.Core/Banks/StatementParser.cs",
+          "src/Zephyr.Core/Banks/ParseContext.cs",
+          "src/Zephyr.Core/Banks/HeaderProbe.cs",
+          "src/Zephyr.Core/Banks/ParsedStatement.cs",
+          "src/Zephyr.Core/Banks/IBankProfile.cs",
+          "src/Zephyr.Core/Banks/IBankFormat.cs",
+          "src/Zephyr.Core/Banks/BankProfileException.cs",
+          "src/Zephyr.Core/Banks/DuplicateBankProfileException.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:55:21Z",
+          "note": "No verdict-affecting findings - all 14 audit areas swept; no Critical, High, or Medium issues identified."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:31:58Z",
+      "completed_at": "2026-12-06T20:32:11Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed StatementParser, BankRegistry and ParseContext. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. Design is clean: reflection discovery, typed errors, never-throwing parser with guarded format matching."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:32:11Z",
+          "note": "[documentation-forward] Document in Core docs how to add a bank: public parameterless IBankProfile with slug ID, formats selected per file via HeaderProbe; also note problem.* localization keys have no catalogue yet."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T20:32:56Z",
+      "completed_at": "2026-12-06T20:33:20Z",
+      "duration_ms": 24000,
+      "summary": [
+        "Added a \"Bank profiles and statement parsing\" section to README.md covering the abstractions, reflection registry and typed errors, never-throwing StatementParser, how to add a bank, and the missing problem.* localization catalogue (the reviewer's documentation-forward item)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T20:33:20Z",
+          "note": "README lists only some ProblemCode values; consider a full table and splitting Core docs out of README.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "implementation": 1,
+    "qa": 1
+  },
+  "status_changed_at": "2026-12-06T20:33:20Z",
+  "last_updated": "2026-12-06T20:33:20Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T18:46:05Z",
+      "notes": [
+        "WP-010: implement IBankProfile 'societe-generale' in Core (public parameterless ctor), use ctx.Decode(line) and ctx.Report(...); add the societe-generale discovery assertion to BankRegistryTests. FakeBankProfile is non-sealed so the duplicate-ID test can subclass it."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Developer",
+      "timestamp": "2026-12-06T18:52:30Z",
+      "notes": [
+        "Only the one test needs fixing; production code looks fine. Verify with: dotnet test tests/Zephyr.Core.Tests --filter FullyQualifiedName~BankRegistryTests"
+      ]
+    },
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-12-06T18:53:22Z",
+      "notes": [
+        "Re-verify: dotnet test tests/Zephyr.Core.Tests --filter FullyQualifiedName~BankRegistryTests (isolated) and full suite."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Security Auditor",
+      "timestamp": "2026-12-06T18:53:56Z",
+      "notes": [
+        "QA PASS: 219/219 tests, BankRegistryTests pass in isolation."
+      ]
+    }
+  ]
+}

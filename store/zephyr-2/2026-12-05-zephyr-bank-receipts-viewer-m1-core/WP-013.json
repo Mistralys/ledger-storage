@@ -1,0 +1,205 @@
+{
+  "work_package_id": "WP-013",
+  "title": "Account-folder JSON store base with optimistic concurrency",
+  "description": "**Plan Context:** Build the headless foundation of Zephyr (a portable Windows WPF app for browsing bank receipts) as milestone M1: Node-based dev CLI, the whole `Zephyr.Core` library, tests, a read-only `inspect` command and Core docs, ending at a green Core gate.\n\n**Description:** Implement the generic `ZephyrJsonStore<T>` providing atomic deterministic writes, read-only error state and hash-based optimistic concurrency.\n\n**Scope:**\n- `src/Zephyr.Core/Storage/ZephyrJsonStore<T>` and supporting types (typed read-only reason, `MaxFileBytes`)\n- tests `Storage/ZephyrJsonStoreTests`, `Storage/ZephyrJsonStoreConcurrencyTests`\n\n**Deliverables:**\n- Atomic write (temp file + replace), UTF-8 without BOM, LF, indented, ordinal-sorted dictionaries and ID-sorted arrays, `schemaVersion` handling, unknown-property preservation via `JsonExtensionData` on root and nested models.\n- `MaxFileBytes` = 32 MiB named constant; read-only error state (parse failure, oversize, newer `schemaVersion`) exposing a typed reason and blocking writes.\n- Optimistic concurrency: SHA-256 of last loaded/written bytes; `UpdateAsync(Func<T, T> mutation)` serializes per store, re-reads, reloads and re-applies the mutation when the hash differs, falls into read-only state if the reloaded file no longer parses; `IsOwnWrite(bytes)`.\n- Loading never writes.\n\n**Estimated Complexity:** High\n\n**Rationale:** `.zephyr/*.json` files travel through git and `git pull` can change them while the app is open; mutation-based writes with a hash check prevent a stale overwrite, and refusing writes on an unreadable file prevents data loss.\n\n**Rejected Approaches:** Last write wins (loses pulled data); file locking (does not stop git); refusing every write after an external change (blocks the user after every pull); starting from an empty document on parse failure (violates the global insight on user-synced JSON).\n\n**Notes:** High complexity justified: atomicity, determinism, read-only state and concurrency share one class and cannot be separated without duplicating the store's core. Depends on WP-006. Concrete stores are WP-014. Appends codes to the problem-code enum owned by WP-006 (append-only overlap).\n\n**Code Observations:** Insight `b52c9138-abf6-4e0d-a3f4-ec571b45cd5b`: read-modify-write on user-synced JSON must refuse to write when the file is unreadable. [brief]",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-006"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Writes are byte-deterministic: UTF-8 without BOM, LF, indented, sorted keys and arrays; repeating a write of the same document yields identical bytes.",
+      "met": true
+    },
+    {
+      "criterion": "A write is atomic (temp file then replace); an interrupted write leaves the previous file intact.",
+      "met": true
+    },
+    {
+      "criterion": "An unparsable file (including one with merge-conflict markers), an oversized file (over `MaxFileBytes`) and a newer-`schemaVersion` file put the store into the read-only state; a write attempt is refused with a typed reason and the file is never replaced by an empty document.",
+      "met": true
+    },
+    {
+      "criterion": "Unknown properties at root and nested levels survive a load/write round trip.",
+      "met": true
+    },
+    {
+      "criterion": "After an external rewrite following load, `UpdateAsync` reloads, re-applies the mutation and keeps the external change; an external rewrite to an unparsable file leaves the store read-only without writing.",
+      "met": true
+    },
+    {
+      "criterion": "Concurrent `UpdateAsync` calls are serialized; `IsOwnWrite` is true for the last written bytes only.",
+      "met": true
+    },
+    {
+      "criterion": "Untrusted contents (IDs, currency codes, bank IDs supplied by a derived store) are validated on load and rejected rather than used to build paths.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "security-audit",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:34:30Z",
+      "completed_at": "2026-12-06T18:36:21Z",
+      "duration_ms": 111000,
+      "summary": [
+        "Implemented ZephyrJsonStore<T> with options, typed read-only reasons/exception, deterministic atomic writes, hash-based optimistic concurrency, IsOwnWrite; appended ProblemCode members; added tests. Full Core test suite passes."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Problems/ProblemCode.cs",
+          "src/Zephyr.Core/Storage/ZephyrJsonStore.cs",
+          "src/Zephyr.Core/Storage/ZephyrJsonStoreOptions.cs",
+          "src/Zephyr.Core/Storage/StoreReadOnlyReason.cs",
+          "src/Zephyr.Core/Storage/StoreReadOnlyException.cs",
+          "tests/Zephyr.Core.Tests/Storage/StoreTestModel.cs",
+          "tests/Zephyr.Core.Tests/Storage/ZephyrJsonStoreTests.cs",
+          "tests/Zephyr.Core.Tests/Storage/ZephyrJsonStoreConcurrencyTests.cs"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-06T18:36:21Z",
+          "note": "Implementation Decisions: ZephyrJsonStore sorts object keys ordinally itself; array ordering and ID validation come from ZephyrJsonStoreOptions.Normalize/Validate (concrete stores in WP-014). Read-only store re-reads on each UpdateAsync and can recover after external fix.",
+          "loc": "src/Zephyr.Core/Storage/ZephyrJsonStore.cs"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:36:21Z",
+          "note": "JsonDocument does not skip a UTF-8 BOM; the store strips it before parsing. Verified by test. Verification: dotnet test tests/Zephyr.Core.Tests passed; build has TreatWarningsAsErrors.",
+          "loc": "src/Zephyr.Core/Storage/ZephyrJsonStore.cs"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:38:55Z",
+      "completed_at": "2026-12-06T18:39:13Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Build OK; full suite 169 passed, 0 failed. Store tests cover determinism/no-BOM/LF/sorting, atomic write failure leaving the old file intact, read-only states (conflict markers, newer schema, invalid ID `../x`, oversize), unknown-property round trip, external change reapply, serialized concurrent updates and IsOwnWrite."
+      ],
+      "metrics": {
+        "tests_passed": 169,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:39:13Z",
+          "note": "Validation is covered only for an invalid item ID via the test model; currency/bank ID validation belongs to WP-014 concrete stores. The Validate hook on the mutation path (ZephyrJsonStore.cs:114) has no dedicated test.",
+          "loc": "src/Zephyr.Core/Storage/ZephyrJsonStore.cs"
+        },
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:39:13Z",
+          "note": "Oversize exactly at MaxFileBytes boundary (32 MiB, 32 MiB+1) is not tested at the boundary.",
+          "loc": "tests/Zephyr.Core.Tests/Storage/ZephyrJsonStoreTests.cs"
+        }
+      ]
+    },
+    {
+      "type": "security-audit",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:40:21Z",
+      "completed_at": "2026-12-06T18:40:34Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Audited ZephyrJsonStore and its options across all 14 areas. Reads are size-capped (32 MiB, enforced both up front and while streaming). Reads are tolerant of tampered files, with unparsable, newer-schema and invalid content entering a read-only state. Writes are atomic through a GUID temp file in the same directory, and the unreadable-file path never overwrites data. Validate runs on both load and mutation, and no file paths are derived from file contents. No deserialization of polymorphic types, no network, and no new dependencies. No verdict-affecting findings. Security sign-off: PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Zephyr.Core/Storage/ZephyrJsonStore.cs",
+          "src/Zephyr.Core/Storage/ZephyrJsonStoreOptions.cs"
+        ]
+      },
+      "metrics": {
+        "security_issues": 0
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:40:34Z",
+          "note": "No verdict-affecting findings — all 14 audit areas swept; no Critical, High, or Medium issues identified. One Low hardening observation recorded."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:42:13Z",
+      "completed_at": "2026-12-06T18:42:29Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Reviewed ZephyrJsonStore and ZephyrJsonStoreOptions. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. Sound atomic write, read-only gating and optimistic concurrency; High complexity is justified and well-contained. PASS."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-12-06T18:42:29Z",
+          "note": "[documentation-forward] Core docs should explain how to build a concrete store on ZephyrJsonStore<T>: required options (CurrentSchemaVersion, CreateEmpty), the Normalize (array ordering) and Validate (untrusted ID checks) hooks, the [JsonExtensionData] requirement on models, the read-only reasons, MaxFileBytes, and the UpdateAsync re-apply semantics."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-06T18:43:42Z",
+      "completed_at": "2026-12-06T18:43:55Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Added README \"Account-folder JSON store\" section: options for deriving a concrete store, JsonExtensionData requirement, deterministic atomic writes, read-only reasons and MaxFileBytes, and UpdateAsync re-apply and IsOwnWrite semantics (reviewer-forwarded item)."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "README.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-06T18:43:55Z",
+          "note": "No new documentation observations; adjacent README sections are consistent apart from the previously noted OperationId range sentence.",
+          "loc": "README.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-06T18:43:55Z",
+  "last_updated": "2026-12-06T18:43:55Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Reviewer",
+      "to_agent": "Documentation",
+      "timestamp": "2026-12-06T18:42:29Z",
+      "notes": [
+        "Code review PASS. Docs: how to derive a concrete store (see documentation-forward comment)."
+      ]
+    }
+  ]
+}
