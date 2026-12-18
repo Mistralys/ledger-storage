@@ -1,0 +1,179 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Per-store task file",
+  "description": "**Plan Context:** Add task management to the AI Insights Ledger: a per-store task file merged into one global collection, six `ledger_*_task` MCP tools, a Tasks GUI tab reproducing the approved prototype (including colour dots and a colour filter), a Configuration → Tasks tab, and a Ledger Task Curator persona that Synthesis dispatches to close finished tasks.\n\n**Description:** Implement the plain-function per-store task file layer: path helpers, a corruption-safe read, and a locked read-modify-write that never overwrites an unreadable file.\n\n**Scope:**\n- `mcp-server/src/storage/task-store.ts` (new)\n- `mcp-server/tests/storage/task-store.test.ts` (new)\n\n**Deliverables:**\n- `taskDir(storePath)`, `taskFilePath(storePath)`.\n- `readTaskFile(storePath)` returning `{ status: 'ok', file }` or `{ status: 'invalid', path, message }` via `readJsonStateFile()`.\n- `mutateTaskFile(storePath, fn)` with `TaskFileInvalidError`, `last_updated = now()`, `TaskFileSchema` validation and `atomicWriteJson()`.\n- `@remarks` blocks documenting the fallback contract.\n\n**Estimated Complexity:** Low\n\n**Rationale:** Stores are user-synced, often with Git, and a merge conflict leaves markers in the JSON. A \"start from empty\" policy would silently destroy tasks on the next write, so unreadable files are never overwritten. The dot-directory gets its own lock scope and is skipped by project enumeration like `.knowledge/`.\n\n**Rejected Approaches:** `{storePath}/tasks.json` with the store-root lock: shares the lock with `.repositories.json` and has nowhere to grow. Folding tasks into `.knowledge/`: couples two domains under one lock. `KnowledgeStoreManager._readStore()` policy: throws on malformed JSON and fails every cross-store read.\n\n**Notes:** Uses `TaskFileSchema` from WP-001. Consumed by WP-004. Documentation stage covers `file-tree.md` (the `.tasks/tasks.json` layout), `api-surface.md` and the \"Task Store Constraints\" section of `constraints-storage.md` (dot-directory, lock scope, corrupt files never overwritten; the section is shared with WP-004, which adds the remaining rules). Also `docs/agents/project-manifest/live-workspace.md` \"Ledger storage\" row, and the \"Task Store\" subsection of `docs/references/workflow-and-ledger.md` (the same file is edited by WP-017 and WP-018 for the Task Curator entries — state in all three).\n\n**Code Observations:** `json-state-file.ts` (origin/main) provides `readJsonStateFile` and `keepCorruptCopy`, rethrows non-`ENOENT` errors [brief]. `file-lock.ts` `withLock(dir, fn)` locks `{dir}/.lock` and creates `dir` if absent [brief]. `knowledge-store.ts` and `migrate-namespaced.ts` / `LedgerStore.listAllProjects()` confirm a dot-directory at the store root is never treated as a project [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "The task file lives at `{storePath}/.tasks/tasks.json` with shape `{ version: 1, last_updated, tasks[] }`, and the lock scope is `{storePath}/.tasks`.",
+      "met": true
+    },
+    {
+      "criterion": "A missing file reads as an empty file; an unparsable or schema-invalid file reads as `invalid`; other I/O errors rethrow.",
+      "met": true
+    },
+    {
+      "criterion": "`mutateTaskFile` on an `invalid` file throws `TaskFileInvalidError` naming the path and leaves the file bytes unchanged.",
+      "met": true
+    },
+    {
+      "criterion": "A successful mutation writes pretty-printed JSON with an updated `last_updated` and the whole read-modify-write runs inside `withLock(taskDir(storePath))`; concurrent `mutateTaskFile` calls serialise.",
+      "met": true
+    },
+    {
+      "criterion": "`readTaskFile`, `mutateTaskFile` and `TaskFileInvalidError` carry `@remarks` blocks documenting the fallback contract (unreadable file is reported, never overwritten).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-24T21:51:49Z",
+      "completed_at": "2026-11-24T21:52:50Z",
+      "duration_ms": 61000,
+      "summary": [
+        "Implemented the per-store task file layer in task-store.ts (taskDir, taskFilePath, readTaskFile, mutateTaskFile, TaskFileInvalidError) with @remarks fallback contracts, plus tests in task-store.test.ts."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/task-store.ts",
+          "mcp-server/tests/storage/task-store.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T21:52:50Z",
+          "note": "mutateTaskFile takes a mutator that edits the file in place and returns a pass-through result; it validates and stamps last_updated after the mutator runs. A throwing mutator writes nothing. No error-code base was requested, since TaskFileInvalidError is a plain Error subclass and the spec asks for no coded exceptions.",
+          "loc": "mcp-server/src/storage/task-store.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-24T21:58:09Z",
+      "completed_at": "2026-11-24T21:58:35Z",
+      "duration_ms": 26000,
+      "summary": [
+        "tsc clean; 9 task-store tests pass; storage+schema regression 679 passed. All 5 AC verified against code and tests."
+      ],
+      "metrics": {
+        "tests_passed": 9,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-24T21:58:35Z",
+          "note": "No test for a mutator that makes the file schema-invalid (ZodError path, nothing written), nor for lock-directory creation when the store root is missing. Both behave per code reading.",
+          "loc": "mcp-server/tests/storage/task-store.test.ts"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-24T22:00:55Z",
+      "completed_at": "2026-11-24T22:01:08Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed 2 files. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward tagged. PASS. Clean, minimal design: own lock scope, non-destructive handling of unreadable files, validate-before-write, throwing mutator writes nothing."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-24T22:01:08Z",
+          "note": "[documentation-forward] Document the .tasks/tasks.json layout (file-tree.md), the task-store API (api-surface.md), and the Task Store Constraints section (dot-directory, lock scope at {store}/.tasks, unreadable files never overwritten) as listed in the WP notes."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T22:01:08Z",
+          "note": "Optional follow-up: add tests for a mutator that produces a schema-invalid file (ZodError, nothing written) and for lock-dir creation when the store root is missing (already noted by QA)."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-11-24T22:01:53Z",
+      "completed_at": "2026-11-24T22:02:03Z",
+      "duration_ms": 10000,
+      "summary": [
+        "WP joins the existing WIP entry v2.17.0 (Tasks Foundation, mcp v2.14.0); no version raise needed (additive, backwards-compatible internal storage layer). Added one changelog line for the per-store task file. Manifests already at WIP version (root 2.17.0, mcp-server 2.14.0). No migration guide required."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "low",
+          "timestamp": "2026-11-24T22:02:03Z",
+          "note": "Existing WIP entry v2.17.0 already carries a minor bump for the Tasks feature; WP-003 adds no larger change. Changelog line added directly (single-line merge) rather than via Changelog Curator."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-24T22:02:03Z",
+          "note": "The release itself (tagging, publishing) is left to the user. Local symlinks not touched."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-24T22:02:27Z",
+      "completed_at": "2026-11-24T22:03:39Z",
+      "duration_ms": 72000,
+      "summary": [
+        "Documented the per-store task file layer: .tasks/tasks.json layout (file-tree.md), task-store API (api-surface.md), new Task Store Constraints section (dot-directory, lock scope, unreadable files never overwritten) in constraints-storage.md, the live-workspace Ledger storage row, and a Task Store subsection in workflow-and-ledger.md. Addressed the reviewer documentation-forward item."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/constraints-storage.md",
+          "docs/agents/project-manifest/live-workspace.md",
+          "docs/references/workflow-and-ledger.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-gap",
+          "priority": "low",
+          "timestamp": "2026-11-24T22:03:39Z",
+          "note": "constraints-storage.md Task Store Constraints is a shared section; WP-004 should add its remaining rules and drop the placeholder line at the end of the section. workflow-and-ledger.md Task Store subsection also awaits Task Curator entries from WP-017/WP-018.",
+          "loc": "mcp-server/docs/agents/project-manifest/constraints-storage.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-24T22:03:39Z",
+  "last_updated": "2026-11-24T22:03:39Z"
+}

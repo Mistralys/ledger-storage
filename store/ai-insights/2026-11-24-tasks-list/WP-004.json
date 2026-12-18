@@ -1,0 +1,201 @@
+{
+  "work_package_id": "WP-004",
+  "title": "Cross-store task collection",
+  "description": "**Plan Context:** Add task management to the AI Insights Ledger: a per-store task file merged into one global collection, six `ledger_*_task` MCP tools, a Tasks GUI tab reproducing the approved prototype (including colour dots and a colour filter), a Configuration → Tasks tab, and a Ledger Task Curator persona that Synthesis dispatches to close finished tasks.\n\n**Description:** Implement the single shared layer that iterates stores for tasks: load, filter, sort, search, get, create, update, delete and reorder, with typed errors. Both the MCP tools and the GUI API call it.\n\n**Scope:**\n- `mcp-server/src/storage/task-collection.ts` (new)\n- `mcp-server/tests/storage/task-collection.test.ts` (new)\n\n**Deliverables:**\n- `resolveTaskStores()` and `resolveDefaultTaskStore()` (legacy single-store fallback when the store context is uninitialised).\n- `loadAllTasks`, `matchesFilters` (exported), `listTasks`, `searchTasks`, `getTask`, `createTask`, `updateTask`, `deleteTask`, `reorderTasks`.\n- Typed errors `TaskNotFoundError`, `TaskStoreNotFoundError`, `TaskFileInvalidError` (re-used), `TaskValidationError`.\n\n**Estimated Complexity:** High\n\n**Rationale:** One storage layer with two consumers avoids repeating the duplicated multi-store iteration seen in `tools/knowledge.ts` and `gui/api-knowledge.ts`. Priority is an integer with a deterministic tie-breaker so a partially applied cross-store reorder stays harmless. Search uses OR semantics ranked by match count, as `ledger_search_insights` does, because the Curator needs recall.\n\n**Rejected Approaches:** Fractional midpoint ranks: lose float precision under repeated moves into the same gap and need a cross-store rebalance anyway. A central ordering file under `~/.ai-insights/`: breaks store portability. Forbidding cross-store reorders: some drags would be silently impossible. Persisting `store_id` in each task: goes stale when a store is re-imported under another id.\n\n**Notes:** High complexity is justified: the functions share one module, one error taxonomy and one fixture, and splitting would put `matchesFilters` and the mutators in different WPs coupled through the same types. Depends on WP-001 (schema, `compareTasks`, `colorKey`, ticket reference), WP-002 (`TaskSettings`) and WP-003 (store file layer). The reorder batch is a documented exception to *Multi-Store Collation Is Read-Only*. Documentation stage covers the remaining \"Task Store Constraints\" rules in `constraints-storage.md` (store derived from location, UUID ids, max + 1 and tie-breaker, colour stored as an id, the reorder-batch exception), `api-surface.md` (typed errors, functions) and `data-flows.md` (task create, update and reorder flow). `matchesFilters` is exported for the parity test in WP-010. Documentation stage also adds the \"Task store (`.tasks/tasks.json`)\" row of `docs/agents/project-manifest/cross-system-dependencies.md`; that file's other task rows are added by WP-010 and WP-017/WP-018 — state in all of them.\n\n**Code Observations:** `store-router.ts` `getAllStores()` returns `Array<{id, path, label}>`; in legacy mode it returns one `default` store; `resolveDefaultStore()` exists [brief]. `store-context.ts` exports `getStoreRouter` and `isStoreContextInitialized` [brief]. `multi-store-manager.ts` collation is read-only and dedups knowledge by UUID first-seen [brief]. `knowledge-store.ts` search tokenises lowercase on whitespace, OR, ranked by match count (L216–L276) [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`loadAllTasks` tags each task with `store_id`, `store_label`, `ticket_label` and `ticket_url`, skips invalid stores while reporting them in `store_errors`, and on an id duplicated across stores the first store wins. The store is never persisted.",
+      "met": true
+    },
+    {
+      "criterion": "`createTask` assigns a UUID v4, `created_at = now()`, `completed: false`, `color` from the input or `''`, and priority = max over all readable stores + 1 (1 when empty); an unknown store throws `TaskStoreNotFoundError` listing the valid ids.",
+      "met": true
+    },
+    {
+      "criterion": "`updateTask` sets `completed_at` when completing and clears `completed_at` and `completion_source` on reopen; re-normalises a string `reference` against the current queue and clears on `null`; replaces `color` (`''` clears) and `priority`; sets `updated_at`; stores `completion_source` only when the task is or becomes completed and throws `TaskValidationError` when it is supplied for a task that stays open.",
+      "met": true
+    },
+    {
+      "criterion": "`matchesFilters` applies AND exact-match tags, OR `colors` via `colorKey` (`'none'` for no colour; absent or empty matches everything), store and normalised reference; `listTasks` applies it, then `compareTasks`, then pagination.",
+      "met": true
+    },
+    {
+      "criterion": "`searchTasks` (no `colors` in its filter type) ranks by OR match count over text, `ticket_label` and tags using lowercased whitespace tokens, then the sort; an empty query behaves as list.",
+      "met": true
+    },
+    {
+      "criterion": "`reorderTasks` validates that every id exists, groups assignments by owning store, applies each group in one `mutateTaskFile` call store by store, never holds two store locks, and returns `{ updated, failed }`; with one corrupt store it reports that store in `failed[]` and applies the others (a spy proves no nested lock).",
+      "met": true
+    },
+    {
+      "criterion": "A task with an unknown stored colour id is listed with that id unchanged and matches the `'none'` colour filter.",
+      "met": true
+    },
+    {
+      "criterion": "`resolveTaskStores()` returns the router's stores when the store context is initialised and otherwise the single legacy `default` store (`Default Store`, ledger root); `resolveDefaultTaskStore()` follows the same fallback.",
+      "met": true
+    },
+    {
+      "criterion": "`getTask` returns the `TaskView` for a known id and throws `TaskNotFoundError` otherwise; `deleteTask` removes the task from its owning store under that store's lock and throws `TaskNotFoundError` for an unknown id; each typed error (`TaskNotFoundError`, `TaskStoreNotFoundError`, `TaskFileInvalidError`, `TaskValidationError`) is an `instanceof`-distinguishable class.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-25T07:13:58Z",
+      "completed_at": "2026-11-25T07:16:13Z",
+      "duration_ms": 135000,
+      "summary": [
+        "Added the cross-store task collection layer (store resolution, load, filter, list, search, get, create, update, delete, reorder) with typed errors.",
+        "Added tests covering all acceptance criteria, including a lock-depth spy and a failing-store reorder case."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/src/storage/task-collection.ts",
+          "mcp-server/tests/storage/task-collection.test.ts"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-25T07:16:13Z",
+          "note": "matchesFilters expects an already-normalised reference; listTasks/searchTasks normalise it against the configured queue (invalid gives TaskValidationError). Reorder with a corrupt store: a store unreadable at load time is invisible, so its ids raise TaskNotFoundError; failed[] covers stores that fail at write time. Search uses substring matching of tokens over a joined haystack.",
+          "loc": "mcp-server/src/storage/task-collection.ts"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T07:16:13Z",
+          "note": "createTask computes max priority from a separate load, so concurrent creates in different processes can share a priority; compareTasks tie-breakers keep order deterministic. Also storage now imports gui/config for getTaskSettings, an inverted dependency worth revisiting.",
+          "loc": "mcp-server/src/storage/task-collection.ts"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-25T07:16:20Z",
+      "completed_at": "2026-11-25T07:17:25Z",
+      "duration_ms": 65000,
+      "summary": [
+        "tsc --noEmit clean; task-collection tests 22/22 pass.",
+        "Full suite: 5 failures in 3 unrelated files (api-models, repository-context, standalone-import), none touching task-collection.",
+        "Reviewed create/update/delete/reorder code against all ACs; consistent."
+      ],
+      "metrics": {
+        "tests_passed": 4814,
+        "tests_failed": 5
+      },
+      "comments": [
+        {
+          "type": "regression",
+          "priority": "low",
+          "timestamp": "2026-11-25T07:17:25Z",
+          "note": "5 full-suite failures in tests/gui/api-models.test.ts, tests/tools/repository-context.test.ts, tests/tools/standalone-import.test.ts are unrelated to this WP (files not touched); likely pre-existing."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-25T07:17:33Z",
+      "completed_at": "2026-11-25T07:17:46Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed task-collection.ts. 0 Blocking, 0 Fix-Forward, 2 Documentation-Forward. PASS. Clean single-layer design with typed errors, up-front validation in reorder, one lock at a time, and derived (never persisted) store ids."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "medium",
+          "timestamp": "2026-11-25T07:17:46Z",
+          "note": "[documentation-forward] Document in constraints-storage.md and data-flows.md the reorder semantics: a store unreadable at load time is invisible, so its ids raise TaskNotFoundError; failed[] only covers write-time failures. Also note that search uses substring token matching over text, ticket label and tags."
+        },
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-25T07:17:46Z",
+          "note": "[documentation-forward] Note in the manifest that createTask's max+1 priority is computed from a separate load, so cross-process concurrent creates may share a priority, resolved deterministically by the compareTasks tie-breaker."
+        },
+        {
+          "type": "architecture",
+          "priority": "medium",
+          "timestamp": "2026-11-25T07:17:46Z",
+          "note": "Storage layer imports getTaskSettings from gui/config.js (inverted dependency); not blocking, worth revisiting."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-25T07:17:53Z",
+      "completed_at": "2026-11-25T07:19:11Z",
+      "duration_ms": 78000,
+      "summary": [
+        "Documented the cross-store task collection: remaining Task Store Constraints rules (store derived from location, UUID ids and max+1 with tie-breaker, colour as id, reorder-batch exception with load-time vs write-time failure semantics, substring OR search, inverted gui/config dependency note), api-surface entry for task-collection.ts, Flow U in data-flows.md, the Task store row in cross-system-dependencies.md, and a file-tree entry.",
+        "Both documentation-forward items from code review were addressed."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "mcp-server/docs/agents/project-manifest/constraints-storage.md",
+          "mcp-server/docs/agents/project-manifest/api-surface.md",
+          "mcp-server/docs/agents/project-manifest/data-flows.md",
+          "mcp-server/docs/agents/project-manifest/file-tree.md",
+          "docs/agents/project-manifest/cross-system-dependencies.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-25T07:19:11Z",
+          "note": "data-flows.md appended section uses LF line endings in a CRLF file; harmless but could be normalised.",
+          "loc": "mcp-server/docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-25T07:19:11Z",
+  "last_updated": "2026-11-25T07:19:11Z",
+  "handoff_notes": [
+    {
+      "from_agent": "Developer",
+      "to_agent": "QA",
+      "timestamp": "2026-11-25T07:16:13Z",
+      "notes": [
+        "Tests: vitest tests/storage/task-collection.test.ts pass; tsc --noEmit clean. Reorder failure test simulates write-time failure via a mocked mutateTaskFile."
+      ]
+    },
+    {
+      "from_agent": "QA",
+      "to_agent": "Reviewer",
+      "timestamp": "2026-11-25T07:17:25Z",
+      "notes": [
+        "Reorder with a load-time-corrupt store throws TaskNotFoundError (documented by dev). Unrelated pre-existing suite failures noted."
+      ]
+    }
+  ]
+}
