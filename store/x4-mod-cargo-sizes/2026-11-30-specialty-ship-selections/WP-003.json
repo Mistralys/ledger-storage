@@ -1,0 +1,188 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Specialty discovery and ShipResult contract",
+  "description": "**Plan Context:** Add configuration-driven, individually selectable specialty ships (starting with Hyperion), each with its own FOMOD step and per-multiplier standalone ZIP, while preserving ordinary category selections and rejecting unsafe shared storage.\n\n**Description:** Make ship discovery recognize configured specialty macros before broad-role rejection and carry specialty identity on `ShipResult` through an explicit contract so no role-only lookup ever sees a specialty.\n\n**Scope:**\n- `src/Mods/CargoSizesMod/Build/ShipResult.php`\n- `src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php` (discovery/`analyzeShipMacros()`, `SHIP_TYPES`, `getTypeLabel()`, `normalizeShipType()` paths)\n- `src/Mods/CargoSizesMod/Output/DiagnosticsLogger.php` and `src/Mods/CargoSizesMod/Output/BaseOverrideFile.php` (audit for role-only assumptions)\n- New `tests/CargoSizesModTests/SpecialtyExtractionTest.php`; `ShipTypeResolutionTest.php` for pure resolution cases only\n\n**Deliverables:**\n- `ShipResult::getSpecialtyID(): ?string` and `isSpecialty()`, with `getShipType()`/`getTypeLabel()` returning a defined specialty value instead of a role key\n- Discovery matching exact specialty macro identity before broad-role rejection, retaining alias skipping for emission\n- Warning (no step/ZIP) for a configured ship absent from the data set; error for a present ship with missing cargo\n- Role-only lookups and diagnostics audited and fixed so a specialty result never throws or prints `Unknown`\n- Tests in `SpecialtyExtractionTest.php`\n\n**Estimated Complexity:** Medium\n\n**Rationale:** A specialty is an explicit macro identity, not a broad ship type or keyword; passing it separately through `ShipResult` avoids conflating role with ownership and prevents category leakage.\n\n**Rejected Approaches:** Representing a specialty solely as a broad type string: loses selection identity and reaches role-only lookups that throw or print `Unknown`. Adding an expeditionary category: would modify other expeditionary ships.\n\n**Notes:** Requires WP-002 (loader and `SpecialtyShip`). Preserve the uncommitted changes in `BaseOverrideFile.php`, `FlightMechanicsOverrideFile.php` and `OverrideFileIDTest.php`. `CargoSizeExtractor.php` is also edited by WP-004 (validator invocation in `extract()`), and WP-006 (routing/registration); overlap is stated so the Sequencer can order them. `DiagnosticsLogger.php` is also edited by WP-004 (alias-ownership reporting); the Sequencer should order the two. Must run after WP-001.\n\n**Code Observations:** `CargoSizeExtractor.php` scans all ship macros, skips XML aliases, then drops macros whose keyword has no type, before `resolveCargoConnection()` and `ShipResult` construction (L532-L616, L645-L665) [brief]. `SHIP_TYPES`/`getTypeLabel()` throw or return `Unknown` for non-role types (L62-L90, L597-L608, L769-L786) [brief]. `ShipResult.php` (L18-L91) holds one ship, its storage and a string type [brief].",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "Hyperion's exact macro is recognized as a specialty even though its expeditionary keyword is not a supported role; an unrelated expeditionary macro is not recognized.",
+      "met": true
+    },
+    {
+      "criterion": "A specialty that also matches a broad role is carried as a specialty (non-null `getSpecialtyID()`), not as the category role.",
+      "met": true
+    },
+    {
+      "criterion": "`ShipResult` specialty contract: no role-only lookup (`SHIP_TYPES`, `getTypeLabel()`, `normalizeShipType()`, `DiagnosticsLogger`) throws or prints `Unknown` for a specialty result.",
+      "met": true
+    },
+    {
+      "criterion": "A configured ship absent from the data set produces a warning and no specialty result; a present ship with missing cargo produces a `CargoSizeException`-hierarchy error.",
+      "met": true
+    },
+    {
+      "criterion": "XML aliases are still not emitted as separate results, including aliases of a specialty macro.",
+      "met": true
+    },
+    {
+      "criterion": "Non-specialty ships keep identical category classification (existing `ShipTypeResolutionTest` tests still pass).",
+      "met": true
+    },
+    {
+      "criterion": "`SpecialtyExtractionTest.php` covers the above and `composer test` passes.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-11-30T22:42:27Z",
+      "completed_at": "2026-11-30T22:44:53Z",
+      "duration_ms": 146000,
+      "summary": [
+        "Specialty ships are matched by exact macro in analyzeShipMacro() before broad-role resolution and carried on ShipResult (getSpecialtyID(), isSpecialty(), getSpecialty()) with ship type SHIP_TYPE_SPECIALTY and the specialty label.",
+        "Absent configured ships warn; present ships with missing cargo connection/macro, or whose macro is an XML alias, throw CargoSizeException (ERROR_SPECIALTY_SHIP_INCOMPLETE). Alias macros remain skipped. DiagnosticsLogger reports specialty ships by ID."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Mods/CargoSizesMod/Build/ShipResult.php",
+          "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php",
+          "src/Mods/CargoSizesMod/CargoSizeException.php",
+          "src/Mods/CargoSizesMod/Output/DiagnosticsLogger.php",
+          "tests/CargoSizesModTests/SpecialtyExtractionTest.php"
+        ]
+      },
+      "metrics": {
+        "tests_passed": 146,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-11-30T22:44:53Z",
+          "note": "ShipResult specialty type is SHIP_TYPE_SPECIALTY, deliberately not in SHIP_TYPES, so specialties are not emitted by writeFilesForMultiplier() until WP-006 routing. BaseOverrideFile::resolveIDParts left unchanged; shared-storage rejection is WP-004.",
+          "loc": "src/Mods/CargoSizesMod/Build/ShipResult.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:44:53Z",
+          "note": "Fixed a missing sprintf argument in the 'No cargo macro found' message in analyzeShipMacro(); extract() still prints a leftover 'DEBUG: writeFiles() completed successfully' line.",
+          "loc": "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:44:53Z",
+          "note": "Tests: composer test passes. Static analysis not run (no analyzer configured in composer scripts). Error code 178011 added manually next to the existing 1780xx constants; WP-004 may also add codes, check for collision.",
+          "loc": "src/Mods/CargoSizesMod/CargoSizeException.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-11-30T22:44:59Z",
+      "completed_at": "2026-11-30T22:45:18Z",
+      "duration_ms": 19000,
+      "summary": [
+        "composer test passes (146 tests, 395 assertions). Code inspection confirms exact-macro specialty matching before broad-role resolution, alias skipping retained, ShipResult specialty contract, absent-ship warning vs present-but-unusable CargoSizeException, and safe getTypeLabel/normalizeShipType/DiagnosticsLogger handling. SpecialtyExtractionTest covers every AC."
+      ],
+      "metrics": {
+        "tests_passed": 146,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:45:18Z",
+          "note": "Empty-label specialty is silently skipped and then reported with a misleading 'XML alias' reason; add a dedicated reason and test.",
+          "loc": "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:45:18Z",
+          "note": "Specialty tests use reflection on private methods and partial mocks; no end-to-end extract() test covers specialties (expected until WP-006 routing)."
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-11-30T22:45:22Z",
+      "completed_at": "2026-11-30T22:45:44Z",
+      "duration_ms": 22000,
+      "summary": [
+        "Reviewed ShipResult, CargoSizeExtractor, CargoSizeException and DiagnosticsLogger. 0 Blocking, 0 Fix-Forward, 1 Documentation-Forward. PASS. The specialty contract is sound: exact-macro matching before role resolution, a constructor-enforced specialty type, and a clear absent-ship warning versus present-ship error split. One low-priority follow-up: the empty-label specialty case reports a misleading 'XML alias' reason."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "metrics": {
+        "tests_passed": 146,
+        "tests_failed": 0,
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "documentation-forward",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:45:44Z",
+          "note": "[documentation-forward] Document the ShipResult specialty contract (getSpecialtyID()/isSpecialty(), SHIP_TYPE_SPECIALTY intentionally absent from SHIP_TYPES) and the new error code 178011 ERROR_SPECIALTY_SHIP_INCOMPLETE in the developer/architecture docs and changelog."
+        },
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:45:44Z",
+          "note": "Empty-label specialty yields a misleading 'XML alias' error reason (also flagged by QA); remove leftover DEBUG line in extract(). Non-blocking follow-up.",
+          "loc": "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php"
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-11-30T22:45:50Z",
+      "completed_at": "2026-11-30T22:46:23Z",
+      "duration_ms": 33000,
+      "summary": [
+        "Documented the ShipResult specialty contract (getSpecialtyID/isSpecialty/getSpecialty, SHIP_TYPE_SPECIALTY intentionally absent from SHIP_TYPES), error code 178011, exact-macro specialty discovery and the warning-vs-error split in the project manifest (public-api, constraints, data-flows) and the changelog. Addressed the reviewer documentation-forward item. CTX not updated: context.yaml only covers README.md, which is unchanged."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "docs/agents/project-manifest/public-api.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "changelog.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "doc-inconsistency",
+          "priority": "low",
+          "timestamp": "2026-11-30T22:46:19Z",
+          "note": "data-flows.md version history is out of order (1.0 listed before 1.3) and constraints.md still documents the role-only SHIP_TYPES pattern without mentioning SHIP_TYPE_SPECIALTY in the naming examples; consider tidying. Also public-api.md does not yet document CargoSizeExtractor::SHIP_TYPE_SPECIALTY / SPECIALTY_TYPE_LABEL constants.",
+          "loc": "docs/agents/project-manifest/data-flows.md"
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-11-30T22:46:23Z",
+  "last_updated": "2026-11-30T22:46:23Z"
+}

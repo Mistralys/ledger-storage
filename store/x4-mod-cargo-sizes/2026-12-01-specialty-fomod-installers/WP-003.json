@@ -1,0 +1,165 @@
+{
+  "work_package_id": "WP-003",
+  "title": "Extract BaseFomodWriter and FomodIdentity; make the destination a writer property",
+  "description": "**Plan Context:** Replace the ten standalone specialty ZIPs with one small FOMOD installer ZIP per specialty ship (Hyperion, Astrid), each installing into its own extension folder, while the main FOMOD, category ZIPs and AIO ZIPs stay byte-for-byte unchanged.\n\n**Description:** Refactor `FomodWriter` into an abstract `BaseFomodWriter` plus the main writer, introduce the `FomodIdentity` value object, move the install destination from `FileCollection` to the writer, and add the shared specialty grouping method, with the main FOMOD output provably unchanged.\n\n**Scope:**\n- `src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php` (new)\n- `src/Mods/CargoSizesMod/FOMOD/FomodIdentity.php` (new)\n- `src/Mods/CargoSizesMod/FOMOD/FomodWriter.php`\n- `src/Mods/CargoSizesMod/FOMOD/FileCollection.php`\n- `tests/CargoSizesModTests/SpecialtyFomodTest.php`\n- `tests/files/fomod/main-moduleconfig.expected.xml` (read, produced by WP-001)\n\n**Deliverables:**\n- Abstract `BaseFomodWriter` owning `ZIPHelper`, `$images`, `write()` skeleton, `writeInfoFile()`, `writeContentXML()`, `writeModuleConfig()`, `writeFiles()`, `writeImages()`, `escape()`, `registerSpecialtyImage()`, `generateSpecialtyStep()` (with a step-name suffix parameter), the merged plugin template, and `generateInfoXML()`/`generateContentXML()`/`generateConfigXML()`; exactly two abstract hooks `getCollectionsToWrite()` and `generateConfigSteps()`; concrete `getExtensionFolderName()`; public `getName()`/`getDescription()` delegating to the identity; `Console` output ported unchanged\n- Readonly `FomodIdentity` (ZIP path, extension folder name, content ID, content name and description `Translation`, info name and description, module name)\n- `FomodWriter` extending the base with unchanged constructor signature, public methods and output values\n- `FileCollection::getSpecialtyInstancesByID()` (public static, `array<string,FileCollection[]>`); `FileCollection::getOutputFolderName()` removed, both call sites using `getExtensionFolderName()`\n- New tests `testMainFomodSpecialtyOptionsStillInstallIntoCargoSizeFomod` and `testMainFomodModuleConfigIsUnchangedByTheBaseExtraction`\n\n**Estimated Complexity:** High\n\n**Rationale:** A shared abstract base follows the repository's own `BaseOverrideFile` pattern and gives further specialty ships an installer for free. The destination moves to the writer because the main FOMOD must keep `cargo-size-fomod` for the same specialty collection while specialty options also install into their own folder. Constant per-FOMOD values are data, so they travel in `FomodIdentity` and only two hooks remain.\n\n**Rejected Approaches:** (a) An optional `?SpecialtyShip` argument with `if` branches in `FomodWriter` spreads six mode checks through one class. (b) A standalone copy of the writer duplicates info/content/image/escape code. Ten abstract hooks were rejected because most would be constant one-liners. Making `getOutputFolderName()` specialty-aware breaks the main FOMOD; passing it a destination argument keeps a caller-dependent method.\n\n**Notes:** Consumes the fixture from WP-001 (order after it). Complexity High is justified: base extraction, identity, destination move and grouping are inseparable (`FomodWriter` call sites of `getOutputFolderName()` and the shared members move together), and splitting would leave the main FOMOD half-refactored. Members used by tests (`zip`, `images`, `writeImages`, `generateConfigXML`) must be `protected`, not `private`. The `FileCollection` namespace stays `Misc\\Mods\\CargoSizesMod\\FOMOD`; new classes use `Mistralys\\X4\\Mods\\CargoSizesMod\\FOMOD`. Shares manifest files `public-api.md`/`file-tree.md` with WP-004 and WP-006 (documentation overlap, sequential edits). Run `composer dump-autoload`.\n\n**Code Observations:**\n- [brief] `FomodWriter.php` (L19-L447): `write()` L39, `writeFiles()` L61, `generateConfigSteps()` L178, `groupSpecialtyCollections()` L234 (private), `generateSpecialtyStep()` L285, `escape()` L327, `registerSpecialtyImage()` L373, `generateConfigPlugin()` L427, `writeImages()` L135-L146.\n- [brief] `FileCollection::getOutputFolderName()` L333 has exactly two callers, `FomodWriter.php` L309 and L434.\n- [brief] `SPECIALTY_PLUGIN_TEMPLATE` and `CONFIG_PLUGIN_TEMPLATE` are identical text; the unchanged-ship templates differ and stay separate.\n- [brief] `BaseOverrideFile.php` has exactly two abstract hooks (precedent).\n- [brief] `testMissingImagesAreSkippedInTheZIP` (`SpecialtyFomodTest.php` L176-L200) uses `ReflectionClass(FomodWriter::class)` on `zip`/`images`/`writeImages`; inherited protected members remain reachable.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`BaseFomodWriter` is abstract with exactly two abstract methods, `getCollectionsToWrite()` and `generateConfigSteps()`; `getExtensionFolderName()` is concrete and returns the identity's extension folder.",
+      "met": true
+    },
+    {
+      "criterion": "`FomodIdentity` is a readonly class carrying the ZIP path, extension folder, content ID, content name/description translations, info name/description and module name.",
+      "met": true
+    },
+    {
+      "criterion": "`FomodWriter` extends the base, keeps its constructor signature and still produces ZIP `cargo-size-fomod-v{ver}.zip`, folder `cargo-size-fomod`, content ID `cargo-size-fomod-v{ver}`, `TYPE_NAME_FOMOD`/`TYPE_DESCR_FOMOD`.",
+      "met": true
+    },
+    {
+      "criterion": "`FileCollection::getOutputFolderName()` no longer exists and no source or test references it; `FileCollection::getSpecialtyInstancesByID()` exists, is public static, groups specialty instances by specialty ID and never returns an empty bucket.",
+      "met": true
+    },
+    {
+      "criterion": "`testMainFomodModuleConfigIsUnchangedByTheBaseExtraction` passes: the generated main ModuleConfig for the fixed fixture, with example sentences stripped, equals `tests/files/fomod/main-moduleconfig.expected.xml` created pre-refactor in WP-001.",
+      "met": true
+    },
+    {
+      "criterion": "`testMainFomodSpecialtyOptionsStillInstallIntoCargoSizeFomod` passes: specialty options in the main FOMOD install into `cargo-size-fomod` and step names still carry the \"(n/total)\" counter.",
+      "met": true
+    },
+    {
+      "criterion": "The existing `SpecialtyFomodTest` tests, including `testMissingImagesAreSkippedInTheZIP` (reflection on `zip`, `images`, `writeImages` through the subclass), pass; `composer test` and `composer analyze` pass after `composer dump-autoload`.",
+      "met": true
+    },
+    {
+      "criterion": "Documentation: `public-api.md` and `file-tree.md` in `docs/agents/project-manifest/` list `BaseFomodWriter`, `FomodIdentity`, the `FomodWriter` base change and the `FileCollection` changes (`getOutputFolderName()` removed, `getSpecialtyInstancesByID()` added).",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-01T19:48:35Z",
+      "completed_at": "2026-12-01T19:51:03Z",
+      "duration_ms": 148000,
+      "summary": [
+        "Extracted abstract BaseFomodWriter (two abstract hooks) and readonly FomodIdentity; FomodWriter now extends the base with unchanged constructor and output values; install destination moved from FileCollection to the writer (getOutputFolderName removed); added FileCollection::getSpecialtyInstancesByID(); added the two new tests; updated manifest docs. Full PHPUnit suite and phpstan pass."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php",
+          "src/Mods/CargoSizesMod/FOMOD/FomodIdentity.php",
+          "src/Mods/CargoSizesMod/FOMOD/FomodWriter.php",
+          "src/Mods/CargoSizesMod/FOMOD/FileCollection.php",
+          "tests/CargoSizesModTests/SpecialtyFomodTest.php",
+          "docs/agents/project-manifest/public-api.md",
+          "docs/agents/project-manifest/file-tree.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-01T19:51:03Z",
+          "note": "Step-name counter passed as $stepNameSuffix to generateSpecialtyStep; PLUGIN_TEMPLATE merged as protected const in the base.",
+          "loc": "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-01T19:51:03Z",
+          "note": "FileCollection lives in namespace Misc\\Mods\\CargoSizesMod\\FOMOD while its folder and siblings use Mistralys\\X4\\...; inconsistent but out of scope.",
+          "loc": "src/Mods/CargoSizesMod/FOMOD/FileCollection.php"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-01T19:51:46Z",
+      "completed_at": "2026-12-01T19:52:04Z",
+      "duration_ms": 18000,
+      "summary": [
+        "Verified after composer dump-autoload: PHPUnit 223 tests pass, PHPStan clean. BaseFomodWriter has exactly two abstract methods and a concrete getExtensionFolderName(); FomodIdentity is a final readonly class with the required fields; FomodWriter passes the expected main values (zip, folder, content ID, FOMOD translations); getOutputFolderName() has no references in src or tests (only a manifest note); getSpecialtyInstancesByID() is public static and builds buckets only on append, so none are empty; both new tests exist and pass; manifest docs updated."
+      ],
+      "metrics": {
+        "tests_passed": 223,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-01T19:52:04Z",
+          "note": "getSpecialtyInstancesByID() has no direct unit test for grouping or the no-empty-bucket guarantee; it is only exercised indirectly. WP-004 tests will likely cover it.",
+          "loc": "src/Mods/CargoSizesMod/FOMOD/FileCollection.php"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-01T19:52:34Z",
+      "completed_at": "2026-12-01T19:52:47Z",
+      "duration_ms": 13000,
+      "summary": [
+        "Reviewed BaseFomodWriter, FomodIdentity, FomodWriter and FileCollection. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. The abstract base has two hooks, the identity is a readonly value object, XML output is escaped, and the destination now lives on the writer. Main FOMOD output is guarded by the fixture test. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php",
+          "src/Mods/CargoSizesMod/FOMOD/FomodIdentity.php",
+          "src/Mods/CargoSizesMod/FOMOD/FomodWriter.php",
+          "src/Mods/CargoSizesMod/FOMOD/FileCollection.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "low",
+          "timestamp": "2026-12-01T19:52:47Z",
+          "note": "getSpecialtyInstancesByID() lacks a direct unit test (also flagged by QA); WP-004 should cover it. FileCollection namespace inconsistency (Misc\\...) is pre-existing and out of scope."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-01T19:53:16Z",
+      "completed_at": "2026-12-01T19:53:24Z",
+      "duration_ms": 8000,
+      "summary": [
+        "Verified the manifest updates made during implementation: public-api.md lists BaseFomodWriter, FomodIdentity, the FomodWriter base change, getSpecialtyInstancesByID() and the getOutputFolderName() removal (with changelog row 1.15); file-tree.md lists the two new files. data-flows.md and tech-stack.md references to FomodWriter remain accurate (main FOMOD generator). No documentation-forward items from code review. No further edits needed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T19:53:24Z",
+          "note": "No documentation observations - adjacent documentation is current and consistent."
+        }
+      ]
+    }
+  ],
+  "status_changed_at": "2026-12-01T19:53:24Z",
+  "last_updated": "2026-12-01T19:53:24Z"
+}

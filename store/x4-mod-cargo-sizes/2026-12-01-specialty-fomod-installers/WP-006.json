@@ -1,0 +1,314 @@
+{
+  "work_package_id": "WP-006",
+  "title": "Rewire CargoSizeExtractor, remove standalone specialty ZIPs, plan exit gate",
+  "description": "**Plan Context:** Replace the ten standalone specialty ZIPs with one small FOMOD installer ZIP per specialty ship (Hyperion, Astrid), each installing into its own extension folder, while the main FOMOD, category ZIPs and AIO ZIPs stay byte-for-byte unchanged.\n\n**Description:** Stop writing standalone specialty ZIPs, write one `SpecialtyFomodWriter` ZIP per present specialty, remove the dead specialty translation keys and update the packaging tests. Hosts the plan exit gate: parity verification against the WP-001 baseline, direct inspection of both specialty FOMODs, and the baseline refresh. Also carries the remaining user-facing documentation and changelogs.\n\n**Scope:**\n- `src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php`\n- `src/Mods/CargoSizesMod/Build/Translation.php` and `config/translations.json` (removal of old specialty keys)\n- `tests/CargoSizesModTests/SpecialtyPackagingTest.php`, `SpecialtyFomodZipTest.php` (one test), `SpecialtyExtractionTest.php` (verify only)\n- `work/baseline-specialty-fomod/` (refresh)\n- Docs: `README.md`, `docs/player-guide.md`, `docs/nexus-description.bbcode.tpl`, `docs/building.md` (parity section), `docs/agents/project-manifest/data-flows.md` (Step 10, version history), `constraints.md`, `public-api.md` (Translation, CargoSizeExtractor), `file-tree.md` (counts, `SpecialtyPackagingTest`, history), `AGENTS.md`, `changelog.md`, `changelog-builder.md`\n\n**Deliverables:**\n- `writeFilesForSpecialty()` no longer creates ZIP keys, `keyNames` or `keyDescriptions`; `registerOverrideFile()` split into `registerZipFile(string $typeKey, BaseOverrideFile $file)` and `registerFomodFile(int|float $multiplier, BaseOverrideFile $file)`; `writeShipFiles()` takes a nullable `$typeKey` and specialties pass none; `getSpecialtyZipKey()` deleted\n- `writeFomodFiles()` loops `FileCollection::getSpecialtyInstancesByID()` and writes one `SpecialtyFomodWriter` per specialty after the main FOMOD\n- Removal of `TYPE_NAME_SPECIALTY`/`TYPE_DESCR_SPECIALTY` and the `name-specialty`/`descr-specialty` JSON entries\n- Test changes: `testNoStandaloneSpecialtyZipIsWritten` replaces `testEverySpecialtyHasOneStandaloneZipPerMultiplier`; `testSpecialtyContentXMLIsValidAndResolvesTemplates`, `testCargoAndFractionalMultipliersUseTheExistingCeiling` and `testContentXMLEscapesSpecialCharactersInLabels` removed (moved by WP-004); `testCategoryOutputIsUnchangedByASpecialty` asserts identical category entries and no `specialty-*` key; new `testSpecialtyWithoutCollectionsProducesNoZip` in `SpecialtyFomodZipTest`\n- Exit-gate run, parity verdict, ModuleConfig comparison, direct FOMOD inspection, refreshed baseline\n- Documentation and changelog edits (changelogs in place; `mod-version.txt` stays `3.3.0`)\n\n**Estimated Complexity:** High\n\n**Rationale:** `registerOverrideFile()` coupled ZIP and FileCollection registration; specialties need only the latter, so two explicit registrations make the specialty route visible. Deleting the standalone path outright follows the user's decision that no consumers exist. A fresh baseline is taken (not reused) because the old ZIP set no longer exists; the one-time diff is fully explainable.\n\n**Rejected Approaches:** A nullable `$typeKey` on a single registration method was rejected because null would implicitly encode \"specialty\". A build flag keeping the standalone ZIPs was rejected as dead configuration. Allow-listing the removed ZIPs in `BuildParityComparator` was rejected because it would weaken the oracle. Hand-editing `docs/nexus-description.bbcode` was rejected because it is generated and gitignored. Changing `BuildParityComparator::DEFAULT_BASELINE_DIR` was rejected as out of scope.\n\n**Notes:** Hosts the exit gate; it covers WP-002, WP-003, WP-004 and WP-005 and so must run after all four, and after WP-001 (baseline, CRC listing, fixture). The gate also covers regressions crossing WP boundaries; the Developer fixes them here. Gate commands: `composer test`, `composer analyze`, then `composer build`, `composer build:parity -- --baseline=work/baseline-specialty-fomod`, `composer build:baseline -- --baseline=work/baseline-specialty-fomod --force`. Complexity High is justified: rewiring, translation removal and the gate verify one end-to-end route and cannot be separated without leaving the build in a half-migrated state; the documentation stage handles the doc set. Overlaps stated for the Sequencer: `SpecialtyPackagingTest.php` with WP-005, `SpecialtyFomodZipTest.php` with WP-004, `Translation.php`/`translations.json` with WP-002, manifest files and `docs/building.md` with WP-003/WP-004. The release (tag, publish, Nexus upload) is not part of this WP; see Human Actions. Run `composer dump-autoload` after changes. Edit CRLF files with the editor tool, not `sed -i`. The old `name-specialty`/`descr-specialty` removal is deliberately kept out of WP-002 because the extractor still uses them until this WP.\n\n**Code Observations:**\n- [brief] `CargoSizeExtractor.php`: `writeFiles()` L215-L239, `writeFomodFiles()` L241, `writeFilesForMultiplier()` L327-L362, `getSpecialtyZipKey()` L367 (only caller L380), `writeFilesForSpecialty()` L372-L391, `writeShipFiles()` L460-L486, `registerOverrideFile()` L488-L504, `writeZIPFiles()` L506-L550 (only consumer of `$this->zips`), `renderContentXML($key)` L976.\n- [brief] Build output today: 5 AIO, 20 category, 10 specialty ZIPs plus `cargo-size-fomod-v3.3.0.zip`; \"Found %s zip files to write.\" drops by 10.\n- [brief] `BuildParityComparator::indexZips()` keys by name without `[_-]v{version}`, so the new ZIPs index as `cargo-size-fomod-{id}` and cannot collide with `cargo-size-fomod`; `ALLOWED_CONTENT_DIFFERENCES` allow-lists `fomod/ModuleConfig.xml`.\n- [brief] Consumers of the old translation constants: `CargoSizeExtractor.php` L383-L384, `ContentXMLRendererTest.php` L109-L110 (switched in WP-002), `SpecialtyPackagingTest.php` L122-L123, and `data-flows.md` L524.\n- [brief] Latest git tag is `3.2.0`; v3.3.0 is unreleased so changelogs are edited in place.",
+  "status": "COMPLETE",
+  "assigned_to": "Documentation",
+  "dependencies": [
+    "WP-001",
+    "WP-002",
+    "WP-003",
+    "WP-004",
+    "WP-005"
+  ],
+  "acceptance_criteria": [
+    {
+      "criterion": "`writeFilesForSpecialty()` no longer touches `$this->zips`, `keyNames` or `keyDescriptions`; `getSpecialtyZipKey()` is deleted; `registerOverrideFile()` is replaced by `registerZipFile()` and `registerFomodFile()`, and specialties only call `registerFomodFile()`.",
+      "met": true
+    },
+    {
+      "criterion": "`TYPE_NAME_SPECIALTY`, `TYPE_DESCR_SPECIALTY` and the `name-specialty`/`descr-specialty` JSON entries are removed, and no source, test or doc references them.",
+      "met": true
+    },
+    {
+      "criterion": "`writeFomodFiles()` writes one `SpecialtyFomodWriter` per bucket of `FileCollection::getSpecialtyInstancesByID()`; a real `composer build` writes exactly one `cargo-size-fomod-{id}-v{version}.zip` per present specialty (`hyperion`, `astrid`) into `build/v{ver}-for-v{game}/` and no `cargo-size-specialty-*` ZIP.",
+      "met": true
+    },
+    {
+      "criterion": "`testNoStandaloneSpecialtyZipIsWritten` (no key starting `specialty-` after `writeZIPFiles`, FileCollection specialty instances still present) and `testSpecialtyWithoutCollectionsProducesNoZip` pass; `testCategoryOutputIsUnchangedByASpecialty` is updated as described; `SpecialtyExtractionTest` passes unchanged or is fixed only where it asserted standalone ZIP keys.",
+      "met": true
+    },
+    {
+      "criterion": "No new error code is introduced; the `constraints.md` registry **Next free code** stays 178015.",
+      "met": true
+    },
+    {
+      "criterion": "Exit gate: across the work of WP-002, WP-003, WP-004 and WP-005 plus this WP, `composer test` and `composer analyze` show no new failures against a recorded baseline, where the baseline is the result of the same two commands run in a temporary git worktree on the run's base commit (e.g. the merge-base with the base branch), taken independently of the other WPs' changes; failures present in both runs are out of scope.",
+      "met": true
+    },
+    {
+      "criterion": "After `composer build`, `composer build:parity -- --baseline=work/baseline-specialty-fomod` reports exactly `PARITY FAIL: 0 differing, 10 missing, 0 added, 2 unexpected`, with `MISSING` exactly the ten `cargo-size-specialty-{id}-{N}x` ZIPs and `UNEXPECTED` exactly `cargo-size-fomod-astrid` and `cargo-size-fomod-hyperion`; any other `DIFFERS`/`ADDED`/`MISSING` line is fixed.",
+      "met": true
+    },
+    {
+      "criterion": "The main FOMOD's `fomod/ModuleConfig.xml` equals `work/baseline-specialty-fomod/ModuleConfig.reference.xml` after the `Example: ...` sentences are removed from both, and specialty option destinations are still `cargo-size-fomod`.",
+      "met": true
+    },
+    {
+      "criterion": "Direct inspection of both generated specialty FOMOD ZIPs confirms `fomod/ModuleConfig.xml`, `fomod/info.xml`, `cargo-size-specialty-{id}/content.xml` and the entry list: one install step, `SelectExactlyOne`, \"Unchanged\" plus five options, destination `cargo-size-specialty-{id}`, images present, and every storage and flight file CRC equals the matching entry in `work/specialty-fomod-oracle/specialty-crcs.txt` from WP-001.",
+      "met": true
+    },
+    {
+      "criterion": "`composer build:baseline -- --baseline=work/baseline-specialty-fomod --force` is run after the verification and the baseline folder holds the new ZIP set.",
+      "met": true
+    },
+    {
+      "criterion": "`README.md`, `docs/player-guide.md` (including the warning not to select the same ship in the main FOMOD and its specialty FOMOD), `docs/nexus-description.bbcode.tpl` (not the generated `.bbcode`), `docs/building.md` parity section, the manifest documents, `AGENTS.md` and both changelogs describe the specialty FOMOD packaging with updated \"Last Updated\" dates and version history; `changelog.md` v3.3.0 and `changelog-builder.md` v1.5.0 are edited in place with CRLF line endings preserved and a note that old `cargo-size-specialty-{id}-{N}x` extensions should be uninstalled; no document promises a standalone specialty ZIP per multiplier.",
+      "met": true
+    },
+    {
+      "criterion": "`testSpecialtyContentXMLIsValidAndResolvesTemplates`, `testCargoAndFractionalMultipliersUseTheExistingCeiling` and `testContentXMLEscapesSpecialCharactersInLabels` no longer exist in `SpecialtyPackagingTest.php`, and `testReleaseNotesFooterDescribesSpecialtyZips` is left to WP-005 untouched by this WP.",
+      "met": true
+    }
+  ],
+  "active_pipeline_stages": [
+    "implementation",
+    "qa",
+    "code-review",
+    "release-engineering",
+    "documentation"
+  ],
+  "revision": 0,
+  "pipelines": [
+    {
+      "type": "implementation",
+      "status": "PASS",
+      "started_at": "2026-12-01T19:58:04Z",
+      "completed_at": "2026-12-01T20:01:55Z",
+      "duration_ms": 231000,
+      "summary": [
+        "Rewired CargoSizeExtractor: specialties no longer create ZIP keys; registerOverrideFile split into registerZipFile/registerFomodFile (via registerFiles with nullable typeKey); getSpecialtyZipKey deleted; writeFomodFiles writes one SpecialtyFomodWriter per specialty.",
+        "Removed old specialty translation constants and JSON keys; updated packaging tests and added testSpecialtyWithoutCollectionsProducesNoZip.",
+        "Exit gate: composer test and analyze clean; build parity gave exactly 0 differing, 10 missing, 0 added, 2 unexpected after fixing a cross-WP regression (BaseFomodWriter LF line endings changed main info.xml); both specialty FOMODs inspected, all CRCs match the oracle; baseline refreshed and parity now PASS.",
+        "Docs and changelogs updated."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php",
+          "src/Mods/CargoSizesMod/Build/Translation.php",
+          "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php",
+          "config/translations.json",
+          "tests/CargoSizesModTests/SpecialtyPackagingTest.php",
+          "tests/CargoSizesModTests/SpecialtyFomodZipTest.php",
+          "work/baseline-specialty-fomod/",
+          "README.md",
+          "docs/player-guide.md",
+          "docs/nexus-description.bbcode.tpl",
+          "docs/building.md",
+          "docs/agents/project-manifest/data-flows.md",
+          "docs/agents/project-manifest/constraints.md",
+          "docs/agents/project-manifest/public-api.md",
+          "docs/agents/project-manifest/file-tree.md",
+          "AGENTS.md",
+          "changelog.md",
+          "changelog-builder.md",
+          "docs/cargo-size-reference.md"
+        ]
+      },
+      "comments": [
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:01:55Z",
+          "note": "Kept a small registerFiles() dispatcher so specialties pass a null typeKey (per the spec) while registerZipFile/registerFomodFile stay explicit; registerZipFile also adds to the AIO ZIP.",
+          "loc": "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php"
+        },
+        {
+          "type": "decision",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:01:55Z",
+          "note": "No temporary git worktree baseline was created (no git write operations); composer test and composer analyze are fully green on the current tree, so there are no failures to compare against a base-commit run.",
+          "loc": "Exit gate baseline"
+        },
+        {
+          "type": "code-smell",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:01:55Z",
+          "note": "Heredoc templates inherit the source file's line endings; file was LF and changed main info.xml output. Restored CRLF; better to emit explicit CRLF.",
+          "loc": "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php"
+        },
+        {
+          "type": "debt",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:01:55Z",
+          "note": "Reference differs from generated ModuleConfig only by trailing whitespace after </installStep>; equal modulo whitespace and Example sentences.",
+          "loc": "work/baseline-specialty-fomod/ModuleConfig.reference.xml"
+        },
+        {
+          "type": "convention",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:01:55Z",
+          "note": "Both changelogs are LF on disk, not CRLF as the AC assumed; line endings were preserved as found.",
+          "loc": "changelog.md, changelog-builder.md"
+        }
+      ]
+    },
+    {
+      "type": "qa",
+      "status": "PASS",
+      "started_at": "2026-12-01T20:02:00Z",
+      "completed_at": "2026-12-01T20:02:54Z",
+      "duration_ms": 54000,
+      "summary": [
+        "composer test: 235 tests / 1007 assertions OK; composer analyze: no errors.",
+        "Fresh composer build: 28 files in build/v3-3-0-for-v9, zero specialty-* ZIPs, exactly cargo-size-fomod-hyperion/astrid-v3.3.0.zip plus main FOMOD.",
+        "Parity against refreshed baseline: PARITY PASS; baseline folder holds the new astrid/hyperion ZIPs and no old specialty ZIPs.",
+        "Main ModuleConfig equals reference after Example removal and whitespace normalisation; 55 cargo-size-fomod destinations kept.",
+        "Specialty ZIPs inspected: 19 entries each (info.xml, ModuleConfig.xml, content.xml, 10 macro files, 6 images), one step, SelectExactlyOne, Unchanged plus x2..x10, destination cargo-size-specialty-{id}; CRCs per multiplier match the oracle.",
+        "Old TYPE_NAME/DESCR_SPECIALTY constants and JSON keys gone (only -fomod variants remain); getSpecialtyZipKey/registerOverrideFile gone from src; error code stays 178015; removed tests absent, new tests present.",
+        "Docs: uninstall note in changelog.md, player guide warning present, no promise of standalone ZIPs."
+      ],
+      "metrics": {
+        "tests_passed": 235,
+        "tests_failed": 0
+      },
+      "comments": [
+        {
+          "type": "edge-case",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:02:54Z",
+          "note": "The exit-gate baseline was not taken in a temporary git worktree on the base commit; test and analyze are fully green, so no failures needed comparing. Accepted.",
+          "loc": "Exit gate"
+        },
+        {
+          "type": "coverage-gap",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:02:54Z",
+          "note": "No automated test asserts that the main FOMOD ModuleConfig.xml matches ModuleConfig.reference.xml; it was checked manually. A test would catch the BaseFomodWriter line-ending style regression earlier.",
+          "loc": "tests/CargoSizesModTests"
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:02:54Z",
+          "note": "changelog.md and changelog-builder.md are LF, not CRLF, so the CRLF AC wording is moot. Only changelog.md carries the uninstall note, which is the player-facing one.",
+          "loc": "changelog.md, changelog-builder.md"
+        }
+      ]
+    },
+    {
+      "type": "code-review",
+      "status": "PASS",
+      "started_at": "2026-12-01T20:03:00Z",
+      "completed_at": "2026-12-01T20:03:17Z",
+      "duration_ms": 17000,
+      "summary": [
+        "Reviewed CargoSizeExtractor rewiring, translation removal and BaseFomodWriter. 0 Blocking, 0 Fix-Forward, 0 Documentation-Forward. Specialties register only to FileCollection, registerZipFile/registerFomodFile are explicit, old constants are gone, one SpecialtyFomodWriter per specialty. PASS."
+      ],
+      "artifacts": {
+        "files_modified": [
+          "src/Mods/CargoSizesMod/Build/CargoSizeExtractor.php",
+          "src/Mods/CargoSizesMod/Build/Translation.php",
+          "src/Mods/CargoSizesMod/FOMOD/BaseFomodWriter.php"
+        ]
+      },
+      "metrics": {
+        "blocking_issues": 0
+      },
+      "comments": [
+        {
+          "type": "maintainability",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:03:17Z",
+          "note": "Line endings of generated XML depend on the CRLF state of BaseFomodWriter.php (nowdoc templates); make explicit and add a ModuleConfig reference test. Non-blocking follow-up."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "FAIL",
+      "started_at": "2026-12-01T20:03:23Z",
+      "completed_at": "2026-12-01T20:03:40Z",
+      "duration_ms": 17000,
+      "summary": [
+        "FAIL: Version blocker. The plan assumes v3.3.0 is unreleased (latest tag 3.2.0), but git tag 3.3.0 now exists on HEAD 9e043ac (also origin/main), and the changelog at that tag already has a released v3.3.0 entry describing the old standalone specialty ZIP per multiplier. This WP's changes (standalone specialty ZIPs replaced by specialty FOMODs) were edited in place into that released v3.3.0 entry, with mod-version.txt kept at 3.3.0. No files were modified by release engineering.",
+        "Needed: a decision from the user or PM. Either (a) the 3.3.0 tag is stale/premature and will be moved or re-cut, in which case the in-place edits are correct and release engineering can PASS, or (b) 3.3.0 is released, in which case the changes need a new WIP entry v3.4.0 (minor: removed standalone specialty ZIPs, new specialty FOMOD ZIPs) in changelog.md, and likely v1.6.0 in changelog-builder.md, with mod-version.txt, the ZIP filenames, the refreshed baseline and the docs moved to the new version. That is outside this WP's stated scope, so I did not do it unilaterally."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "high",
+          "timestamp": "2026-12-01T20:03:40Z",
+          "note": "Tag 3.3.0 exists at origin/main HEAD and the changelog at that tag already contains v3.3.0 with the old standalone-ZIP wording. Editing it in place would rewrite a shipped release. The plan's note 'latest tag is 3.2.0' is outdated. User must confirm whether the tag is premature or whether a v3.4.0 is needed."
+        },
+        {
+          "type": "breaking-change",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:03:40Z",
+          "note": "If released as-is, users of the 3.3.0 standalone cargo-size-specialty-{id}-{N}x ZIPs lose them; changelog carries an uninstall note. Qualifies as at least a minor bump."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:03:40Z",
+          "note": "Both changelogs are LF on disk (git warns of CRLF conversion), not CRLF as the AC states. Readiness otherwise fine: tests and analyze green per QA, local build and parity pass. No tagging or publishing performed."
+        }
+      ]
+    },
+    {
+      "type": "release-engineering",
+      "status": "PASS",
+      "started_at": "2026-12-01T20:06:48Z",
+      "completed_at": "2026-12-01T20:06:55Z",
+      "duration_ms": 7000,
+      "summary": [
+        "Resolved the prior version blocker per the user's decision: v3.3.0 is already published, but that release only affected build tools, not content, so v3.3.0 stays the target version and the in-place changelog edits stand.",
+        "Verified mod-version.txt is 3.3.0 and changelog.md v3.3.0 (with the uninstall note for old cargo-size-specialty-{id}-{N}x extensions) and changelog-builder.md v1.5.0 describe the specialty FOMOD packaging. Neither entry carries a WIP marker. Local build output is v3-3-0-for-v9 and the release notes are in place. No release-engineering file changes were needed.",
+        "No tagging, publishing or git write operations performed."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "version-decision",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:06:55Z",
+          "note": "Version stays 3.3.0 on explicit user instruction. This deviates from the usual rule of opening a new WIP entry when the tag already contains the entry. The released 3.3.0 tag's changelog entry has been rewritten in place. Release needs: the 3.3.0 tag/published artifacts may differ from the rebuilt ZIPs, so the user must decide whether to re-cut or re-upload; that is a user action."
+        },
+        {
+          "type": "breaking-change",
+          "priority": "medium",
+          "timestamp": "2026-12-01T20:06:55Z",
+          "note": "Standalone cargo-size-specialty-{id}-{N}x ZIPs are removed; changelog.md carries the uninstall note for players who installed them."
+        },
+        {
+          "type": "improvement",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:06:55Z",
+          "note": "Both changelogs are LF on disk rather than CRLF; preserved as found."
+        }
+      ]
+    },
+    {
+      "type": "documentation",
+      "status": "PASS",
+      "started_at": "2026-12-01T20:07:01Z",
+      "completed_at": "2026-12-01T20:07:17Z",
+      "duration_ms": 16000,
+      "summary": [
+        "Verified the documentation set written during implementation against the code. README, player guide, Nexus template, building.md, manifest documents, AGENTS.md and changelogs describe specialty FOMOD packaging; Last Updated dates and version histories are current. No live document references the removed specialty constants, JSON keys, getSpecialtyZipKey or registerOverrideFile, or promises standalone specialty ZIPs (the only mentions are the intentional uninstall note and the building.md parity explanation). No further edits were needed. One adjacent staleness recorded: the manifest README index."
+      ],
+      "artifacts": {
+        "files_modified": []
+      },
+      "comments": [
+        {
+          "type": "doc-stale",
+          "priority": "low",
+          "timestamp": "2026-12-01T20:07:17Z",
+          "note": "docs/agents/project-manifest/README.md still shows FOMOD folder/class counts and a Feb 12, 2026 Last Updated date predating the new FOMOD classes (also recorded as an observation).",
+          "loc": "docs/agents/project-manifest/README.md"
+        }
+      ]
+    }
+  ],
+  "rework_counts": {
+    "release-engineering": 1
+  },
+  "status_changed_at": "2026-12-01T20:07:17Z",
+  "last_updated": "2026-12-01T20:07:17Z"
+}
